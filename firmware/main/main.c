@@ -82,18 +82,25 @@ void app_main(void)
     uart_bridge_logf("Yankivo product: UART STATUS only; H1 audio commands disabled");
     uart_bridge_logf("Trusted-LAN HTTP portal and plaintext NVS are explicitly accepted");
 
-    esp_err_t result = audio_init();
+    const esp_err_t audio_result = audio_init();
     g_config = calloc(1U, sizeof(*g_config));
-    if (g_config == NULL) result = ESP_ERR_NO_MEM;
-    if (g_config != NULL) ykv_app_config_defaults(g_config);
-    const ykv_config_store_status_t loaded = g_config != NULL
-        ? ykv_config_store_load(g_config, &g_generation, NULL) : YKV_CONFIG_STORE_MEMORY;
-    if (loaded != YKV_CONFIG_STORE_OK && result == ESP_OK) {
+    if (g_config == NULL) {
+        uart_bridge_logf("Configuration allocation failed: %ld", (long)ESP_ERR_NO_MEM);
+        (void)board_set_amplifier(false);
+        for (;;) {
+            uart_bridge_poll();
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+    ykv_app_config_defaults(g_config);
+    const ykv_config_store_status_t loaded =
+        ykv_config_store_load(g_config, &g_generation, NULL);
+    if (loaded != YKV_CONFIG_STORE_OK) {
         uart_bridge_logf("No committed schema-3 configuration; opening setup AP");
         ykv_app_config_defaults(g_config);
         g_generation = 0U;
     }
-    const bool wifi_ready = result == ESP_OK && loaded == YKV_CONFIG_STORE_OK &&
+    const bool wifi_ready = loaded == YKV_CONFIG_STORE_OK &&
                             ykv_app_config_wifi_ready(g_config);
     const bool complete = wifi_ready && ykv_app_config_complete(g_config, NULL, 0U);
     if (wifi_ready) {
@@ -112,15 +119,20 @@ void app_main(void)
         uart_bridge_logf("Verified Wi-Fi configuration generation %lu; STA-only boot",
                          (unsigned long)g_generation);
     }
-    if (result == ESP_OK) result = wifi_mgmt_init(g_config, setup_ap);
+    esp_err_t result = wifi_mgmt_init(g_config, setup_ap);
     if (result != ESP_OK) {
-        uart_bridge_logf("Audio/Wi-Fi initialization failed: %ld", (long)result);
+        uart_bridge_logf("Wi-Fi initialization failed: %ld", (long)result);
         (void)board_set_amplifier(false);
-        /* Portal is not reached if the driver/config backing is unavailable. */
+        /* Portal is not reached if the network driver/config backing is unavailable. */
         for (;;) {
             uart_bridge_poll();
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
+    }
+    if (audio_result != ESP_OK) {
+        uart_bridge_logf("Audio initialization failed: %ld; portal remains available",
+                         (long)audio_result);
+        (void)board_set_amplifier(false);
     }
     const portal_callbacks_t callbacks = {
         .publish = publish_config,
@@ -128,8 +140,10 @@ void app_main(void)
         .scan = wifi_mgmt_scan,
     };
     result = portal_server_start(g_config, g_generation, &callbacks);
-    if (result == ESP_OK && complete) result = turn_init(g_config);
-    if (result == ESP_OK && complete) result = wake_init();
+    if (result == ESP_OK && complete && audio_result == ESP_OK) {
+        result = turn_init(g_config);
+    }
+    if (result == ESP_OK && complete && audio_result == ESP_OK) result = wake_init();
     if (result != ESP_OK) {
         uart_bridge_logf("Product startup failed: %ld", (long)result);
         (void)board_set_amplifier(false);
@@ -166,7 +180,7 @@ void app_main(void)
                                  attempt_error != NULL ? attempt_error : "store");
             }
         }
-        if (complete && result == ESP_OK) {
+        if (complete && result == ESP_OK && audio_result == ESP_OK) {
             /* This resumes an idle listener after Wi-Fi/time acquisition. Idle
              * is idempotent, so it does not reset AFE or mutate its buffers. */
             wake_set_enabled(!turn_is_busy() && wifi_mgmt_time_synchronized());
