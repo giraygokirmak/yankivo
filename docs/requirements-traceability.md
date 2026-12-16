@@ -345,10 +345,12 @@ Schema-3 first-setup provisioning code was added to the firmware tree: strict Wi
 staged record validation, separate CRC-protected `attempt` verification marker, boot-time APSTA
 join validation with recovery AP retained on failure, UDP/53 captive DNS + probe-path redirects,
 bounded Wi-Fi scan (`/api/wifi/scan`), secret-free diagnostics (`/api/diagnostics`) and embedded
-portal asset hygiene. Host-unit tests cover the pure helpers and portal markup (GCC 16.2.0,
-unsanitized, 6/6 suites PASS on 2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO)
-completed on 2026-12-16 with `yankivo.bin` = 0xFDF30 bytes, fitting the fixed 0x100000-byte
-factory partition with 0x20D0 bytes free after switching the embedded CA bundle to the common
+portal asset hygiene. Host-unit tests cover the pure helpers, LLM test-panel config validation
+and secret-free public JSON, and portal markup (GCC 16.2.0, unsanitized, 7/7 suites PASS on
+2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO) completed on 2026-12-16 with
+`yankivo.bin` = 0xFDB90 bytes, fitting the fixed 0x100000-byte factory partition with 0x2470
+bytes free after gzip-compressing the embedded portal asset, switching the embedded CA bundle
+to the common
 subset and keeping linker-fragment `(noflash)` objects non-LTO so cache-disabled code stays in
 IRAM. The portal `wifi.device_name` value is set via `esp_netif_set_hostname()` on the STA and
 AP netifs before Wi-Fi start (and used for mDNS), replacing the IDF default `espressif`
@@ -360,7 +362,7 @@ JSON instead of a redirect), setup DHCP now advertises option 114 `http://192.16
 DNS `192.168.4.1`, and DNS replies with NOERROR/NODATA for non-A IN types. A Windows PC joined
 the AP and received `192.168.4.2` with gateway/DNS `192.168.4.1`; DNS A returned
 `192.168.4.1`, AAAA returned NODATA, Windows/Android/Apple probe HTTP paths returned
-`302 Found` to `http://192.168.4.1/`, `/` returned the 13635-byte portal (200) and unknown
+`302 Found` to `http://192.168.4.1/`, `/` returned the gzip-served portal (200) and unknown
 `/api/*` returned JSON 404. This proves compilation/link/partition fit, boot/AP visibility and
 command-level DHCP/DNS/HTTP probe responses only; it does not confirm an OS auto-opened its
 captive-portal UI. `audio_init()` still returns `ESP_ERR_NO_MEM` (257) because its 192044-byte
@@ -369,3 +371,19 @@ portal startup is independent of audio initialization. Matrix rows for PRV/UI/NE
 **NOT EXECUTED** because no Android/iOS/Windows captive prompt UI, real scan/join, NVS reboot,
 BOOT30 or mDNS device run has been performed. This note does not turn host-unit, build,
 boot-smoke or probe results into H2a PASS.
+
+LLM test panel increment (2026-12-16): the portal now has a separate LLM test panel for an
+OpenAI-compatible `/v1` endpoint with base URL, model id, timeout, up to 8 custom headers
+(including `Authorization`), prompt input and a separate response `div`. Endpoint configuration
+is stored as plaintext JSON in the existing `appcfg` NVS namespace (`llmtest` key; factory
+reset erases it). `GET /api/llm-test/config` returns header names and configured state but never
+header values; POST with an empty value retains that named stored secret; managed headers and
+CR/LF values are rejected. `POST /api/llm-test/request` proxies to `{base_url}/chat/completions`
+with `stream:false`, custom headers and CA bundle validation; `DELETE /api/llm-test/config`
+clears the record. Host-unit tests were added for config validation, secret-free public JSON and
+prompt parsing (7/7 suites PASS). A live LAN request through the device with a saved fake bearer
+token reached the upstream and surfaced HTTP 401 as an upstream-status error; this is transport
+evidence only, not a model completion (REAL-UPSTREAM stays **NOT EXECUTED**). The embedded
+portal asset is gzip-compressed at CMake configure time (~6.2 KiB vs 19495 raw) and served with
+`Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFDB90 bytes leaves 0x2470 bytes free in
+the fixed 1 MiB partition.

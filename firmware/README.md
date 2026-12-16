@@ -37,11 +37,29 @@ blocked**.
   verified Wi-Fi state; changed Wi-Fi credentials are re-validated in APSTA on next boot. Runtime
   Wi-Fi loss retries with capped exponential backoff and never reopens AP. Factory reset erases
   the whole `appcfg` namespace, including the `attempt` marker.
+- LLM test panel: the portal embeds a separate `LLM test paneli` fieldset for an
+  OpenAI-compatible `/v1` endpoint (base URL, model, timeout, up to 8 custom headers such as
+  `Authorization`) and a prompt box with its own response `<div>` (`#llm-response`). Settings are
+  stored as a plaintext JSON blob in the same `appcfg` NVS namespace (`llmtest` key, erased by
+  factory reset). `GET /api/llm-test/config` never returns header values, only header names and
+  `configured`; an empty header value on POST retains the stored secret for that header. Managed
+  headers (`Content-Type`, `Accept`, `Host`, etc.) and CR/LF values are rejected. The device-side
+  proxy `POST /api/llm-test/request` calls `{base_url}/chat/completions` with `stream:false`
+  using the saved custom headers and CA bundle validation; it returns `409 sta_down` when the
+  STA link is down and `not_configured` before settings exist. `DELETE /api/llm-test/config`
+  clears the record. Live LAN check through the device reached the upstream (a deliberately
+  fake bearer token returned upstream HTTP 401 reported as `502 {"ok":false,
+  "error":"upstream_status","status":401}`), which is transport evidence only, not a real
+  provider completion (REAL-UPSTREAM remains NOT EXECUTED).
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; recorded size **13635 bytes** (recheck host test output after edits).
-- Build check (2026-12-16): host tests 6/6 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
-  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFDF30 bytes, leaving
-  0x20D0 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
+  font or external script; source size is **19495 bytes**. To stay inside the fixed 1 MiB app
+  partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
+  (`portal.html.gz`, ~6.2 KiB) and serves it with `Content-Encoding: gzip`. The source remains
+  readable/editable; re-run CMake configure (idf.py does automatically via the configure
+  dependency) after HTML edits.
+- Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFDB90 bytes, leaving
+  0x2470 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
   are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
   entries); without that, LTO moves them to flash and boot panics with cache disabled. The
   embedded CA bundle uses the common subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
@@ -66,7 +84,7 @@ blocked**.
   gateway/DNS `192.168.4.1`; DNS A returned `192.168.4.1`, AAAA returned NODATA; HTTP GETs for
   Windows `connecttest.txt`, Android `generate_204` and Apple `hotspot-detect.html` returned
   `302 Found` with `Location: http://192.168.4.1/`; `/` returned the embedded portal (200,
-  13635 bytes) and unknown `/api/*` returned JSON 404. This is command-level device probe
+  gzip portal asset) and unknown `/api/*` returned JSON 404. This is command-level device probe
   evidence, not confirmation that each OS auto-opened its captive-portal UI.
 - Not yet device-verified: Android/iOS/Windows captive prompts, real scan/join/recovery timing,
   BOOT30 reset and LED indication, mDNS collision suffix. Host-unit tests for provisioning
