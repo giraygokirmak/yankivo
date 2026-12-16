@@ -347,10 +347,12 @@ join validation with recovery AP retained on failure, UDP/53 captive DNS + probe
 bounded Wi-Fi scan (`/api/wifi/scan`), secret-free diagnostics (`/api/diagnostics`) and embedded
 portal asset hygiene. Host-unit tests cover the pure helpers and portal markup (GCC 16.2.0,
 unsanitized, 6/6 suites PASS on 2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO)
-completed on 2026-12-16 with `yankivo.bin` = 0xFDE40 bytes, fitting the fixed 0x100000-byte
-factory partition with 0x21C0 bytes free after switching the embedded CA bundle to the common
+completed on 2026-12-16 with `yankivo.bin` = 0xFDF30 bytes, fitting the fixed 0x100000-byte
+factory partition with 0x20D0 bytes free after switching the embedded CA bundle to the common
 subset and keeping linker-fragment `(noflash)` objects non-LTO so cache-disabled code stays in
-IRAM. A boot smoke on the flashed device reached `app_main`, logged setup AP startup at
+IRAM. The portal `wifi.device_name` value is set via `esp_netif_set_hostname()` on the STA and
+AP netifs before Wi-Fi start (and used for mDNS), replacing the IDF default `espressif`
+hostname. A boot smoke on the flashed device reached `app_main`, logged setup AP startup at
 `http://192.168.4.1`, and the open `yankivo-setup` SSID appeared in a Windows WLAN scan.
 Captive portal fixes on 2026-12-16: the HTTP wildcard handler needed
 `configuration.uri_match_fn = httpd_uri_match_wildcard` (otherwise probe paths received 404

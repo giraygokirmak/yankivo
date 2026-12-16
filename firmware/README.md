@@ -40,13 +40,16 @@ blocked**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
   font or external script; recorded size **13635 bytes** (recheck host test output after edits).
 - Build check (2026-12-16): host tests 6/6 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
-  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFDE40 bytes, leaving
-  0x21C0 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFDF30 bytes, leaving
+  0x20D0 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
   are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
   entries); without that, LTO moves them to flash and boot panics with cache disabled. The
   embedded CA bundle uses the common subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
   and `esp_crt_bundle_attach` remains the validation path. Build success is compilation/link/
   partition evidence only.
+- Device hostname: the portal "Cihaz adi" (`wifi.device_name`) value is set on the STA and AP
+  netifs with `esp_netif_set_hostname()` before `esp_wifi_start()`, so DHCP advertises it instead
+  of the IDF default `espressif`; the same value is used for the mDNS hostname and instance name.
 - Captive portal details: the wildcard fallback route requires
   `configuration.uri_match_fn = httpd_uri_match_wildcard` (the default matcher is exact-string
   only, so probe paths returned 404 JSON and no redirect). Setup DHCP advertises DNS
