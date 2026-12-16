@@ -338,3 +338,18 @@ The requirement authority and wording, hardware, host system audio settings and 
 unchanged by this traceability update. The separately authorized firmware change is the single
 tail-write/polling-order A/B with one new flashed image and one executed enabled/disabled pair;
 temporary host capture/analysis tooling does not change product runtime or the wire contract.
+
+## 9. First-setup implementation note (2026-12-16)
+
+Schema-3 first-setup provisioning code was added to the firmware tree: strict Wi-Fi-only stage input,
+staged record validation, separate CRC-protected `attempt` verification marker, boot-time APSTA
+join validation with recovery AP retained on failure, UDP/53 captive DNS + probe-path redirects,
+bounded Wi-Fi scan (`/api/wifi/scan`), secret-free diagnostics (`/api/diagnostics`) and embedded
+portal asset hygiene. Host-unit tests cover the pure helpers and portal markup (GCC 16.2.0,
+unsanitized, 6/6 suites PASS on 2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO)
+completed on 2026-12-16 with `yankivo.bin` = 0xF9AB0 bytes, fitting the fixed 0x100000-byte
+factory partition with 0x6550 bytes free after switching the embedded CA bundle to the common
+subset. This proves compilation/link/partition fit only; device network HIL remains unexecuted.
+Matrix rows for PRV/UI/NET/CFG stay **NOT EXECUTED** because no Android/iOS/Windows captive
+prompt, real join, NVS reboot, BOOT30 or mDNS device run has been performed. This note does not
+turn host-unit or build results into H2a PASS.

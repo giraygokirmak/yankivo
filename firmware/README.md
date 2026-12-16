@@ -8,10 +8,45 @@ diagnostic capture, and bounded `TONE 3` / `TONEOFF 3` operations. One audio ope
 time is allowed; captured PCM is never physical proof.
 
 The product-side sources (`app_config.c`, `config_store*.c`, `portal_server.c`, `wifi_mgmt.c`,
-`turn.c`, `wake.c`, `llm_client.c`, `audio_product.c`, `audio_dsp.c`, `json_protocol.c`,
-`wav.c`) compile and are exercised by host-only tests where available. They have not been
-validated on device; TLS, live portal provisioning, real turn orchestration, wake-word
-detection and real upstream integrations remain **not verified / blocked**.
+`captive_portal.c`, `provisioning.c`, `turn.c`, `wake.c`, `llm_client.c`, `audio_product.c`,
+`audio_dsp.c`, `json_protocol.c`, `wav.c`) compile and are exercised by host-only tests where
+available. They have not been validated on device; TLS, live portal provisioning, real turn
+orchestration, wake-word detection and real upstream integrations remain **not verified /
+blocked**.
+
+## First-setup provisioning (implementation, 2026-12-16)
+
+- Boot stages: no valid Wi-Fi config opens the open `yankivo-setup` AP and portal; a Wi-Fi-ready
+  config whose `appcfg` generation is unverified starts APSTA validation (AP remains open while
+  the STA join is attempted); a verified config boots STA-only.
+- The portal first accepts only the strict Wi-Fi object via `POST /api/wifi` (a staged schema-3
+  record with `complete=false`). After the Wi-Fi join is verified and the AP closes, the portal
+  over STA accepts the full settings form via `POST /api/config`. `GET /api/config` reports
+  `wifi_ready`, `complete` and missing fields without secrets.
+- Captive portal: AP DHCP advertises `192.168.4.1`; a bounded UDP/53 responder answers single
+  IN/A queries with `192.168.4.1`; common probe paths (`/generate_204`, `/hotspot-detect.html`,
+  `/connecttest.txt`, `/ncsi.txt`, etc.) and unknown browser GETs return `302` to
+  `http://192.168.4.1/`. Unknown `/api/*` GETs remain JSON 404.
+- `GET /api/wifi/scan` returns at most 20 visible networks (SSID, RSSI, secure flag, strongest
+  first). `GET /api/diagnostics` exposes firmware version, STA/AP state, IP, RSSI, join state,
+  last join error (`auth_failed`, `ap_not_found`, `join_timeout`, `join_failed`,
+  `disconnected`), generation, free heap and portal asset size. No secret or SSID password is
+  returned or logged.
+- A failed join keeps the recovery AP and portal open; a successful `GOT_IP` marks the attempt
+  generation verified, closes the AP and continues in STA mode. Service-only saves reuse the
+  verified Wi-Fi state; changed Wi-Fi credentials are re-validated in APSTA on next boot. Runtime
+  Wi-Fi loss retries with capped exponential backoff and never reopens AP. Factory reset erases
+  the whole `appcfg` namespace, including the `attempt` marker.
+- Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
+  font or external script; recorded size **13635 bytes** (recheck host test output after edits).
+- Build check (2026-12-16): host tests 6/6 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xF9AB0 bytes, leaving
+  0x6550 bytes free in the fixed 1 MiB factory partition. The embedded CA bundle uses the common
+  subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`) and `esp_crt_bundle_attach` remains
+  the validation path. Build success is compilation/link/partition evidence only.
+- Not yet device-verified: Android/iOS/Windows captive prompts, real scan/join/recovery timing,
+  BOOT30 reset and LED indication, mDNS collision suffix. Host-unit tests for provisioning
+  helpers and portal asset hygiene are not NETWORK-HIL or device acceptance evidence.
 
 Current results and full artifact hashes are in the
 [H1 evidence summary](../docs/h1-evidence-summary.md). New authorized image

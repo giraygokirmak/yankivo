@@ -42,6 +42,12 @@ Historical test requirements and evidence are not rewritten into passes.
   runtime Wi-Fi outage retries with capped exponential backoff and does not automatically reopen it.
   mDNS uses the configured label and serial/IP fallback. Captive DNS and collision handling are test
   items, not claims in this build.
+  - **Implementation update (2026-12-16):** first setup is staged (Wi-Fi-only `POST /api/wifi`
+    record, then full `POST /api/config` after join verification); unverified generations boot
+    APSTA and persist a separate CRC-protected `appcfg/attempt` marker on `GOT_IP`; the setup AP
+    runs a UDP/53 capture responder and captive probe redirects; `/api/wifi/scan` and
+    `/api/diagnostics` are implemented. These are host-unit verified code changes only; device
+    captive-portal, join, recovery and diagnostics acceptance remains **NOT EXECUTED**.
 
 ## Wake word and acceptance state
 
