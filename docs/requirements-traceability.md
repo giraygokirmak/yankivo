@@ -348,7 +348,7 @@ bounded Wi-Fi scan (`/api/wifi/scan`), secret-free diagnostics (`/api/diagnostic
 portal asset hygiene. Host-unit tests cover the pure helpers, LLM test-panel config validation
 and secret-free public JSON, and portal markup (GCC 16.2.0, unsanitized, 7/7 suites PASS on
 2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO) completed on 2026-12-16 with
-`yankivo.bin` = 0xFE0A0 bytes, fitting the fixed 0x100000-byte factory partition with 0x1F60
+`yankivo.bin` = 0xFEB60 bytes, fitting the fixed 0x100000-byte factory partition with 0x14A0
 bytes free after gzip-compressing the embedded portal asset, switching the embedded CA bundle
 to the common
 subset and keeping linker-fragment `(noflash)` objects non-LTO so cache-disabled code stays in
@@ -389,6 +389,23 @@ incrementally without retaining the raw stream, and 2xx parse failures are repor
 device surfaced HTTP 401 for a deliberate fake token, and a configured authorized endpoint
 returned a real model completion (`ok:true`, HTTP 200). This is command-level LLM test-panel
 evidence only; full product STT/turn/TTS upstream acceptance remains **NOT EXECUTED**. The
-embedded portal asset is gzip-compressed at CMake configure time (~6.2 KiB vs 19495 raw) and
-served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFE0A0 bytes leaves 0x1F60
-bytes free in the fixed 1 MiB partition.
+embedded portal asset is gzip-compressed at CMake configure time (~6.9 KiB / 7017 bytes vs 25100
+raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFEB60 bytes leaves
+0x14A0 bytes free in the fixed 1 MiB partition.
+
+TTS test panel increment (2026-12-16): the portal now has a sibling TTS fieldset with base URL,
+model, voice id, timeout, up to 8 custom headers (including `Authorization`), request textarea,
+and a playable `<audio controls>` result. Endpoint configuration is stored as plaintext JSON in
+the same `appcfg` NVS namespace under `ttstest`; GET returns header names only and no values.
+`POST /api/tts-test/request` accepts up to 2048 characters (`{"input":"..."}`), calls
+`{base_url}/audio/speech` with the saved custom headers and CA validation, and streams the
+incremental chunked WAV response to the browser via `httpd_resp_send_chunk` (RIFF/WAVE prefix
+verified before headers; the full audio is not buffered on the device). Non-2xx upstream status
+maps to `upstream_status`; a malformed 2xx body maps to `invalid_response`. The LLM panel copies
+its response text into the TTS input, and the TTS panel can send the LLM response directly and
+play the returned audio. Host-unit tests cover TTS voice-id validation, secret-free public JSON
+with voice id, and the 2048-character TTS prompt (7/7 suites PASS, GCC 16.2.0 unsanitized). A
+local LAN chunked-WAV mock through the flashed device returned `200 audio/wav` byte-identical to
+the mock WAV, forwarded the saved `Authorization` header, and rejected a fresh config missing
+`voice_id`; this is local mock transport evidence only, and a real TTS provider completion remains
+**NOT EXECUTED**.

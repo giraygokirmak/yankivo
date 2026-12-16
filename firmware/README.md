@@ -56,15 +56,29 @@ blocked**.
   authorized endpoint returned a real model completion (`{"ok":true,"status":200,
   "response":"..."}`). This is command-level LLM test-panel evidence; full STT/turn/TTS
   provider acceptance is not claimed.
+- TTS test panel: a sibling `TTS test paneli` fieldset provides an OpenAI-compatible `/v1`
+  endpoint (base URL, model, voice id, timeout, up to 8 custom headers such as `Authorization`)
+  stored as plaintext JSON under the `appcfg` namespace key `ttstest` (erased by factory reset;
+  GET returns header names only, never values). `POST /api/tts-test/request` accepts the same
+  `{"input":"..."}` envelope (up to 2048 chars, enough for a full LLM answer), calls
+  `{base_url}/audio/speech` with custom headers and CA validation, and streams the chunked WAV
+  response incrementally through `httpd_resp_send_chunk` without retaining the full audio in
+  RAM. A non-2xx upstream status is `upstream_status`; a 2xx body that does not begin with a
+  RIFF/WAVE header is `invalid_response`; errors before streaming are JSON, failures after the
+  stream starts abort the connection. The LLM panel copies its response into the TTS input, and
+  the TTS panel's "LLM yanitini TTS'e gonder" button sends the LLM response directly; the
+  returned audio is exposed in an `<audio controls>` element for playback. Local chunked WAV
+  mock through the device returned byte-identical audio/wav and confirmed the saved header was
+  sent; a real TTS provider completion remains **NOT EXECUTED**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; source size is **19495 bytes**. To stay inside the fixed 1 MiB app
+  font or external script; source size is **25100 bytes**. To stay inside the fixed 1 MiB app
   partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
-  (`portal.html.gz`, ~6.2 KiB) and serves it with `Content-Encoding: gzip`. The source remains
-  readable/editable; re-run CMake configure (idf.py does automatically via the configure
-  dependency) after HTML edits.
+  (`portal.html.gz`, ~6.9 KiB / 7017 bytes served) and serves it with `Content-Encoding: gzip`.
+  The source remains readable/editable; re-run CMake configure (idf.py does automatically via
+  the configure dependency) after HTML edits.
 - Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
-  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFE0A0 bytes, leaving
-  0x1F60 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFEB60 bytes, leaving
+  0x14A0 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
   are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
   entries); without that, LTO moves them to flash and boot panics with cache disabled. The
   embedded CA bundle uses the common subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
