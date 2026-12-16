@@ -170,6 +170,12 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-response\""));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/llm-test/config"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/llm-test/request"));
+    /* TTS test panel streams WAV to a playable audio control. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-test\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-audio\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/config"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/request"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-from-llm\""));
     printf("Portal embedded asset size: %ld bytes\n", size);
     free(html);
 }

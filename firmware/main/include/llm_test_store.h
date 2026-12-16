@@ -18,4 +18,13 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save(
     const ykv_llm_test_config_t *config, const char **error);
 ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error);
 
+/* Key-parameterized store used by the LLM (`llmtest`) and TTS (`ttstest`)
+ * test-panel records in the same appcfg namespace. */
+ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
+    const char *key, ykv_llm_test_config_t *config, const char **error);
+ykv_llm_test_store_status_t ykv_llm_test_store_save_key(
+    const char *key, const ykv_llm_test_config_t *config, const char **error);
+ykv_llm_test_store_status_t ykv_llm_test_store_clear_key(
+    const char *key, const char **error);
+
 #endif

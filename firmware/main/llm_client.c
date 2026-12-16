@@ -328,6 +328,42 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
     return result;
 }
 
+static esp_err_t init_test_client(const ykv_llm_test_config_t *config,
+                                  bool allow_insecure_http, const char *suffix,
+                                  const char *accept,
+                                  esp_http_client_handle_t *out)
+{
+    char url[APP_CONFIG_BASE_URL_MAX + 32U];
+    const int written = snprintf(url, sizeof(url), "%s%s", config->base_url, suffix);
+    if (written <= 0 || (size_t)written >= sizeof(url)) return ESP_ERR_INVALID_ARG;
+    const esp_http_client_config_t http_config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = (int)config->timeout_s * 1000,
+        .disable_auto_redirect = true,
+        .max_redirection_count = 0,
+        .max_authorization_retries = 0,
+        .buffer_size = 2048,
+        .buffer_size_tx = 2048,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    *out = esp_http_client_init(&http_config);
+    if (*out == NULL) return ESP_ERR_NO_MEM;
+    esp_err_t result = esp_http_client_set_header(*out, "Accept", accept);
+    if (result == ESP_OK) {
+        result = esp_http_client_set_header(*out, "Content-Type", "application/json");
+    }
+    for (size_t i = 0U; result == ESP_OK && i < config->header_count; ++i) {
+        result = esp_http_client_set_header(*out, config->headers[i].name,
+                                             config->headers[i].value);
+    }
+    if (result != ESP_OK) {
+        (void)esp_http_client_cleanup(*out);
+        *out = NULL;
+    }
+    return result;
+}
+
 esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
                             bool allow_insecure_http, const char *input,
                             char *answer, size_t answer_size, int *status_out)
@@ -345,38 +381,10 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
     }
     const size_t length = ykv_json_write_llm_request(config->model_id, input,
                                                       request, YKV_HTTP_REQUEST_MAX);
-    char url[APP_CONFIG_BASE_URL_MAX + 32U];
-    const int written = snprintf(url, sizeof(url), "%s/chat/completions",
-                                 config->base_url);
-    if (length == 0U || written <= 0 || (size_t)written >= sizeof(url)) {
-        memset(request, 0, YKV_HTTP_REQUEST_MAX);
-        free(request);
-        answer[0] = '\0';
-        return ESP_ERR_INVALID_ARG;
-    }
-    const esp_http_client_config_t http_config = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .timeout_ms = (int)config->timeout_s * 1000,
-        .disable_auto_redirect = true,
-        .max_redirection_count = 0,
-        .max_authorization_retries = 0,
-        .buffer_size = 2048,
-        .buffer_size_tx = 2048,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-    };
-    esp_http_client_handle_t client = esp_http_client_init(&http_config);
-    esp_err_t result = client == NULL ? ESP_ERR_NO_MEM : ESP_OK;
-    if (result == ESP_OK) {
-        result = esp_http_client_set_header(client, "Accept", "application/json");
-    }
-    if (result == ESP_OK) {
-        result = esp_http_client_set_header(client, "Content-Type", "application/json");
-    }
-    for (size_t i = 0U; result == ESP_OK && i < config->header_count; ++i) {
-        result = esp_http_client_set_header(client, config->headers[i].name,
-                                             config->headers[i].value);
-    }
+    esp_http_client_handle_t client = NULL;
+    esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
+        init_test_client(config, allow_insecure_http, "/chat/completions",
+                         "application/json", &client);
     int status = 0;
     if (result == ESP_OK) result = esp_http_client_open(client, (int)length);
     if (result == ESP_OK) result = write_all(client, (const uint8_t *)request, length);
@@ -393,6 +401,87 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
         (void)esp_http_client_cleanup(client);
     }
     if (result != ESP_OK) answer[0] = '\0';
+    memset(request, 0, YKV_HTTP_REQUEST_MAX);
+    free(request);
+    return result;
+}
+
+esp_err_t ykv_tts_test_stream(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    const char *input, int *status_out,
+    esp_err_t (*start)(void *ctx),
+    esp_err_t (*write)(void *ctx, const uint8_t *data, size_t length),
+    void *ctx)
+{
+    if (status_out != NULL) *status_out = 0;
+    if (config == NULL || input == NULL || start == NULL || write == NULL ||
+        !ykv_tts_test_config_valid(config, allow_insecure_http)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char *request = (char *)malloc(YKV_HTTP_REQUEST_MAX);
+    if (request == NULL) return ESP_ERR_NO_MEM;
+    request[0] = '\0';
+    const size_t length = ykv_json_write_tts_request(
+        config->model_id, config->voice_id, input, 100U, APP_CONFIG_TEXT_MAX,
+        request, YKV_HTTP_REQUEST_MAX);
+    esp_http_client_handle_t client = NULL;
+    esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
+        init_test_client(config, allow_insecure_http, "/audio/speech",
+                         "audio/wav", &client);
+    if (result == ESP_OK) result = esp_http_client_open(client, (int)length);
+    if (result == ESP_OK) result = write_all(client, (const uint8_t *)request, length);
+    if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        result = ESP_ERR_HTTP_FETCH_HEADER;
+    }
+    if (result == ESP_OK) {
+        const int status = esp_http_client_get_status_code(client);
+        if (status_out != NULL) *status_out = status;
+        if (status < 200 || status >= 300) result = HTTP_STATUS_ERROR;
+    }
+    if (result == ESP_OK) {
+        uint8_t chunk[512];
+        uint8_t prefix[12];
+        size_t prefix_used = 0U;
+        size_t total = 0U;
+        bool started = false;
+        for (;;) {
+            const int got = esp_http_client_read(client, (char *)chunk,
+                                                 (int)sizeof(chunk));
+            if (got < 0) { result = ESP_FAIL; break; }
+            if (got == 0) break;
+            total += (size_t)got;
+            size_t offset = 0U;
+            if (!started) {
+                while (offset < (size_t)got && prefix_used < sizeof(prefix)) {
+                    prefix[prefix_used++] = chunk[offset++];
+                }
+                if (prefix_used == sizeof(prefix)) {
+                    if (memcmp(prefix, "RIFF", 4U) != 0 ||
+                        memcmp(prefix + 8U, "WAVE", 4U) != 0) {
+                        result = HTTP_STATUS_ERROR;
+                        break;
+                    }
+                    result = start(ctx);
+                    if (result != ESP_OK) break;
+                    started = true;
+                    result = write(ctx, prefix, sizeof(prefix));
+                    if (result != ESP_OK) break;
+                }
+            }
+            if (offset < (size_t)got) {
+                result = write(ctx, chunk + offset, (size_t)got - offset);
+                if (result != ESP_OK) break;
+            }
+        }
+        if (result == ESP_OK) {
+            if (total == 0U || !started) result = HTTP_STATUS_ERROR;
+            else if (!esp_http_client_is_complete_data_received(client)) result = ESP_FAIL;
+        }
+    }
+    if (client != NULL) {
+        (void)esp_http_client_close(client);
+        (void)esp_http_client_cleanup(client);
+    }
     memset(request, 0, YKV_HTTP_REQUEST_MAX);
     free(request);
     return result;

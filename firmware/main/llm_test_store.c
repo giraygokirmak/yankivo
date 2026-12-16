@@ -24,11 +24,11 @@ static esp_err_t open_store(nvs_handle_t *handle, nvs_open_mode_t mode)
     return result;
 }
 
-ykv_llm_test_store_status_t ykv_llm_test_store_load(
-    ykv_llm_test_config_t *config, const char **error)
+ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
+    const char *key, ykv_llm_test_config_t *config, const char **error)
 {
     if (error != NULL) *error = NULL;
-    if (config == NULL) return YKV_LLM_TEST_STORE_IO;
+    if (key == NULL || config == NULL) return YKV_LLM_TEST_STORE_IO;
     ykv_llm_test_defaults(config);
     nvs_handle_t handle;
     esp_err_t opened = open_store(&handle, NVS_READONLY);
@@ -43,7 +43,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load(
                    ? YKV_LLM_TEST_STORE_BAD_SCHEMA : YKV_LLM_TEST_STORE_IO;
     }
     size_t length = 0U;
-    esp_err_t result = nvs_get_blob(handle, YKV_LLM_TEST_STORE_KEY, NULL, &length);
+    esp_err_t result = nvs_get_blob(handle, key, NULL, &length);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
         nvs_close(handle);
         if (error != NULL) *error = "not_found";
@@ -61,7 +61,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load(
         return YKV_LLM_TEST_STORE_MEMORY;
     }
     size_t actual = length;
-    result = nvs_get_blob(handle, YKV_LLM_TEST_STORE_KEY, blob, &actual);
+    result = nvs_get_blob(handle, key, blob, &actual);
     nvs_close(handle);
     ykv_llm_test_config_t candidate;
     ykv_config_input_error_t input_error = {0};
@@ -81,11 +81,11 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load(
     return YKV_LLM_TEST_STORE_OK;
 }
 
-ykv_llm_test_store_status_t ykv_llm_test_store_save(
-    const ykv_llm_test_config_t *config, const char **error)
+ykv_llm_test_store_status_t ykv_llm_test_store_save_key(
+    const char *key, const ykv_llm_test_config_t *config, const char **error)
 {
     if (error != NULL) *error = NULL;
-    if (config == NULL || !ykv_llm_test_config_valid(config, true)) {
+    if (key == NULL || config == NULL || !ykv_llm_test_config_valid(config, true)) {
         if (error != NULL) *error = "invalid";
         return YKV_LLM_TEST_STORE_IO;
     }
@@ -107,7 +107,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save(
         if (error != NULL) *error = "store_open";
         return YKV_LLM_TEST_STORE_IO;
     }
-    esp_err_t result = nvs_set_blob(handle, YKV_LLM_TEST_STORE_KEY, json, strlen(json));
+    esp_err_t result = nvs_set_blob(handle, key, json, strlen(json));
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
     wipe(json, YKV_LLM_TEST_JSON_MAX);
@@ -119,9 +119,11 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save(
     return YKV_LLM_TEST_STORE_OK;
 }
 
-ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error)
+ykv_llm_test_store_status_t ykv_llm_test_store_clear_key(
+    const char *key, const char **error)
 {
     if (error != NULL) *error = NULL;
+    if (key == NULL) return YKV_LLM_TEST_STORE_IO;
     nvs_handle_t handle;
     esp_err_t opened = open_store(&handle, NVS_READWRITE);
     if (opened == ESP_ERR_NVS_NOT_FOUND) return YKV_LLM_TEST_STORE_OK;
@@ -129,7 +131,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error)
         if (error != NULL) *error = "store_open";
         return YKV_LLM_TEST_STORE_IO;
     }
-    esp_err_t result = nvs_erase_key(handle, YKV_LLM_TEST_STORE_KEY);
+    esp_err_t result = nvs_erase_key(handle, key);
     if (result == ESP_ERR_NVS_NOT_FOUND) result = ESP_OK;
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
@@ -138,4 +140,21 @@ ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error)
         return YKV_LLM_TEST_STORE_IO;
     }
     return YKV_LLM_TEST_STORE_OK;
+}
+
+ykv_llm_test_store_status_t ykv_llm_test_store_load(
+    ykv_llm_test_config_t *config, const char **error)
+{
+    return ykv_llm_test_store_load_key(YKV_LLM_TEST_STORE_KEY, config, error);
+}
+
+ykv_llm_test_store_status_t ykv_llm_test_store_save(
+    const ykv_llm_test_config_t *config, const char **error)
+{
+    return ykv_llm_test_store_save_key(YKV_LLM_TEST_STORE_KEY, config, error);
+}
+
+ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error)
+{
+    return ykv_llm_test_store_clear_key(YKV_LLM_TEST_STORE_KEY, error);
 }

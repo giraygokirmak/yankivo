@@ -34,4 +34,15 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
                             bool allow_insecure_http, const char *input,
                             char *answer, size_t answer_size, int *status_out);
 
+/* TTS test-panel streaming call: POST {base_url}/audio/speech and forward the
+ * chunked WAV body to start()/write() without retaining the full audio in RAM.
+ * start() is invoked after a 2xx status and RIFF/WAVE prefix are verified, so
+ * pre-start failures can still be reported as JSON. */
+esp_err_t ykv_tts_test_stream(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    const char *input, int *status_out,
+    esp_err_t (*start)(void *ctx),
+    esp_err_t (*write)(void *ctx, const uint8_t *data, size_t length),
+    void *ctx);
+
 #endif

@@ -5,7 +5,7 @@
 <title>Yankivo Faz 1</title>
 <style>
 body{font:16px system-ui;max-width:830px;margin:25px auto;padding:0 15px;background:#f5f6fa;color:#17202b}
-fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px 0;padding:15px}label{display:block;margin:9px 0 3px}input,select,textarea{box-sizing:border-box;max-width:100%;width:32em;padding:7px;border:1px solid #8993a4;border-radius:4px;font:inherit}textarea{width:100%}input[type=checkbox]{width:auto}button{padding:10px 18px;margin-left:4px;border-radius:5px;cursor:pointer}.warning{border-left:5px solid #b8520b;background:#fff3cd;padding:12px}.error{color:#a50000}.muted{color:#556171;font-size:.89em}#status{white-space:pre-wrap;padding:10px}h1{font-size:1.65em}h2,h3{font-size:1.1em}.small{width:8em}#scan-list{width:32em;max-width:100%}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0}dt{font-weight:600}dd{margin:0}.hrow{display:flex;gap:6px;margin:6px 0;flex-wrap:wrap}.hrow input{width:12em;flex:1 1 9em}.hrow button{margin-left:0}#llm-response{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef1f6;padding:10px;border-radius:4px;min-height:2em}[hidden]{display:none}
+fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px 0;padding:15px}label{display:block;margin:9px 0 3px}input,select,textarea{box-sizing:border-box;max-width:100%;width:32em;padding:7px;border:1px solid #8993a4;border-radius:4px;font:inherit}textarea{width:100%}input[type=checkbox]{width:auto}button{padding:10px 18px;margin-left:4px;border-radius:5px;cursor:pointer}.warning{border-left:5px solid #b8520b;background:#fff3cd;padding:12px}.error{color:#a50000}.muted{color:#556171;font-size:.89em}#status{white-space:pre-wrap;padding:10px}h1{font-size:1.65em}h2,h3{font-size:1.1em}.small{width:8em}#scan-list{width:32em;max-width:100%}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0}dt{font-weight:600}dd{margin:0}.hrow{display:flex;gap:6px;margin:6px 0;flex-wrap:wrap}.hrow input{width:12em;flex:1 1 9em}.hrow button{margin-left:0}#llm-response{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef1f6;padding:10px;border-radius:4px;min-height:2em}#tts-audio{width:100%;max-width:32em}[hidden]{display:none}
 </style>
 <h1>Yankivo Faz 1 • Yapılandırma</h1>
 <div class="warning"><strong>Güvenlik uyarısı:</strong> Bu portal şifrelenmemiş ve kimlik doğrulamasız HTTP kullanır. Aynı ağdaki kişiler ayarları değiştirebilir ve buraya yazdığınız kimlik bilgilerini görebilir. Yalnız güvendiğiniz izole test ağında kullanın.</div>
@@ -61,6 +61,22 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <div><button type="button" id="llm-send">İstek gönder</button></div>
 <div id="llm-request-status" class="muted" role="status"></div>
 <label for="llm-response">Yanıt</label><div id="llm-response" class="muted" role="log"></div>
+</fieldset>
+<fieldset id="tts-test"><legend>TTS test paneli (OpenAI uyumlu /v1)</legend>
+<p class="muted">Ses isteği cihaz üzerinden <code>/audio/speech</code> adresine gönderilir; yanıt WAV akışı olarak alınır. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
+<label for="tts-url">Temel URL (/v1 ile bitmeli)</label><input id="tts-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
+<label for="tts-model">Model</label><input id="tts-model" maxlength="64" autocomplete="off">
+<label for="tts-voice">Ses kimliği</label><input id="tts-voice" maxlength="64" placeholder="alloy" autocomplete="off">
+<label for="tts-timeout">Zaman aşımı (1…120 s)</label><input id="tts-timeout" class="small" type="number" min="1" max="120" value="60">
+<div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
+<div id="tts-headers"></div>
+<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
+<div><button type="button" id="tts-save">TTS ayarlarını kaydet</button><button type="button" id="tts-clear">Ayarları temizle</button></div>
+<div id="tts-save-status" class="muted" role="status"></div>
+<label for="tts-input">İstek metni</label><textarea id="tts-input" rows="3" maxlength="2048"></textarea>
+<div><button type="button" id="tts-from-llm">LLM yanıtını TTS’e gönder</button><button type="button" id="tts-send">Ses isteği gönder</button></div>
+<div id="tts-request-status" class="muted" role="status"></div>
+<label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
 <fieldset><legend>Cihaz tanılama</legend>
 <dl>
@@ -186,17 +202,17 @@ $('settings').addEventListener('submit',async event=>{event.preventDefault();
   report('Kaydedildi, nesil '+response.generation+'. Cihaz yeniden başlatılıyor; Wi‑Fi katılımı doğrulanacak, başarısız olursa kurulum AP açık kalacak.');
  }catch(e){report('Kaydedilmedi; önceki ayarlar korunuyor: '+e.message,true)}});
 $('turn').addEventListener('click',async()=>{try{const r=await fetch('/api/turn',{method:'POST'});const v=await r.json();if(!r.ok)throw Error(v.error||'HTTP '+r.status);report('Tur kuyruğa alındı; yapılandırılmış STT/LLM/TTS sağlayıcıları kullanılacak.')}catch(e){report('Tur başlatılamadı: '+e.message,true)}});
-function llmHeaderRow(name,configured){
+function headerRow(box,name,configured){
  const row=document.createElement('div');row.className='hrow';row.dataset.configured=configured?'1':'0';
  const n=document.createElement('input');n.className='hname';n.maxLength=48;n.placeholder='Authorization';n.value=text(name);n.autocomplete='off';
  const v=document.createElement('input');v.className='hvalue';v.type='password';v.maxLength=384;v.autocomplete='off';
  v.placeholder=configured?'kayıtlı (değiştirmek için girin)':'değer';
  const del=document.createElement('button');del.type='button';del.textContent='Sil';del.addEventListener('click',()=>row.remove());
- row.appendChild(n);row.appendChild(v);row.appendChild(del);$('llm-headers').appendChild(row);
+ row.appendChild(n);row.appendChild(v);row.appendChild(del);$(box).appendChild(row);
 }
-function llmReadHeaders(){
+function readHeaders(box){
  const headers=[];
- for(const row of $('llm-headers').children){
+ for(const row of $(box).children){
   const name=row.querySelector('.hname').value.trim();
   const value=row.querySelector('.hvalue').value;
   if(!name&&!value)continue;
@@ -206,23 +222,26 @@ function llmReadHeaders(){
  }
  return headers;
 }
+function fillHeaderRows(box,headers){
+ const b=$(box);b.innerHTML='';
+ const names=Array.isArray(headers)?headers:[];
+ if(names.length){for(const n of names)headerRow(box,n,true);}
+ else headerRow(box,'Authorization',false);
+}
 async function loadLlmTest(){
  try{
   const r=await fetch('/api/llm-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
   $('llm-url').value=text(c.base_url);$('llm-model').value=text(c.model_id);
   $('llm-timeout').value=Number(c.timeout_s||60);
-  const box=$('llm-headers');box.innerHTML='';
-  const names=Array.isArray(c.headers)?c.headers:[];
-  if(names.length){for(const n of names)llmHeaderRow(n,true);}
-  else llmHeaderRow('Authorization',false);
+  fillHeaderRows('llm-headers',c.headers);
  }catch(e){$('llm-save-status').textContent='LLM ayarları okunamadı: '+e.message;}
 }
 function llmStatus(id,s,bad=false){const el=$(id);el.textContent=s;el.className=bad?'error':'muted';}
-$('llm-add-header').addEventListener('click',()=>llmHeaderRow('',false));
+$('llm-add-header').addEventListener('click',()=>headerRow('llm-headers','',false));
 $('llm-save').addEventListener('click',async()=>{
  let headers;
- try{headers=llmReadHeaders();}catch(e){llmStatus('llm-save-status',e.message,true);return;}
+ try{headers=readHeaders('llm-headers');}catch(e){llmStatus('llm-save-status',e.message,true);return;}
  try{
   const r=await fetch('/api/llm-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    base_url:$('llm-url').value.trim(),model_id:$('llm-model').value.trim(),
@@ -258,12 +277,78 @@ $('llm-send').addEventListener('click',async()=>{
    throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
   }
   $('llm-response').textContent=text(v.response);
+  $('tts-input').value=text(v.response);
   llmStatus('llm-request-status','Yanıt alındı (HTTP '+v.status+').');
  }catch(e){llmStatus('llm-request-status','İstek başarısız: '+e.message,true);}
  finally{button.disabled=false;}
 });
+let ttsAudioUrl='';
+async function loadTtsTest(){
+ try{
+  const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
+  if(!r.ok)throw Error(c.error||'HTTP '+r.status);
+  $('tts-url').value=text(c.base_url);$('tts-model').value=text(c.model_id);
+  $('tts-voice').value=text(c.voice_id);$('tts-timeout').value=Number(c.timeout_s||60);
+  fillHeaderRows('tts-headers',c.headers);
+ }catch(e){$('tts-save-status').textContent='TTS ayarları okunamadı: '+e.message;}
+}
+$('tts-add-header').addEventListener('click',()=>headerRow('tts-headers','',false));
+$('tts-save').addEventListener('click',async()=>{
+ let headers;
+ try{headers=readHeaders('tts-headers');}catch(e){llmStatus('tts-save-status',e.message,true);return;}
+ try{
+  const r=await fetch('/api/tts-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   base_url:$('tts-url').value.trim(),model_id:$('tts-model').value.trim(),
+   voice_id:$('tts-voice').value.trim(),
+   timeout_s:Number($('tts-timeout').value),headers
+  })});
+  const v=await r.json();
+  if(!r.ok)throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+  llmStatus('tts-save-status','TTS ayarları kaydedildi.');
+  await loadTtsTest();
+ }catch(e){llmStatus('tts-save-status','Kaydedilmedi: '+e.message,true);}
+});
+$('tts-clear').addEventListener('click',async()=>{
+ try{
+  const r=await fetch('/api/tts-test/config',{method:'DELETE'});const v=await r.json();
+  if(!r.ok)throw Error(v.error||'HTTP '+r.status);
+  llmStatus('tts-save-status','TTS ayarları silindi.');
+  await loadTtsTest();
+ }catch(e){llmStatus('tts-save-status','Silinemedi: '+e.message,true);}
+});
+async function sendTts(input){
+ if(!input.trim()){llmStatus('tts-request-status','İstek metni boş olamaz.',true);return;}
+ const b1=$('tts-from-llm'),b2=$('tts-send');b1.disabled=true;b2.disabled=true;
+ const audio=$('tts-audio');audio.pause();audio.hidden=true;audio.removeAttribute('src');audio.load();
+ if(ttsAudioUrl){URL.revokeObjectURL(ttsAudioUrl);ttsAudioUrl='';}
+ llmStatus('tts-request-status','Ses isteği gönderiliyor…');
+ try{
+  const r=await fetch('/api/tts-test/request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input})});
+  if(!r.ok){
+   let v={};try{v=await r.json();}catch(_){}
+   if(v.error==='sta_down')throw Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
+   if(v.error==='not_configured')throw Error('Önce TTS endpoint ayarlarını kaydedin.');
+   if(v.error==='upstream_status')throw Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
+   if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı WAV akışı olarak ayrıştırılamadı.');
+   throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+  }
+  const blob=await r.blob();
+  if(!blob.size)throw Error('Sağlayıcı boş ses yanıtı döndürdü.');
+  ttsAudioUrl=URL.createObjectURL(blob);
+  audio.src=ttsAudioUrl;audio.hidden=false;audio.load();
+  llmStatus('tts-request-status','Ses yanıtı alındı ('+blob.size+' bayt). Oynatmak için oynat düğmesini kullanın.');
+ }catch(e){llmStatus('tts-request-status','Ses isteği başarısız: '+e.message,true);}
+ finally{b1.disabled=false;b2.disabled=false;}
+}
+$('tts-from-llm').addEventListener('click',()=>{
+ const answer=$('llm-response').textContent;
+ if(!answer.trim()){llmStatus('tts-request-status','Önce LLM yanıtı alın.',true);return;}
+ $('tts-input').value=answer;sendTts(answer);
+});
+$('tts-send').addEventListener('click',()=>sendTts($('tts-input').value));
 load();
 loadLlmTest();
+loadTtsTest();
 setInterval(()=>loadDiagnostics(true),2000);
 </script>
 </html>

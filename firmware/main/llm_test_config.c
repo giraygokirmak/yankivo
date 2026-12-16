@@ -109,6 +109,11 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         config->header_count > YKV_LLM_TEST_MAX_HEADERS) {
         return false;
     }
+    const size_t voice_length = strlen(config->voice_id);
+    if (voice_length > APP_CONFIG_VOICE_ID_MAX ||
+        (voice_length > 0U && !visible_text(config->voice_id, voice_length))) {
+        return false;
+    }
     for (size_t i = 0U; i < config->header_count; ++i) {
         const ykv_llm_test_header_t *header = &config->headers[i];
         if (!header_name_valid(header->name, strlen(header->name)) ||
@@ -121,6 +126,13 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         }
     }
     return true;
+}
+
+bool ykv_tts_test_config_valid(const ykv_llm_test_config_t *config,
+                               bool allow_insecure_http)
+{
+    return ykv_llm_test_config_valid(config, allow_insecure_http) &&
+           visible_text(config->voice_id, strlen(config->voice_id));
 }
 
 static bool fail(ykv_config_input_error_t *error, ykv_config_input_status_t status,
@@ -252,7 +264,8 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     if (root == NULL || !cJSON_IsObject(root)) {
         fail(error, YKV_CONFIG_INPUT_JSON, NULL, &result);
     }
-    bool seen_url = false, seen_model = false, seen_timeout = false, seen_headers = false;
+    bool seen_url = false, seen_model = false, seen_voice = false;
+    bool seen_timeout = false, seen_headers = false;
     const cJSON *child = NULL;
     cJSON_ArrayForEach(child, root) {
         if (child->string == NULL) {
@@ -290,6 +303,18 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
                 !copy_string(candidate->model_id, sizeof(candidate->model_id),
                              child->valuestring, length)) {
                 fail(error, YKV_CONFIG_INPUT_LENGTH, "model_id", &result); break;
+            }
+        } else if (strcmp(child->string, "voice_id") == 0) {
+            if (seen_voice) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "voice_id", &result); break; }
+            seen_voice = true;
+            if (!cJSON_IsString(child) || child->valuestring == NULL) {
+                fail(error, YKV_CONFIG_INPUT_TYPE, "voice_id", &result); break;
+            }
+            const size_t length = strlen(child->valuestring);
+            if ((length > 0U && !visible_text(child->valuestring, length)) ||
+                !copy_string(candidate->voice_id, sizeof(candidate->voice_id),
+                             child->valuestring, length)) {
+                fail(error, YKV_CONFIG_INPUT_LENGTH, "voice_id", &result); break;
             }
         } else if (strcmp(child->string, "timeout_s") == 0) {
             if (seen_timeout) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "timeout_s", &result); break; }
@@ -346,6 +371,9 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
     (void)cJSON_AddNumberToObject(root, "schema", YKV_LLM_TEST_SCHEMA_VERSION);
     (void)cJSON_AddStringToObject(root, "base_url", config->base_url);
     (void)cJSON_AddStringToObject(root, "model_id", config->model_id);
+    if (config->voice_id[0] != '\0') {
+        (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
+    }
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
         cJSON *header = cJSON_CreateObject();
@@ -378,6 +406,7 @@ bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
     (void)cJSON_AddNumberToObject(root, "schema", YKV_LLM_TEST_SCHEMA_VERSION);
     (void)cJSON_AddStringToObject(root, "base_url", config->base_url);
     (void)cJSON_AddStringToObject(root, "model_id", config->model_id);
+    (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
         (void)cJSON_AddItemToArray(headers,
@@ -391,8 +420,8 @@ bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
     return ok;
 }
 
-bool ykv_llm_test_parse_prompt(const char *body, size_t body_length,
-                               char *output, size_t output_size)
+static bool parse_prompt_max(const char *body, size_t body_length,
+                             char *output, size_t output_size, size_t max_chars)
 {
     if (body == NULL || output == NULL || output_size == 0U ||
         body_length == 0U || body_length > APP_CONFIG_POST_MAX) return false;
@@ -414,7 +443,7 @@ bool ykv_llm_test_parse_prompt(const char *body, size_t body_length,
         }
         if (members == 1 && cJSON_IsString(input) && input->valuestring != NULL) {
             const size_t length = strlen(input->valuestring);
-            if (length > 0U && length <= YKV_LLM_TEST_PROMPT_MAX &&
+            if (length > 0U && length <= max_chars &&
                 length < output_size) {
                 memcpy(output, input->valuestring, length + 1U);
                 ok = true;
@@ -425,4 +454,18 @@ bool ykv_llm_test_parse_prompt(const char *body, size_t body_length,
     memset(copy, 0, body_length + 1U);
     free(copy);
     return ok;
+}
+
+bool ykv_llm_test_parse_prompt(const char *body, size_t body_length,
+                               char *output, size_t output_size)
+{
+    return parse_prompt_max(body, body_length, output, output_size,
+                            YKV_LLM_TEST_PROMPT_MAX);
+}
+
+bool ykv_tts_test_parse_prompt(const char *body, size_t body_length,
+                               char *output, size_t output_size)
+{
+    return parse_prompt_max(body, body_length, output, output_size,
+                            YKV_TTS_TEST_PROMPT_MAX);
 }

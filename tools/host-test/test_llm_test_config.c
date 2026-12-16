@@ -87,6 +87,24 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_STRING("base_url", insecure_error.field);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&current, plain, true, &candidate));
+
+    /* TTS reuses the record but additionally requires a visible voice id. */
+    TEST_ASSERT_FALSE(ykv_tts_test_config_valid(&candidate, true));
+    const char *tts_body =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"tts-1\","
+        "\"voice_id\":\"alloy\",\"timeout_s\":30,\"headers\":["
+        "{\"name\":\"Authorization\",\"value\":\"Bearer tts-canary-7\"}]}";
+    ykv_llm_test_config_t tts;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&current, tts_body, false, &tts));
+    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts, false));
+    TEST_ASSERT_EQUAL_STRING("alloy", tts.voice_id);
+    char tts_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&tts, tts_public,
+                                              sizeof(tts_public)));
+    TEST_ASSERT_NULL(strstr(tts_public, "tts-canary-7"));
+    TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"voice_id\":\"alloy\""));
+    TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"Authorization\""));
 }
 
 static void test_rejections(void)
@@ -154,6 +172,20 @@ static void test_parse_prompt(void)
         TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(bad[i], strlen(bad[i]), output,
                                                     sizeof(output)));
     }
+    /* A full LLM answer (>1000 chars) is accepted for the TTS panel. */
+    char long_body[YKV_TTS_TEST_PROMPT_MAX + 32U];
+    char long_output[YKV_TTS_TEST_PROMPT_MAX + 1U];
+    const char prefix[] = "{\"input\":\"";
+    memcpy(long_body, prefix, sizeof(prefix) - 1U);
+    size_t pos = sizeof(prefix) - 1U;
+    for (size_t i = 0U; i < 1500U; ++i) long_body[pos++] = 'a';
+    memcpy(long_body + pos, "\"}", 2U);
+    pos += 2U;
+    TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(long_body, pos, long_output,
+                                                sizeof(long_output)));
+    TEST_ASSERT_TRUE(ykv_tts_test_parse_prompt(long_body, pos, long_output,
+                                               sizeof(long_output)));
+    TEST_ASSERT_EQUAL_UINT(1500U, (unsigned)strlen(long_output));
 }
 
 int main(void)
