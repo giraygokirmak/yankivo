@@ -1,0 +1,86 @@
+#ifndef YANKIVO_CONFIG_STORE_H
+#define YANKIVO_CONFIG_STORE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "app_config.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define YKV_CONFIG_STORE_NAMESPACE "appcfg"
+#define YKV_CONFIG_STORE_SUBMITTED_KEY "submitted"
+#define YKV_CONFIG_STORE_ACTIVE_KEY "active"
+#define YKV_CONFIG_STORE_META_KEY "meta"
+
+typedef enum {
+    YKV_CONFIG_STORE_OK = 0,
+    YKV_CONFIG_STORE_NOT_FOUND,
+    YKV_CONFIG_STORE_INVALID_ARGUMENT,
+    YKV_CONFIG_STORE_BAD_SCHEMA,
+    YKV_CONFIG_STORE_INCOMPLETE,
+    YKV_CONFIG_STORE_IO,
+    YKV_CONFIG_STORE_MEMORY
+} ykv_config_store_status_t;
+
+/* Device-local fixed-width little-endian representation. The host test checks
+ * a valid round trip and corruption rejection, not cross-CPU migration. CRC is
+ * integrity detection, not encryption. Secrets are plain NVS in Phase 1.
+ * Records and this metadata are never public HTTP representations.
+ */
+typedef struct {
+    uint32_t schema;
+    uint32_t version;
+    uint32_t generation;
+    uint32_t payload_bytes;
+    uint32_t payload_crc32;
+    uint32_t complete;
+    ykv_app_config_t config;
+} ykv_config_record_t;
+
+typedef struct {
+    uint32_t schema;
+    uint32_t active_generation;
+    uint32_t pending_generation;
+    uint32_t commit_marker;
+    uint32_t active_crc32;
+    uint32_t crc32;
+} ykv_config_store_meta_t;
+
+uint32_t ykv_config_store_crc32(const void *data, size_t length);
+
+void ykv_config_store_record_init(ykv_config_record_t *record,
+                                  const ykv_app_config_t *config,
+                                   uint32_t generation, bool complete);
+
+bool ykv_config_record_valid(const ykv_config_record_t *record,
+                             const char **reason);
+
+size_t ykv_config_record_encoded_size(void);
+
+bool ykv_config_record_encode(const ykv_config_record_t *record, uint8_t *output,
+                              size_t output_capacity, size_t *output_length);
+
+bool ykv_config_record_decode(ykv_config_record_t *record, const uint8_t *input,
+                              size_t input_length);
+
+/* The portal serializes calls. Submit -> pending marker -> exactly matching
+ * active generation -> final meta/active commit. Boot never selects a pending
+ * candidate. A valid last active blob survives an interrupted new submission.
+ * No old OpenClaw, schema-1/2, or per-key config migration is performed.
+ */
+ykv_config_store_status_t ykv_config_store_load(ykv_app_config_t *config,
+                                                uint32_t *generation,
+                                                const char **error);
+
+ykv_config_store_status_t ykv_config_store_save(
+    const ykv_app_config_t *config, uint32_t *generation, const char **error);
+
+ykv_config_store_status_t ykv_config_store_clear(const char **error);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

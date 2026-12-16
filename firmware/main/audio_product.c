@@ -1,0 +1,210 @@
+/* Product extension compiled in audio.c so the H1 diagnostic globals remain
+ * owned by one module and the same session mutex protects all sessions.
+ * No secondary s_capture or DSP/ring memory is allocated here. */
+
+static bool s_product_playing;
+
+esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
+                                    size_t capacity, unsigned duration_ms,
+                                    unsigned slot, audio_product_block_fn callback,
+                                    void (*raw_block)(const uint8_t *, size_t, void *),
+                                    void *ctx)
+{
+    if (length != NULL) *length = 0U;
+    if (s_tone_worker_shutdown_failed || !s_ready || destination == NULL ||
+        length == NULL || slot > 1U ||
+        duration_ms == 0U || duration_ms > (callback == NULL ? 30000U : 3600000U) ||
+        capacity < AUDIO_PRODUCT_PCM_BYTES ||
+        (callback == NULL && capacity < (size_t)(duration_ms / 10U) * AUDIO_PRODUCT_PCM_BYTES))
+        return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t result = channels_disable(false);
+    if (result == ESP_OK) result = request_amplifier(false, false);
+    if (result == ESP_OK) result = preload_all_silence();
+    if (result == ESP_OK) result = i2s_channel_enable(s_tx);
+    if (result == ESP_OK) { s_tx_enabled = true; result = i2s_channel_enable(s_rx); }
+    if (result == ESP_OK) s_rx_enabled = true;
+    const uint32_t overflow_start = s_rx_dma_overflow_count;
+    for (unsigned discard = 0; discard < AUDIO_STARTUP_DISCARD_BLOCKS && result == ESP_OK; ++discard) {
+        result = read_long_block(s_rx_discard);
+    }
+    size_t written = 0U;
+    const unsigned total_blocks = duration_ms / 10U;
+    for (unsigned block = 0; block < total_blocks && result == ESP_OK; ++block) {
+        uint8_t raw[AUDIO_RAW_BLOCK_BYTES];
+        result = read_long_block(raw);
+        if (result != ESP_OK) break;
+        int16_t out[AUDIO_PRODUCT_BLOCK_SAMPLES];
+        const uint32_t *source = (const uint32_t *)raw;
+        for (unsigned i = 0; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
+            out[i] = (int16_t)(source[2U * (3U * i) + slot] >> 16);
+        }
+        if (callback == NULL) {
+            if (written + sizeof(out) > capacity) { result = ESP_ERR_INVALID_SIZE; break; }
+            memcpy(destination + written, out, sizeof(out));
+        }
+        written += sizeof(out); /* Logical byte count for either mode. */
+        if (callback != NULL && !callback(out, ctx)) break;
+        if (raw_block != NULL) raw_block(raw, sizeof(raw), ctx);
+    }
+    const esp_err_t disable_result = channels_disable(false);
+    if (result == ESP_OK) result = disable_result;
+    if (result == ESP_OK && s_rx_dma_overflow_count != overflow_start) result = ESP_ERR_INVALID_STATE;
+    *length = written;
+    xSemaphoreGive(s_lock);
+    return result;
+}
+
+static esp_err_t product_start_rx_drainer(void)
+{
+    if (s_product_playing) return ESP_ERR_INVALID_STATE;
+    if (s_tone_rx_done != NULL) (void)xSemaphoreTake(s_tone_rx_done, 0);
+    s_tone_rx_stop = false;
+    s_tone_rx_drain_errors = 0;
+    s_tone_read_started = false;
+    s_tone_read_count = 0;
+    s_tone_last_read_error = 0;
+    if (s_tone_rx_task == NULL) {
+        QueueHandle_t command = NULL;
+        QueueHandle_t done = NULL;
+        if (s_tone_rx_command != NULL || s_tone_rx_done != NULL) {
+            if (s_tone_rx_command == NULL) vSemaphoreDelete(s_tone_rx_done);
+            else vSemaphoreDelete(s_tone_rx_command);
+            s_tone_rx_command = NULL;
+            s_tone_rx_done = NULL;
+        }
+        command = xSemaphoreCreateBinary();
+        done = xSemaphoreCreateBinary();
+        if (command == NULL || done == NULL) {
+            if (command != NULL) vSemaphoreDelete(command);
+            if (done != NULL) vSemaphoreDelete(done);
+            return ESP_ERR_NO_MEM;
+        }
+        s_tone_rx_command = command;
+        s_tone_rx_done = done;
+        if (xTaskCreate(tone_rx_discard_task, "product_rx", 3072, NULL, 20,
+                        &s_tone_rx_task) != pdPASS) return ESP_ERR_NO_MEM;
+    }
+    if (s_tone_rx_command == NULL || s_tone_rx_done == NULL) return ESP_ERR_INVALID_STATE;
+    xSemaphoreGive(s_tone_rx_command);
+    const int64_t deadline = esp_timer_get_time() + 150000;
+    while ((!s_tone_read_started || s_tone_read_count == 0) &&
+           esp_timer_get_time() < deadline) {
+        if (s_tone_rx_drain_errors != 0) return ESP_ERR_INVALID_STATE;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return s_tone_read_count > 0 && s_tone_rx_drain_errors == 0 ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+/* Both flush commands precede polling: i2s_channel_write drains the driver's
+ * completion-pointer queue. Only afterward does success permit amp-off. */
+static esp_err_t product_write_block(const uint8_t *data, size_t length)
+{
+    size_t written = 0U;
+    s_tx_software_writing = true;
+    esp_err_t result = i2s_channel_write(s_tx, data, length, &written, pdMS_TO_TICKS(100));
+    s_tx_software_writing = false;
+    if (result != ESP_OK) return result;
+    if (written != length) return ESP_ERR_TIMEOUT;
+    return s_tone_rx_drain_errors == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t product_stop_audio(bool rx_command_sent, esp_err_t original,
+                                    bool drain_on_success)
+{
+    if (drain_on_success && original == ESP_OK && s_tx_enabled) {
+        uint32_t *marker = (uint32_t *)s_tx_block;
+        marker[0] = 0x01020304U;
+        marker[1] = 0U;
+        marker[2] = 0x01020305U;
+        marker[3] = 0U;
+        memset(marker + 4, 0, AUDIO_BLOCK_BYTES - 4U * sizeof(uint32_t));
+        s_tx_end_marker_sent_count = 0U;
+        s_tx_final_silence_sent_count = 0U;
+        original = product_write_block(s_tx_block, AUDIO_BLOCK_BYTES);
+        if (original == ESP_OK) original = product_write_block(s_silence, AUDIO_BLOCK_BYTES);
+        s_tx_observe_final_silence = original == ESP_OK;
+        if (original == ESP_OK) {
+            original = wait_dma_sent(&s_tx_end_marker_sent_count, 0U, 1U) &&
+                       wait_dma_sent(&s_tx_final_silence_sent_count, 0U, 1U)
+                     ? ESP_OK : ESP_ERR_TIMEOUT;
+        }
+        s_tx_observe_final_silence = false;
+    }
+    const esp_err_t disable = channels_disable(true);
+    if (rx_command_sent) {
+        s_tone_rx_stop = true;
+        if (s_tone_rx_done == NULL ||
+            xSemaphoreTake(s_tone_rx_done, pdMS_TO_TICKS(250)) != pdTRUE) {
+            s_tone_worker_shutdown_failed = true;
+            if (original == ESP_OK) original = ESP_ERR_TIMEOUT;
+        }
+    }
+    if (original == ESP_OK && s_tone_rx_drain_errors != 0) original = ESP_ERR_INVALID_STATE;
+    if (original == ESP_OK) original = disable;
+    if (disable != ESP_OK) {
+        /* Never erase a failed low-side observation or reuse a live worker. */
+        s_tone_worker_shutdown_failed = true;
+        uart_bridge_logf("Audio cleanup: operation=%d disable=%d amp_state=%d",
+                         (int)original, (int)disable, (int)board_amplifier_requested());
+        if (original == ESP_OK) original = disable;
+    }
+    return original;
+}
+
+esp_err_t audio_playback_start(void)
+{
+    if (!s_ready || s_product_playing || s_tone_worker_shutdown_failed) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t result = channels_disable(false);
+    if (result == ESP_OK) result = request_amplifier(false, false);
+    if (result == ESP_OK) result = preload_all_silence();
+    if (result == ESP_OK) result = i2s_channel_enable(s_tx);
+    if (result == ESP_OK) { s_tx_enabled = true; result = i2s_channel_enable(s_rx); }
+    if (result == ESP_OK) s_rx_enabled = true;
+    bool rx_command_sent = false;
+    if (result == ESP_OK) {
+        result = product_start_rx_drainer();
+        rx_command_sent = s_tone_read_started;
+    }
+    /* PCM is validated before this callback. Only this verified playback opens
+     * the amplifier; boot, capture, HTTP/JSON/WAV failures leave it disabled. */
+    if (result == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(6));
+        result = request_amplifier(true, false);
+    }
+    if (result != ESP_OK) {
+        result = product_stop_audio(rx_command_sent, result, false);
+        /* No playback was published; return the lock on this failure path. */
+        xSemaphoreGive(s_lock);
+        return result;
+    }
+    s_product_playing = true;
+    return ESP_OK;
+}
+
+esp_err_t audio_playback_write(const uint8_t *data, size_t length)
+{
+    if (!s_product_playing) return ESP_ERR_INVALID_STATE;
+    esp_err_t result = ESP_OK;
+    while (length != 0U && result == ESP_OK && !s_tone_worker_shutdown_failed) {
+        const size_t chunk = length < AUDIO_BLOCK_BYTES ? length : AUDIO_BLOCK_BYTES;
+        result = product_write_block(data, chunk);
+        data += chunk;
+        length -= chunk;
+    }
+    return result;
+}
+
+esp_err_t audio_playback_finish(void)
+{
+    if (!s_product_playing) {
+        esp_err_t amp_result = request_amplifier(false, false);
+        if (amp_result != ESP_OK) s_tone_worker_shutdown_failed = true;
+        return amp_result;
+    }
+    esp_err_t result = product_stop_audio(true, ESP_OK, true);
+    s_product_playing = false;
+    xSemaphoreGive(s_lock);
+    return result;
+}

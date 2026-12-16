@@ -1,0 +1,29 @@
+#ifndef YANKIVO_LLM_CLIENT_H
+#define YANKIVO_LLM_CLIENT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "audio.h"
+#include "app_config.h"
+#include "esp_err.h"
+
+#define YKV_STT_TEXT_MAX APP_CONFIG_TEXT_MAX
+#define YKV_LLM_TEXT_MAX APP_CONFIG_TEXT_MAX
+#define YKV_HTTP_REQUEST_MAX 7680U
+#define YKV_HTTP_RESPONSE_MAX (16U * 1024U)
+#define YKV_TTS_RESPONSE_MAX 196608U
+#define YKV_TTS_DECODE_BUFFER_BYTES 12288U
+
+esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
+                               const uint8_t *wav, size_t wav_length,
+                               char *text, size_t text_size);
+esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
+                         char *answer, size_t answer_size);
+esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
+                           esp_err_t (*start_playback)(void *ctx),
+                           esp_err_t (*write_playback)(void *ctx, const uint8_t *data,
+                                                       size_t length),
+                           esp_err_t (*finish_playback)(void *ctx), void *ctx);
+
+#endif

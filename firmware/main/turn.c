@@ -1,0 +1,250 @@
+#include "turn.h"
+
+#include "audio.h"
+#include "llm_client.h"
+#include "uart_bridge.h"
+#include "wav.h"
+#include "wifi_mgmt.h"
+#include "wake.h"
+
+#include "esp_heap_caps.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TURN_RECORD_MS YKV_PRODUCT_RECORD_MS
+#define TURN_PCM_BYTES YKV_PRODUCT_PCM_BYTES
+
+static const ykv_app_config_t *s_config;
+static TaskHandle_t s_task;
+static QueueHandle_t s_queue;
+static turn_status_fn s_status;
+static volatile turn_state_t s_state = TURN_IDLE;
+static const char *s_error;
+static uint8_t *s_pcm;
+static unsigned s_record_ms = TURN_RECORD_MS;
+static portMUX_TYPE s_request_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void publish_state(turn_state_t state, esp_err_t error)
+{
+    s_state = state;
+    if (s_status != NULL) s_status(state, error);
+}
+
+static esp_err_t start(void *ctx)
+{
+    (void)ctx;
+    return audio_playback_start();
+}
+
+static esp_err_t write(void *ctx, const uint8_t *data, size_t length)
+{
+    (void)ctx;
+    return audio_playback_write(data, length);
+}
+
+static esp_err_t finish(void *ctx)
+{
+    (void)ctx;
+    return audio_playback_finish();
+}
+
+static esp_err_t execute(void)
+{
+    publish_state(TURN_CAPTURE, ESP_OK);
+    size_t bytes = 0U;
+    esp_err_t result = audio_product_capture_pcm(
+        s_pcm + YKV_WAV_HEADER_BYTES, &bytes, TURN_PCM_BYTES, s_record_ms,
+        0U, NULL, NULL, NULL);
+    if (result == ESP_OK && bytes + YKV_WAV_HEADER_BYTES > s_config->stt_max_upload_bytes) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (result != ESP_OK || bytes < 320U || bytes > UINT32_MAX - YKV_WAV_HEADER_BYTES) {
+        return result == ESP_OK ? ESP_ERR_INVALID_SIZE : result;
+    }
+    ykv_wav_write_header(s_pcm, (uint32_t)bytes);
+    publish_state(TURN_STT, ESP_OK);
+    char *text = (char *)malloc(YKV_STT_TEXT_MAX + 1U);
+    char *answer = (char *)malloc(YKV_LLM_TEXT_MAX + 1U);
+    if (text == NULL || answer == NULL) {
+        free(text);
+        free(answer);
+        return ESP_ERR_NO_MEM;
+    }
+    result = ykv_direct_transcribe(s_config, s_pcm, bytes + YKV_WAV_HEADER_BYTES,
+                                   text, YKV_STT_TEXT_MAX + 1U);
+    if (result == ESP_OK) {
+        memset(answer, 0, YKV_LLM_TEXT_MAX + 1U);
+        publish_state(TURN_LLM, ESP_OK);
+        result = ykv_direct_chat(s_config, text, answer, YKV_LLM_TEXT_MAX + 1U);
+    }
+    if (result == ESP_OK) {
+        publish_state(TURN_TTS, ESP_OK);
+        result = ykv_direct_speak(s_config, answer, start, write, finish, NULL);
+    }
+    if (result != ESP_OK) (void)audio_playback_finish();
+    memset(text, 0, YKV_STT_TEXT_MAX + 1U);
+    memset(answer, 0, YKV_LLM_TEXT_MAX + 1U);
+    free(text);
+    free(answer);
+    if (result == ESP_OK) publish_state(TURN_PLAY, ESP_OK);
+    return result;
+}
+
+static void task_main(void *argument)
+{
+    (void)argument;
+    uint8_t token;
+    for (;;) {
+        /* The worker alone drains the accepted request. No polling path may
+         * consume it between the state claim and audio acquisition. */
+        if (xQueueReceive(s_queue, &token, portMAX_DELAY) != pdTRUE) continue;
+        /* turn_request already excluded a competing wake detection. Disable
+         * waits until any pre-existing I2S owner really releases the device. */
+        wake_set_enabled(false);
+        s_error = NULL;
+        esp_err_t result = ESP_OK;
+        if (!wifi_mgmt_time_synchronized()) {
+            s_error = "time_or_wifi_not_ready";
+            result = ESP_ERR_WIFI_NOT_CONNECT;
+        } else {
+            result = execute();
+        }
+        if (result != ESP_OK) {
+            static char errors[12][24];
+            static unsigned next_error;
+            const unsigned slot = next_error++ % 12U;
+            (void)snprintf(errors[slot], sizeof(errors[slot]), "turn_error_%d", (int)result);
+            s_error = errors[slot];
+            uart_bridge_logf("Turn failed: %s", s_error);
+            publish_state(TURN_ERROR, result);
+        }
+        /* Report post-phase heap and the lifetime low-water mark. These samples
+         * are not a claim that the minimum allocation within every phase was
+         * measured directly. No transcript or provider response is logged. */
+        uint32_t minimum = UINT32_MAX;
+        for (size_t sample = 0U; sample < 64U; ++sample) {
+            const uint32_t free = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+            if (free < minimum) minimum = free;
+            vPortYield();
+        }
+        if (minimum == UINT32_MAX) minimum = 0U;
+        uart_bridge_logf("Post-turn heap: %lu; largest: %lu; lifetime minimum: %lu",
+                         (unsigned long)minimum,
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+        publish_state(TURN_IDLE, ESP_OK);
+        /* Both task context and request ownership are now idle; a subsequent
+         * wake or HTTP request is a new turn, never the old one's duplicate. */
+        if (wifi_mgmt_sta_connected() && wifi_mgmt_time_synchronized()) wake_set_enabled(true);
+    }
+}
+
+esp_err_t turn_init(const ykv_app_config_t *config)
+{
+    if (config == NULL || s_task != NULL || s_config != NULL) return ESP_ERR_INVALID_ARG;
+    /* A setup-only boot never enables wake or allocates a turn. Configuration
+     * changes are applied by a deferred restart, not by mutating this pointer. */
+    if (!ykv_app_config_complete(config, NULL, 0U)) return ESP_ERR_INVALID_STATE;
+    s_config = config;
+    s_record_ms = (unsigned)((config->stt_max_upload_bytes - YKV_WAV_HEADER_BYTES) /
+                             APP_CONFIG_STT_UPLOAD_STEP) * 10U;
+    if (s_record_ms > TURN_RECORD_MS) s_record_ms = TURN_RECORD_MS;
+    if (s_record_ms == 0U) {
+        s_config = NULL;
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_queue = xQueueCreate(1U, sizeof(uint8_t));
+    if (s_queue == NULL) return ESP_ERR_NO_MEM;
+    s_pcm = audio_product_capture_arena();
+    if (s_pcm == NULL || audio_product_capture_arena_size() < APP_CONFIG_STT_UPLOAD_MAX ||
+        APP_CONFIG_STT_UPLOAD_MAX < YKV_WAV_HEADER_BYTES + TURN_PCM_BYTES) {
+        vQueueDelete(s_queue);
+        s_queue = NULL;
+        s_config = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreate(task_main, "turn", 8192, NULL, 5, &s_task) != pdPASS) {
+        vQueueDelete(s_queue);
+        s_queue = NULL;
+        s_pcm = NULL;
+        s_config = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+bool turn_request(void)
+{
+    if (s_queue == NULL || s_config == NULL || !wifi_mgmt_sta_connected() ||
+        !wifi_mgmt_time_synchronized() || !ykv_app_config_complete(s_config, NULL, 0U)) return false;
+    bool accepted = false;
+    taskENTER_CRITICAL(&s_request_mux);
+    if (s_state == TURN_IDLE && uxQueueMessagesWaiting(s_queue) == 0U) {
+        /* Set the owner before asking wake to stop: no second request can pass
+         * while the previous request is waiting on the audio lock. */
+        s_state = TURN_CAPTURE;
+        accepted = true;
+        const uint8_t token = 1U;
+        accepted = xQueueSend(s_queue, &token, 0) == pdTRUE;
+        if (!accepted) s_state = TURN_IDLE;
+    }
+    taskEXIT_CRITICAL(&s_request_mux);
+    if (accepted) wake_set_enabled(false);
+    return accepted;
+}
+
+bool turn_prepare_reconfigure(void)
+{
+    if (s_queue == NULL || s_config == NULL) return true;
+    bool accepted = false;
+    taskENTER_CRITICAL(&s_request_mux);
+    if (s_state == TURN_IDLE && uxQueueMessagesWaiting(s_queue) == 0U) {
+        s_state = TURN_RECONFIG;
+        accepted = true;
+    }
+    taskEXIT_CRITICAL(&s_request_mux);
+    if (accepted) wake_set_enabled(false);
+    return accepted;
+}
+
+void turn_cancel_reconfigure(void)
+{
+    taskENTER_CRITICAL(&s_request_mux);
+    if (s_state == TURN_RECONFIG) s_state = TURN_IDLE;
+    taskEXIT_CRITICAL(&s_request_mux);
+    /* If saving and publication actually succeeded, the caller restarts and
+     * never calls this. Only failures can return the device to WakeNet. */
+    publish_state(TURN_IDLE, ESP_OK);
+    if (wifi_mgmt_sta_connected() && wifi_mgmt_time_synchronized()) wake_set_enabled(true);
+}
+
+bool turn_in_progress(void)
+{
+    return s_state != TURN_IDLE;
+}
+
+void turn_poll(void)
+{
+    /* Intentionally no queue receive: the worker alone owns request lifetime. */
+}
+
+void turn_set_status(turn_status_fn callback)
+{
+    s_status = callback;
+}
+
+bool turn_is_busy(void)
+{
+    return s_state != TURN_IDLE || (s_queue != NULL && uxQueueMessagesWaiting(s_queue) != 0U);
+}
+
+const char *turn_last_error(void)
+{
+    return s_error;
+}

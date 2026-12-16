@@ -1,0 +1,268 @@
+#include "json_protocol.h"
+#include "wav.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int s_failures;
+
+#define CHECK(condition) do { if (!(condition)) { \
+    (void)fprintf(stderr, "FAIL %s:%d: %s\n", __func__, __LINE__, #condition); \
+    ++s_failures; } } while (0)
+
+static bool put32(unsigned char *p, unsigned value)
+{
+    if (p == NULL) return false;
+    p[0] = (unsigned char)value;
+    p[1] = (unsigned char)(value >> 8);
+    p[2] = (unsigned char)(value >> 16);
+    p[3] = (unsigned char)(value >> 24);
+    return true;
+}
+
+typedef struct {
+    unsigned char *bytes;
+    size_t used;
+    size_t capacity;
+} sink_t;
+
+static bool sink(const uint8_t *data, size_t length, void *context)
+{
+    sink_t *out = (sink_t *)context;
+    if (out->used + length > out->capacity) return false;
+    memcpy(out->bytes + out->used, data, length);
+    out->used += length;
+    return true;
+}
+
+static bool contains(const unsigned char *data, size_t length, const char *needle)
+{
+    const size_t n = strlen(needle);
+    for (size_t i = 0; n <= length && i <= length - n; ++i) {
+        if (memcmp(data + i, needle, n) == 0) return true;
+    }
+    return false;
+}
+
+static unsigned sample_word(const unsigned char *p)
+{
+    return (unsigned)p[3] << 24 | (unsigned)p[2] << 16 |
+           (unsigned)p[1] << 8 | p[0];
+}
+
+static void test_wav_round_trip(void)
+{
+    uint8_t *full = NULL;
+    uint8_t decode[64];
+    const unsigned cases[][2] = {{16000, 1}, {24000, 1}, {48000, 1},
+                                 {16000, 2}, {24000, 2}, {48000, 2}};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        const unsigned rate = cases[c][0], channels = cases[c][1];
+        const size_t pcm_bytes = 3U * channels * 2U;
+        const size_t length = YKV_WAV_HEADER_BYTES + pcm_bytes;
+        full = (uint8_t *)malloc(length);
+        CHECK(full != NULL);
+        if (full == NULL) continue;
+        ykv_wav_write_header(full, (uint32_t)pcm_bytes);
+        /* This fixture is explicitly little-endian; no packed struct cast. */
+        full[22] = (uint8_t)channels;
+        full[23] = (uint8_t)(channels >> 8);
+        full[24] = (uint8_t)rate;
+        full[25] = (uint8_t)(rate >> 8);
+        full[26] = (uint8_t)(rate >> 16);
+        full[27] = (uint8_t)(rate >> 24);
+        put32(full + 28, rate * channels * 2U);
+        full[32] = (uint8_t)(channels * 2U);
+        for (unsigned ch = 0; ch < channels; ++ch) {
+            full[44 + 2 * ch] = 0x34;
+            full[44 + 2 * ch + 1] = 0x12;
+        }
+        ykv_wav_info_t info;
+        CHECK(ykv_wav_parse(full, length, &info));
+        CHECK(info.source_rate == rate);
+        CHECK(info.data_offset == 44U && info.data_bytes == pcm_bytes);
+        unsigned char stereo[1024];
+        sink_t output = {stereo, 0U, sizeof(stereo)};
+        size_t samples = 0U;
+        CHECK(ykv_wav_play_blocks(full, length, sink, &output, decode,
+                                  sizeof(decode), &samples));
+        CHECK(samples == 3U * 48000U / rate);
+        CHECK(output.used == samples * 8U);
+        if (output.used == samples * 8U) {
+            CHECK(sample_word(stereo) == 0x12340000U);
+            CHECK(sample_word(stereo + 4) == 0x12340000U);
+        }
+        free(full); full = NULL;
+
+        full = (uint8_t *)malloc(length);
+        ykv_wav_write_header(full, (uint32_t)pcm_bytes);
+        full[22] = (uint8_t)channels;
+        full[23] = (uint8_t)(channels >> 8);
+        full[24] = (uint8_t)rate; full[25] = (uint8_t)(rate >> 8);
+        full[26] = (uint8_t)(rate >> 16); full[27] = (uint8_t)(rate >> 24);
+        put32(full + 28, rate * channels * 2U);
+        full[32] = (uint8_t)(channels * 2U);
+        const size_t step = 2U * channels;
+        CHECK(!ykv_wav_parse(full, length - step, &info));
+        free(full); full = NULL;
+        /* Exercise an all-stereo left/right distinction separately below. */
+    }
+    uint8_t stereo_wav[YKV_WAV_HEADER_BYTES + 4U] = {0};
+    ykv_wav_write_header(stereo_wav, 4U);
+    stereo_wav[22] = 2;
+    put32(stereo_wav + 28, 64000U);
+    stereo_wav[32] = 4;
+    stereo_wav[44] = 0x34; stereo_wav[45] = 0x12;
+    stereo_wav[46] = 0x78; stereo_wav[47] = 0x56;
+    unsigned char converted[96];
+    sink_t stereo_sink = {converted, 0U, sizeof(converted)};
+    size_t stereo_samples = 0U;
+    CHECK(ykv_wav_play_blocks(stereo_wav, sizeof(stereo_wav), sink, &stereo_sink,
+                              decode, sizeof(decode), &stereo_samples));
+    /* 16 kHz input is repeated three times at the 48 kHz I2S rate. */
+    CHECK(stereo_samples == 3U && stereo_sink.used == 24U);
+    if (stereo_sink.used == 24U) {
+        for (size_t repeat = 0; repeat < 3U; ++repeat) {
+            CHECK(sample_word(converted + repeat * 8U) == 0x12340000U);
+            CHECK(sample_word(converted + repeat * 8U + 4U) == 0x56780000U);
+        }
+    }
+
+    /* fmt is not required to be the first chunk. A 16-byte fmt payload at
+     * offset 20 and stereo data after it must retain the right channel. */
+    uint8_t chunked[64] = {0};
+    memcpy(chunked, "RIFF", 4U);
+    put32(chunked + 4U, 48U);
+    memcpy(chunked + 8U, "WAVEJUNK", 8U);
+    put32(chunked + 16U, 0U);
+    memcpy(chunked + 20U, "fmt ", 4U);
+    put32(chunked + 24U, 16U);
+    chunked[28] = 1U;
+    chunked[30] = 2U;
+    put32(chunked + 32U, 16000U);
+    put32(chunked + 36U, 64000U);
+    chunked[40] = 4U;
+    chunked[42] = 16U;
+    memcpy(chunked + 44U, "data", 4U);
+    put32(chunked + 48U, 4U);
+    chunked[52] = 0x34U; chunked[53] = 0x12U;
+    chunked[54] = 0x78U; chunked[55] = 0x56U;
+    ykv_wav_info_t chunked_info;
+    CHECK(ykv_wav_parse(chunked, 56U, &chunked_info));
+    CHECK(chunked_info.fmt_offset == 20U && chunked_info.data_offset == 52U);
+    memset(converted, 0, sizeof(converted));
+    stereo_sink.used = 0U;
+    CHECK(ykv_wav_play_blocks(chunked, 56U, sink, &stereo_sink,
+                              decode, sizeof(decode), &stereo_samples));
+    CHECK(stereo_samples == 3U && stereo_sink.used == 24U);
+    if (stereo_sink.used == 24U) {
+        CHECK(sample_word(converted) == 0x12340000U);
+        CHECK(sample_word(converted + 4U) == 0x56780000U);
+        CHECK(sample_word(converted + 16U) == 0x12340000U);
+        CHECK(sample_word(converted + 20U) == 0x56780000U);
+    }
+}
+
+static void test_wav_rejection(void)
+{
+    uint8_t wav[48];
+    ykv_wav_write_header(wav, 4U);
+    wav[44] = 1; wav[45] = 0; wav[46] = 2; wav[47] = 0;
+    ykv_wav_info_t info;
+    CHECK(ykv_wav_parse(wav, sizeof(wav), &info));
+    wav[24] = 44; wav[25] = 172;
+    CHECK(!ykv_wav_parse(wav, sizeof(wav), &info));
+    ykv_wav_write_header(wav, 4U);
+    wav[34] = 24;
+    CHECK(!ykv_wav_parse(wav, sizeof(wav), &info));
+    ykv_wav_write_header(wav, 4U);
+    wav[40] = 3;
+    CHECK(!ykv_wav_parse(wav, sizeof(wav), &info));
+    ykv_wav_write_header(wav, 4U);
+    put32(wav + 4, 0xffffffffU);
+    CHECK(!ykv_wav_parse(wav, sizeof(wav), &info));
+    uint8_t decode[8]; unsigned char output[16];
+    sink_t out = {output, 0, sizeof(output)};
+    size_t samples;
+    ykv_wav_write_header(wav, 4U);
+    CHECK(!ykv_wav_play_blocks(wav, sizeof(wav), sink, &out, decode, 15U, &samples));
+}
+
+static void test_json(void)
+{
+    char output[4096];
+    const char llm[] = "{\"model\":\"model\",\"messages\":[{\"role\":\"user\",\"content\":\"Merhaba d\u00fcnya\"}],\"stream\":false}";
+    const size_t n = ykv_json_write_llm_request("model", "Merhaba d\u00fcnya", output, sizeof(output));
+    CHECK(n == strlen(llm));
+    CHECK(n != 0U && memcmp(output, llm, n + 1U) == 0);
+    CHECK(ykv_json_write_llm_request("model", "Merhaba", output, 8U) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "", output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "!!!", output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "\xc0\x80", output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "\xed\xa0\x80", output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "\xe2\x82", output, sizeof(output)) == 0U);
+    const char good[] = "{\"text\":\"Ses kayd\u0131\"}";
+    CHECK(ykv_json_extract_stt_text(good, sizeof(good) - 1U, output, sizeof(output)));
+    CHECK(strcmp(output, "Ses kayd\u0131") == 0);
+    const char trailing[] = "{\"text\":\"a\"}x";
+    CHECK(!ykv_json_extract_stt_text(trailing, sizeof(trailing) - 1U, output, sizeof(output)));
+    const char answer[] = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Yan\u0131t\"},\"finish_reason\":\"stop\"}]}";
+    CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 100U));
+    CHECK(strcmp(output, "Yan\u0131t") == 0);
+    const char empty[] = "{\"choices\":[{\"message\":{\"content\":\"\"}}]}";
+    CHECK(!ykv_json_extract_llm_answer(empty, sizeof(empty) - 1U, output, sizeof(output), 100U));
+    const char tool[] = "{\"choices\":[{\"message\":{\"content\":\"Yan\u0131t\",\"tool_calls\":[]}}]}";
+    CHECK(!ykv_json_extract_llm_answer(tool, sizeof(tool) - 1U, output, sizeof(output), 100U));
+    const char multiple[] = "{\"choices\":[{\"message\":{\"content\":\"a\"}},{\"message\":{\"content\":\"b\"}}]}";
+    CHECK(!ykv_json_extract_llm_answer(multiple, sizeof(multiple) - 1U, output, sizeof(output), 100U));
+    CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 5U));
+    CHECK(!ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 1U));
+}
+
+static void test_tts_and_multipart(void)
+{
+    char text[4096];
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1000U,
+                                     text, sizeof(text)) > 0U);
+    CHECK(strstr(text, "\"response_format\":\"wav\"") != NULL);
+    CHECK(strstr(text, "\"speed\":1") != NULL);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 49, 1000U,
+                                     text, sizeof(text)) == 0U);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 201, 1000U,
+                                     text, sizeof(text)) == 0U);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1U,
+                                     text, sizeof(text)) == 0U);
+    unsigned char wav[32];
+    memset(wav, 0xa5, sizeof(wav));
+    unsigned char joined[1024];
+    size_t total = 0;
+    for (size_t i = 0; i < YKV_STT_MULTIPART_PARTS; ++i) {
+        const size_t n = ykv_json_append_stt_part(joined + total, sizeof(joined) - total,
+                                                  i, wav, sizeof(wav), "whisper", "tr");
+        CHECK(n != 0U);
+        total += n;
+    }
+    CHECK(contains(joined, total, "\r\n\r\n"));
+    CHECK(contains(joined, total, "\xa5\xa5\xa5\xa5"));
+    CHECK(contains(joined, total, "filename=\"turn.wav\""));
+    char ending[64];
+    (void)snprintf(ending, sizeof(ending), "\r\n--%s--\r\n", ykv_stt_multipart_boundary);
+    CHECK(total >= strlen(ending) && memcmp(joined + total - strlen(ending),
+                                            ending, strlen(ending)) == 0);
+    CHECK(ykv_json_append_stt_part(joined, 4U, 3U, wav, sizeof(wav), "whisper", "tr") == 0U);
+}
+
+int main(void)
+{
+    test_wav_round_trip();
+    test_wav_rejection();
+    test_json();
+    test_tts_and_multipart();
+    if (s_failures != 0) {
+        (void)fprintf(stderr, "%d host product-protocol assertions failed\n", s_failures);
+        return 1;
+    }
+    (void)puts("product protocol: PASS (software only; no provider/audio acceptance)");
+    return 0;
+}

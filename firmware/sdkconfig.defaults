@@ -1,0 +1,44 @@
+# Product Phase1 runtime: Wi-Fi (STA + fallback AP), NVS, mDNS, plain-HTTP portal,
+# direct OpenAI-compatible STT/LLM/TTS over HTTP on a trusted LAN, WakeNet9s
+# "Hi, ESP" wake word, and bounded play of a WAV response on the MAX98357A.
+# HTTPS upstream verifies server certificates with the ESP x509 CA bundle.
+# Plain HTTP is opt-in per installation; the portal itself is trusted-LAN HTTP.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE="2MB"
+# Product image must fit the fixed 1 MiB factory partition; retain assertions.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_COMPILER_OPTIMIZATION_LEVEL_RELEASE=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y
+
+# Partition table with one app slot + model (WakeNet) partition.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Logging: WARNING+ so no audio/text is echoed; device status via LOG level.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_LOG_LEVEL=2
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_MAXIMUM_LEVEL_WARN=y
+CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT=y
+CONFIG_I2S_ENABLE_DEBUG_LOG=n
+
+# Wi-Fi stack: one STA + one recovery AP concurrently; upstream uses TLS by default.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_SOFTAP_BEACON_MAX_LEN=752
+CONFIG_LWIP_MAX_SOCKETS=10
+CONFIG_LWIP_SO_REUSE=y
+
+# mDNS component (host yankivo.local). The managed component supplies libmdns.
+# CONFIG_MDNS_TASK_STACK_SIZE etc. set by component default.
+
+# WakeNet model selection: wn9s_hiesp is the only "Hi, ESP" variant available
+# on plain ESP32 (full WakeNet9 is gated to S3/P4/S31 upstream).
+CONFIG_SR_WN_WN9S_HIESP=y
+
+# Phase 1 accepted risk: NVS plain text, no flash encryption, HTTP portal.
+CONFIG_SECURE_FLASH_ENC_ENABLED=n

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yankivo Faz 1</title>
+<style>
+body{font:16px system-ui;max-width:830px;margin:25px auto;padding:0 15px;background:#f5f6fa;color:#17202b}
+fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px 0;padding:15px}label{display:block;margin:9px 0 3px}input{box-sizing:border-box;max-width:100%;width:32em;padding:7px;border:1px solid #8993a4;border-radius:4px}input[type=checkbox]{width:auto}button{padding:10px 18px;margin-left:4px;border-radius:5px;cursor:pointer}.warning{border-left:5px solid #b8520b;background:#fff3cd;padding:12px}.error{color:#a50000}.muted{color:#556171;font-size:.89em}#status{white-space:pre-wrap;padding:10px}h1{font-size:1.65em}h2,h3{font-size:1.1em}.small{width:8em}
+</style>
+<h1>Yankivo Faz 1 • Yapılandırma</h1>
+<div class="warning"><strong>Güvenlik uyarısı:</strong> Bu portal şifrelenmemiş ve kimlik doğrulamasız HTTP kullanır. Aynı ağdaki kişiler ayarları değiştirebilir ve buraya yazdığınız kimlik bilgilerini görebilir. Yalnız güvendiğiniz izole test ağında kullanın.</div>
+<p id="status" role="status">Ayarlar yükleniyor…</p>
+<form id="settings">
+<fieldset><legend>Wi‑Fi ve cihaz</legend>
+<label for="device">Cihaz adı</label><input id="device" name="device_name" data-wifi maxlength="32" required value="yankivo">
+<label for="ssid">Wi‑Fi adı (SSID)</label><input id="ssid" data-wifi maxlength="32" required autocomplete="off">
+<label for="password">Wi‑Fi parolası</label><input id="password" type="password" data-wifi maxlength="64" autocomplete="new-password">
+<span class="muted">Boş bırakmak kayıtlı parolayı korur. Açık ağ için “Açık ağ” işaretleyin.</span>
+<label><input id="open" type="checkbox"> Açık ağ (kayıtlı parolayı temizle)</label>
+<label><input id="insecure" type="checkbox" data-wifi> Geliştirme için sağlayıcılarda HTTP’ye izin ver (şifresiz)</label>
+<div id="wifi-state" class="muted"></div>
+</fieldset>
+<fieldset><legend>Konuşmayı metne çevirme (STT)</legend>
+<label for="surl">Temel URL</label><input id="surl" placeholder="https://sağlayıcı.example/v1" required maxlength="192">
+<label for="smodel">Model</label><input id="smodel" required maxlength="64" autocomplete="off">
+<label for="sauth">Tam Authorization başlık satırı</label><input id="sauth" type="password" placeholder="Authorization: Bearer …" maxlength="399" autocomplete="off">
+<label><input id="sconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
+<label for="slang">Dil</label><input id="slang" class="small" value="tr" maxlength="8" required>
+<label for="stimeout">Zaman aşımı (1…120 s)</label><input id="stimeout" class="small" type="number" min="1" max="120" value="60">
+<label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
+</fieldset>
+<fieldset><legend>Yanıt modeli (LLM)</legend>
+<label for="lurl">Temel URL</label><input id="lurl" placeholder="https://sağlayıcı.example/v1" required maxlength="192">
+<label for="lmodel">Model</label><input id="lmodel" required maxlength="64" autocomplete="off">
+<label for="lauth">Tam Authorization başlık satırı</label><input id="lauth" type="password" placeholder="Authorization: Bearer …" maxlength="399" autocomplete="off">
+<label><input id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
+<label for="ltimeout">Zaman aşımı (1…120 s)</label><input id="ltimeout" class="small" type="number" min="1" max="120" value="60">
+<label for="lmax">Azami yanıt karakteri</label><input id="lmax" class="small" type="number" min="1" max="2048" value="1000">
+</fieldset>
+<fieldset><legend>Konuşma sentezi (TTS)</legend>
+<label for="turl">Temel URL</label><input id="turl" placeholder="https://sağlayıcı.example/v1" required maxlength="192">
+<label for="tmodel">Model</label><input id="tmodel" required maxlength="64" autocomplete="off">
+<label for="tauth">Tam Authorization başlık satırı</label><input id="tauth" type="password" placeholder="Authorization: Bearer …" maxlength="399" autocomplete="off">
+<label><input id="tconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
+<label for="voice">Ses kimliği</label><input id="voice" required maxlength="64" autocomplete="off">
+<label for="ttimeout">Zaman aşımı (1…120 s)</label><input id="ttimeout" class="small" type="number" min="1" max="120" value="60">
+<label for="tmax">Azami metin karakteri</label><input id="tmax" class="small" type="number" min="1" max="2048" value="1000">
+<label for="speed">Hız</label><select id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
+</fieldset>
+<button type="submit">Doğrula, kaydet ve yeniden başlat</button><button type="button" id="turn">Bir tur dene</button>
+</form>
+<p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası cihazdan geri okunmaz. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır.</p>
+<p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. DSP/FIR, VAD, AEC ve session/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, ESP” kabulü anlamına gelmez.</p>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const text=s=>String(s??'');
+function report(s,bad=false){$('status').textContent=s;$('status').className=bad?'error':''}
+function service(c,prefix,limitId,limitProperty,fallback){
+ $(prefix+'url').value=text(c.base_url);$(prefix+'model').value=text(c.model_id);
+ $(prefix+'timeout').value=Number(c.timeout_s||60);
+ $(limitId).value=Number(c[limitProperty]||fallback);
+ $(prefix+'configured').checked=Boolean(c.headers_configured);
+}
+async function load(){try{
+ const r=await fetch('/api/config',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
+ const c=await r.json();
+ $('device').value=text(c.wifi.device_name||'yankivo');$('ssid').value=text(c.wifi.ssid);
+ $('insecure').checked=Boolean(c.wifi.allow_insecure_http);$('open').checked=false;
+ $('wifi-state').textContent=c.wifi.password_configured?'Kayıtlı parola var; değeri gösterilmez.':'Kayıtlı parola yok.';
+ service(c.stt,'s','smax','max_upload_bytes',192044);
+ service(c.llm,'l','lmax','max_chars',1000);
+ service(c.tts,'t','tmax','max_chars',1000);
+ $('slang').value=text(c.stt.language||'tr');$('voice').value=text(c.tts.voice_id);
+ $('speed').value=String(Number(c.tts.speed||100));
+ report(c.complete?'Yapılandırma tamam. Fiziksel kabul testleri ayrıdır.':'Eksik ayarlar: '+text(c.missing));
+}catch(e){report('Ayarlar okunamadı: '+e.message,true)}}
+$('settings').addEventListener('submit',async event=>{event.preventDefault();
+ if(!$('settings').reportValidity())return;
+ try{
+ const body={wifi:{ssid:$('ssid').value,device_name:$('device').value,password:$('open').checked?null:$('password').value,allow_insecure_http:$('insecure').checked},
+ stt:{base_url:$('surl').value,model_id:$('smodel').value,authorization_header:$('sauth').value,language:$('slang').value,timeout_s:Number($('stimeout').value),max_upload_bytes:Number($('smax').value)},
+ llm:{base_url:$('lurl').value,model_id:$('lmodel').value,authorization_header:$('lauth').value,timeout_s:Number($('ltimeout').value),max_chars:Number($('lmax').value)},
+ tts:{base_url:$('turl').value,model_id:$('tmodel').value,authorization_header:$('tauth').value,voice_id:$('voice').value,timeout_s:Number($('ttimeout').value),max_chars:Number($('tmax').value),speed:Number($('speed').value)}};
+ const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const response=await r.json();if(!r.ok)throw Error(response.field?response.field+': '+response.error:response.error||'HTTP '+r.status);
+ $('password').value='';for(const id of ['sauth','lauth','tauth'])$(id).value='';
+ report('Kaydedildi, nesil '+response.generation+'. Cihaz yeniden başlatılıyor; STA IP adresini seri konsoldan izleyin.');
+ }catch(e){report('Kaydedilmedi; önceki ayarlar korunuyor: '+e.message,true)}});
+$('turn').addEventListener('click',async()=>{try{const r=await fetch('/api/turn',{method:'POST'});const v=await r.json();if(!r.ok)throw Error(v.error||'HTTP '+r.status);report('Tur kuyruğa alındı; yapılandırılmış STT/LLM/TTS sağlayıcıları kullanılacak.')}catch(e){report('Tur başlatılamadı: '+e.message,true)}});
+load();
+</script>
+</html>

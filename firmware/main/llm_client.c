@@ -1,0 +1,275 @@
+#include "llm_client.h"
+
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "json_protocol.h"
+#include "wav.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define JSON_PART_BUFFER 2048U
+#define HTTP_STATUS_ERROR (ESP_ERR_HTTP_BASE + 0x40)
+
+/* Never log provider bodies, URLs or authorization values. */
+static esp_err_t init_client(esp_http_client_handle_t *out,
+                             const ykv_service_config_t *service,
+                             bool allow_insecure_http, const char *suffix,
+                             const char *content_type, const char *accept)
+{
+    char url[APP_CONFIG_BASE_URL_MAX + 48U];
+    if (!ykv_app_config_endpoint(service, allow_insecure_http, suffix, url, sizeof(url))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_http_client_config_t configuration = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = (int)service->timeout_s * 1000,
+        .disable_auto_redirect = true,
+        .max_redirection_count = 0,
+        .max_authorization_retries = 0,
+        .buffer_size = 2048,
+        .buffer_size_tx = 2048,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    *out = esp_http_client_init(&configuration);
+    if (*out == NULL) return ESP_ERR_NO_MEM;
+    esp_err_t result = esp_http_client_set_header(*out, "Authorization",
+                                                   service->authorization_value);
+    if (result == ESP_OK) result = esp_http_client_set_header(*out, "Accept", accept);
+    if (result == ESP_OK) result = esp_http_client_set_header(*out, "Content-Type", content_type);
+    if (result != ESP_OK) {
+        (void)esp_http_client_cleanup(*out);
+        *out = NULL;
+        return result;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t write_all(esp_http_client_handle_t client, const uint8_t *data, size_t length)
+{
+    size_t position = 0U;
+    while (position < length) {
+        const size_t remaining = length - position;
+        const int amount = remaining > INT32_MAX ? INT32_MAX : (int)remaining;
+        const int written = esp_http_client_write(client, (const char *)data + position, amount);
+        if (written <= 0) return ESP_ERR_HTTP_WRITE_DATA;
+        position += (size_t)written;
+    }
+    return ESP_OK;
+}
+
+/* Retain a bounded body even if headers and initial payload arrive together. */
+static esp_err_t read_response(esp_http_client_handle_t client, uint8_t *buffer,
+                               size_t maximum, size_t *response_length)
+{
+    const int status = esp_http_client_get_status_code(client);
+    if (status < 200 || status >= 300) return HTTP_STATUS_ERROR;
+    const int64_t content_length = esp_http_client_get_content_length(client);
+    if (content_length >= 0 && (uint64_t)content_length > maximum) return ESP_ERR_INVALID_SIZE;
+    size_t used = 0U;
+    for (;;) {
+        /* The +1 byte is reserved for NUL; an excess byte is never written to
+         * buffer[maximum + 1]. This accepts exactly maximum bytes, then EOF. */
+        uint8_t excess;
+        const bool probe = used == maximum;
+        void *destination = !probe ? (void *)(buffer + used) : (void *)&excess;
+        const int got = esp_http_client_read(client, (char *)destination,
+                                             !probe ? (int)(maximum - used) : 1);
+        if (got < 0) return ESP_FAIL;
+        if (got == 0) break;
+        if (probe) return ESP_ERR_INVALID_SIZE;
+        used += (size_t)got;
+    }
+    if (used == 0U || !esp_http_client_is_complete_data_received(client)) return ESP_FAIL;
+    buffer[used] = 0U;
+    *response_length = used;
+    return ESP_OK;
+}
+
+static esp_err_t post_request(esp_http_client_handle_t client, const uint8_t *body,
+                              size_t length, uint8_t *response, size_t maximum,
+                              size_t *response_length)
+{
+    if (length > INT32_MAX) return ESP_ERR_INVALID_SIZE;
+    esp_err_t result = esp_http_client_open(client, (int)length);
+    if (result == ESP_OK) result = write_all(client, body, length);
+    if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        result = ESP_ERR_HTTP_FETCH_HEADER;
+    }
+    if (result == ESP_OK) result = read_response(client, response, maximum, response_length);
+    (void)esp_http_client_close(client);
+    return result;
+}
+
+esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
+                                const uint8_t *wav, size_t wav_length,
+                                char *text, size_t text_size)
+{
+    if (config == NULL || wav == NULL || wav_length > config->stt_max_upload_bytes ||
+        wav_length > APP_CONFIG_STT_UPLOAD_MAX || text == NULL || text_size < 2U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    size_t sizes[YKV_STT_MULTIPART_PARTS];
+    uint8_t (*parts)[JSON_PART_BUFFER] = calloc(YKV_STT_MULTIPART_PARTS - 1U,
+                                                JSON_PART_BUFFER);
+    size_t total = 0U;
+    if (parts == NULL) return ESP_ERR_NO_MEM;
+    for (size_t i = 0; i < YKV_STT_MULTIPART_PARTS; ++i) {
+        sizes[i] = ykv_json_append_stt_part(i == 3U ? NULL : parts[i > 3U ? 3U : i],
+                                            i == 3U ? 0U : JSON_PART_BUFFER,
+                                            i, wav, wav_length,
+                                            config->stt.model_id, config->language);
+        if (sizes[i] == 0U || total > INT32_MAX - sizes[i]) {
+            free(parts);
+            return ESP_ERR_INVALID_SIZE;
+        }
+        total += sizes[i];
+    }
+    char content_type[72];
+    esp_http_client_handle_t client = NULL;
+    (void)snprintf(content_type, sizeof(content_type), "multipart/form-data; boundary=%s",
+                   ykv_stt_multipart_boundary);
+    esp_err_t result = init_client(&client, &config->stt, config->network.allow_insecure_http,
+                                   "/audio/transcriptions", content_type, "application/json");
+    if (result == ESP_OK) result = esp_http_client_open(client, (int)total);
+    for (size_t i = 0; i < YKV_STT_MULTIPART_PARTS && result == ESP_OK; ++i) {
+        result = write_all(client, i == 3U ? wav : parts[i > 3U ? 3U : i], sizes[i]);
+    }
+    uint8_t *response = malloc(YKV_HTTP_RESPONSE_MAX + 1U);
+    if (response == NULL) result = ESP_ERR_NO_MEM;
+    size_t length = 0U;
+    if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        result = ESP_ERR_HTTP_FETCH_HEADER;
+    }
+    if (result == ESP_OK) result = read_response(client, response, YKV_HTTP_RESPONSE_MAX, &length);
+    if (client != NULL) {
+        (void)esp_http_client_close(client);
+        (void)esp_http_client_cleanup(client);
+    }
+    if (result == ESP_OK && !ykv_json_extract_stt_text((const char *)response, length,
+                                                        text, text_size)) {
+        result = HTTP_STATUS_ERROR;
+    }
+    if (result != ESP_OK) text[0] = '\0';
+    free(parts);
+    if (response != NULL) {
+        memset(response, 0, YKV_HTTP_RESPONSE_MAX + 1U);
+        free(response);
+    }
+    return result;
+}
+
+esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
+                          char *answer, size_t answer_size)
+{
+    if (config == NULL || text == NULL || answer == NULL || answer_size < 2U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char *request = malloc(YKV_HTTP_REQUEST_MAX);
+    uint8_t *response = malloc(YKV_HTTP_RESPONSE_MAX + 1U);
+    if (request != NULL) request[0] = '\0';
+    if (request == NULL || response == NULL) {
+        free(request);
+        free(response);
+        answer[0] = '\0';
+        return ESP_ERR_NO_MEM;
+    }
+    const size_t length = ykv_json_write_llm_request(config->llm.model_id, text,
+                                                      request, YKV_HTTP_REQUEST_MAX);
+    esp_http_client_handle_t client = NULL;
+    esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
+        init_client(&client, &config->llm, config->network.allow_insecure_http,
+                    "/chat/completions", "application/json", "application/json");
+    size_t response_length = 0U;
+    if (result == ESP_OK) {
+        result = post_request(client, (const uint8_t *)request, length, response,
+                              YKV_HTTP_RESPONSE_MAX, &response_length);
+    }
+    if (client != NULL) (void)esp_http_client_cleanup(client);
+    if (result == ESP_OK && !ykv_json_extract_llm_answer(
+        (const char *)response, response_length, answer, answer_size, config->llm_max_chars)) {
+        result = HTTP_STATUS_ERROR;
+    }
+    if (result != ESP_OK) answer[0] = '\0';
+    memset(request, 0, YKV_HTTP_REQUEST_MAX);
+    memset(response, 0, YKV_HTTP_RESPONSE_MAX + 1U);
+    free(request);
+    free(response);
+    return result;
+}
+
+typedef struct {
+    esp_err_t (*start)(void *ctx);
+    esp_err_t (*write)(void *ctx, const uint8_t *data, size_t length);
+    void *context;
+    esp_err_t result;
+    bool begun;
+} playback_t;
+
+static bool play(const uint8_t *data, size_t length, void *opaque)
+{
+    playback_t *playback = opaque;
+    if (playback->result != ESP_OK) return false;
+    if (!playback->begun) {
+        playback->result = playback->start(playback->context);
+        playback->begun = playback->result == ESP_OK;
+    }
+    if (playback->result == ESP_OK) {
+        playback->result = playback->write(playback->context, data, length);
+    }
+    return playback->result == ESP_OK;
+}
+
+esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
+                           esp_err_t (*start_playback)(void *ctx),
+                           esp_err_t (*write_playback)(void *ctx, const uint8_t *data,
+                                                       size_t length),
+                           esp_err_t (*finish_playback)(void *ctx), void *ctx)
+{
+    playback_t playback = {start_playback, write_playback, ctx, ESP_OK, false};
+    if (config == NULL || answer == NULL || start_playback == NULL ||
+        write_playback == NULL || finish_playback == NULL) return ESP_ERR_INVALID_ARG;
+    char *request = malloc(YKV_HTTP_REQUEST_MAX);
+    uint8_t *response = malloc(YKV_TTS_RESPONSE_MAX + 1U);
+    uint8_t *decode = malloc(YKV_TTS_DECODE_BUFFER_BYTES);
+    if (request == NULL || response == NULL || decode == NULL) {
+        free(request);
+        free(response);
+        free(decode);
+        (void)finish_playback(ctx);
+        return ESP_ERR_NO_MEM;
+    }
+    const size_t request_length = ykv_json_write_tts_request(
+        config->tts.model_id, config->voice_id, answer, config->tts_speed_x100,
+        config->tts_max_chars, request, YKV_HTTP_REQUEST_MAX);
+    esp_http_client_handle_t client = NULL;
+    if (request_length == 0U) playback.result = ESP_ERR_INVALID_ARG;
+    if (playback.result == ESP_OK) {
+        playback.result = init_client(&client, &config->tts, config->network.allow_insecure_http,
+                                      "/audio/speech", "application/json", "audio/wav");
+    }
+    size_t response_length = 0U;
+    if (playback.result == ESP_OK) {
+        playback.result = post_request(client, (const uint8_t *)request, request_length,
+                                       response, YKV_TTS_RESPONSE_MAX, &response_length);
+    }
+    if (client != NULL) (void)esp_http_client_cleanup(client);
+    if (playback.result == ESP_OK) {
+        ykv_wav_info_t info;
+        if (!ykv_wav_parse(response, response_length, &info)) playback.result = HTTP_STATUS_ERROR;
+    }
+    size_t written = 0U;
+    if (playback.result == ESP_OK && !ykv_wav_play_blocks(
+        response, response_length, play, &playback, decode, YKV_TTS_DECODE_BUFFER_BYTES,
+        &written) && playback.result == ESP_OK) playback.result = ESP_FAIL;
+    const esp_err_t finished = finish_playback(ctx);
+    if (playback.result == ESP_OK && (finished != ESP_OK || written == 0U)) playback.result = ESP_FAIL;
+    memset(request, 0, YKV_HTTP_REQUEST_MAX);
+    memset(response, 0, YKV_TTS_RESPONSE_MAX + 1U);
+    free(request);
+    free(response);
+    free(decode);
+    return playback.result;
+}

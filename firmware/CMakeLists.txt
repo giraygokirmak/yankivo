@@ -1,0 +1,77 @@
+# Phase1 image. Wi-Fi, NVS, HTTP portal and WakeNet are intentional.
+cmake_minimum_required(VERSION 3.16)
+# The factory partition is fixed at 1 MiB. IDF supplies the final -Os later;
+# add GCC LTO objects without replacing assertion or warning configuration.
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+# The registry-verified generated dependency directory is supplied by the
+# approved D-drive build wrapper; product sources never move into it.
+set(EXTRA_COMPONENT_DIRS "$ENV{YANKIVO_MANAGED_COMPONENTS}")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# Optional local build-only shim. It reads locally validated managed
+# manifests when the component manager is disabled; ordinary builds do not
+# silently use this internal-IDF compatibility wrapper.
+if(YANKIVO_OFFLINE_REQUIREMENTS_SHIM)
+    include("${YANKIVO_OFFLINE_REQUIREMENTS_SHIM}")
+endif()
+idf_build_set_property(MINIMAL_BUILD ON)
+project(yankivo)
+# Check LTO support only after project() has enabled the C/CXX compilers.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT YANKIVO_IPO OUTPUT YANKIVO_IPO_CHECK LANGUAGES C CXX)
+if(NOT YANKIVO_IPO)
+    message(FATAL_ERROR "GCC LTO is required: ${YANKIVO_IPO_CHECK}")
+endif()
+if(NOT CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE OR NOT CONFIG_ESPTOOLPY_FLASHMODE_QIO)
+    message(FATAL_ERROR "Product assertions and QIO runtime mode are required")
+endif()
+if(NOT BOOTLOADER_BUILD AND NOT CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+    message(FATAL_ERROR "The fixed-partition product build requires MinSizeRel")
+endif()
+# CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> initializes a target only when
+# it is created. A vendor project() may clear CMAKE_BUILD_TYPE after that
+# initialization, so apply the supported LTO property to the already-created
+# application targets recursively, in the product source only. Functions (not
+# if-blocks) give the recursive directory walk its own variable scope.
+function(yankivo_apply_lto_to_directory source_directory)
+    get_property(target_names DIRECTORY "${source_directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target_name IN LISTS target_names)
+        get_target_property(target_kind "${target_name}" TYPE)
+        if(NOT target_kind STREQUAL "INTERFACE_LIBRARY" AND NOT target_kind STREQUAL "UTILITY")
+            get_target_property(target_imported "${target_name}" IMPORTED)
+            if(NOT target_imported)
+                set_property(TARGET "${target_name}" PROPERTY INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+                # Vendor subprojects (for example mbedtls's own CMakeLists) set
+                # an old policy baseline that makes CMake ignore the IPO target
+                # property there. Explicit flags give those C/C++ targets the
+                # same slim LTO objects without editing vendor sources.
+                get_target_property(target_sources "${target_name}" SOURCES)
+                set(has_native FALSE)
+                foreach(source_name IN LISTS target_sources)
+                    if(source_name MATCHES "\\.(c|cc|cpp|cxx)$")
+                        set(has_native TRUE)
+                    endif()
+                endforeach()
+                if(has_native)
+                    target_compile_options("${target_name}" PRIVATE "-flto=auto" "-fno-fat-lto-objects")
+                endif()
+            endif()
+        endif()
+    endforeach()
+    get_property(children DIRECTORY "${source_directory}" PROPERTY SUBDIRECTORIES)
+    foreach(child IN LISTS children)
+        yankivo_apply_lto_to_directory("${child}")
+    endforeach()
+endfunction()
+yankivo_apply_lto_to_directory("${CMAKE_SOURCE_DIR}")
+get_target_property(YANKIVO_EVEREST_LTO everest INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL)
+if(NOT YANKIVO_EVEREST_LTO)
+    message(FATAL_ERROR "Recursive LTO target property did not reach Everest")
+endif()
+get_target_property(YANKIVO_EVEREST_OPTIONS everest COMPILE_OPTIONS)
+if(NOT "-flto=auto" IN_LIST YANKIVO_EVEREST_OPTIONS)
+    message(FATAL_ERROR "Explicit LTO compile option did not reach Everest")
+endif()
+# IDF adds -fno-lto in its root. Do not remove it: this opt-in must put -flto
+# after that existing option on the actual application ELF link command.
+target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-flto")

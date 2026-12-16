@@ -1,0 +1,3 @@
+# Optional development-only host acoustic fixture; not part of Yankivo deployment.
+sounddevice==0.5.1
+numpy==2.0.2
