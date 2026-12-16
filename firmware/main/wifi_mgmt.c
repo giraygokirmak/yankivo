@@ -30,6 +30,11 @@ static TimerHandle_t s_retry_timer;
 static uint32_t s_retry_s = 1U;
 static TickType_t s_connect_tick;
 
+static const char *device_hostname(void)
+{
+    return s_device_name[0] != '\0' ? s_device_name : "yankivo";
+}
+
 static void apply_mdns(void)
 {
     if (s_mdns_started || mdns_init() != ESP_OK) {
@@ -37,9 +42,9 @@ static void apply_mdns(void)
         return;
     }
     s_mdns_started = true;
-    const char *name = s_device_name[0] != '\0' ? s_device_name : "yankivo";
+    const char *name = device_hostname();
     if (mdns_hostname_set(name) == ESP_OK) {
-        (void)mdns_instance_name_set("Yankivo Faz1");
+        (void)mdns_instance_name_set(name);
         (void)mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
         uart_bridge_logf("Portal mDNS: http://%s.local", name);
     }
@@ -172,8 +177,17 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap)
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
     err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
-    (void)esp_netif_create_default_wifi_sta();
-    if (setup_ap) (void)esp_netif_create_default_wifi_ap();
+    esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
+    esp_netif_t *ap_netif = setup_ap ? esp_netif_create_default_wifi_ap() : NULL;
+    /* Hostname comes from the portal "Cihaz adi" (wifi.device_name) field, not
+     * the IDF default "espressif"; set it before start so DHCP offers use it. */
+    const char *hostname = device_hostname();
+    if (sta_netif != NULL && esp_netif_set_hostname(sta_netif, hostname) != ESP_OK) {
+        uart_bridge_logf("STA hostname could not be set");
+    }
+    if (ap_netif != NULL && esp_netif_set_hostname(ap_netif, hostname) != ESP_OK) {
+        uart_bridge_logf("AP hostname could not be set");
+    }
     wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&init_config);
     if (err != ESP_OK) return err;
