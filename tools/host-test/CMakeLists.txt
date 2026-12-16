@@ -123,6 +123,21 @@ target_include_directories(test_product_protocol PRIVATE
 ykv_test_options(test_product_protocol)
 add_test(NAME product_protocol COMMAND test_product_protocol)
 
+add_executable(test_llm_test_config
+    "${TEST_SOURCE_DIR}/test_llm_test_config.c"
+    "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
+    "${CJSON_SOURCE}"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_llm_test_config PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${IDF_PATH}/components/json/cJSON"
+    "${UNITY_DIR}"
+)
+ykv_test_options(test_llm_test_config)
+target_link_libraries(test_llm_test_config PRIVATE app_config_host)
+add_test(NAME llm_test_config COMMAND test_llm_test_config)
+
 add_executable(test_llm_client_bounds
     "${TEST_SOURCE_DIR}/test_llm_client_bounds.c"
     "${YKV_HTTP_READER_SOURCE}"

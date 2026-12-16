@@ -1,0 +1,166 @@
+/* HOST-UNIT evidence only for LLM test-panel config JSON validation and the
+ * secret-free public view. No device NVS or upstream I/O is exercised. */
+#include "llm_test_config.h"
+#include "unity.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+void setUp(void) {}
+void tearDown(void) {}
+
+static ykv_config_input_status_t apply_ok(const ykv_llm_test_config_t *current,
+                                          const char *body, bool allow,
+                                          ykv_llm_test_config_t *candidate)
+{
+    ykv_config_input_error_t error = {0};
+    const ykv_config_input_status_t result = ykv_llm_test_apply_json(
+        current, body, strlen(body), allow, candidate, &error);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK, error.status);
+    TEST_ASSERT_NULL(error.field);
+    return result;
+}
+
+static void test_defaults_and_apply_public_json(void)
+{
+    ykv_llm_test_config_t current;
+    ykv_llm_test_config_t candidate;
+    ykv_llm_test_defaults(&current);
+    TEST_ASSERT_FALSE(ykv_llm_test_config_valid(&current, false));
+
+    const char *body =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"gpt-test\","
+        "\"timeout_s\":45,\"headers\":["
+        "{\"name\":\"Authorization\",\"value\":\"Bearer llm-test-canary-9\"},"
+        "{\"name\":\"X-Trace\",\"value\":\"trace-1\"}]}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&current, body, false, &candidate));
+    TEST_ASSERT_EQUAL_STRING("https://api.example.com/v1", candidate.base_url);
+    TEST_ASSERT_EQUAL_STRING("gpt-test", candidate.model_id);
+    TEST_ASSERT_EQUAL_UINT16(45U, candidate.timeout_s);
+    TEST_ASSERT_EQUAL_UINT32(2U, (uint32_t)candidate.header_count);
+    TEST_ASSERT_EQUAL_STRING("Bearer llm-test-canary-9",
+                             candidate.headers[0].value);
+
+    char public_json[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&candidate, public_json,
+                                              sizeof(public_json)));
+    TEST_ASSERT_NULL(strstr(public_json, "canary"));
+    TEST_ASSERT_NULL(strstr(public_json, "trace-1"));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"Authorization\""));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"X-Trace\""));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"configured\":true"));
+
+    char stored[YKV_LLM_TEST_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&candidate, stored, sizeof(stored)));
+    TEST_ASSERT_NOT_NULL(strstr(stored, "llm-test-canary-9"));
+    ykv_llm_test_config_t restored;
+    ykv_llm_test_defaults(&restored);
+    ykv_config_input_error_t error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&restored, stored, strlen(stored), true,
+                                &restored, &error));
+    TEST_ASSERT_EQUAL_STRING("Bearer llm-test-canary-9", restored.headers[0].value);
+
+    /* Empty value retains the same saved header; omitting headers clears none
+     * only if the array is omitted, while an empty array removes all headers. */
+    const char *retain =
+        "{\"headers\":[{\"name\":\"authorization\",\"value\":\"\"}]}";
+    ykv_llm_test_config_t updated;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&candidate, retain, false, &updated));
+    TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)updated.header_count);
+    TEST_ASSERT_EQUAL_STRING("Bearer llm-test-canary-9",
+                             updated.headers[0].value);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        apply_ok(&candidate, "{\"headers\":[]}", false, &updated));
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)updated.header_count);
+
+    /* HTTP base URL is accepted only when insecure HTTP is allowed. */
+    const char *plain =
+        "{\"base_url\":\"http://192.168.1.20:8080/v1\",\"model_id\":\"local\"}";
+    ykv_config_input_error_t insecure_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_URL,
+        ykv_llm_test_apply_json(&current, plain, strlen(plain), false,
+                                &candidate, &insecure_error));
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_URL, insecure_error.status);
+    TEST_ASSERT_EQUAL_STRING("base_url", insecure_error.field);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&current, plain, true, &candidate));
+}
+
+static void test_rejections(void)
+{
+    ykv_llm_test_config_t current;
+    ykv_llm_test_config_t candidate;
+    ykv_config_input_error_t error = {0};
+    ykv_llm_test_defaults(&current);
+    const char *base =
+        "\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"";
+    const char *bodies[] = {
+        "{\"base_url\":\"https://api.example.com/v2\",\"model_id\":\"m\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":0}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":121}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extra\":1}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"Content-Type\",\"value\":\"x\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"Bad Name\",\"value\":\"x\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer x\\r\\nY: z\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"X-A\",\"value\":\"1\"},{\"name\":\"x-a\",\"value\":\"2\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"X-New\",\"value\":\"\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"X-A\",\"value\":\"1\"},{\"name\":\"X-B\",\"value\":\"2\"},"
+        "{\"name\":\"X-C\",\"value\":\"3\"},{\"name\":\"X-D\",\"value\":\"4\"},"
+        "{\"name\":\"X-E\",\"value\":\"5\"},{\"name\":\"X-F\",\"value\":\"6\"},"
+        "{\"name\":\"X-G\",\"value\":\"7\"},{\"name\":\"X-H\",\"value\":\"8\"},"
+        "{\"name\":\"X-I\",\"value\":\"9\"}]}",
+    };
+    for (size_t i = 0U; i < sizeof(bodies) / sizeof(bodies[0]); ++i) {
+        TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK,
+            ykv_llm_test_apply_json(&current, bodies[i], strlen(bodies[i]),
+                                    true, &candidate, &error));
+        TEST_ASSERT_EQUAL_INT(0, (int)ykv_llm_test_public_json(
+            &candidate, (char[8]){0}, 8U));
+    }
+    const char *good = "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&current, good, strlen(good), false,
+                                &candidate, &error));
+    const char *missing = "{\"base_url\":\"https://api.example.com/v1\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_INCOMPLETE,
+        ykv_llm_test_apply_json(&current, missing, strlen(missing), false,
+                                &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("model_id", error.field);
+    (void)base;
+}
+
+static void test_parse_prompt(void)
+{
+    char output[YKV_LLM_TEST_PROMPT_MAX + 1U];
+    const char *good = "{\"input\":\"Merhaba \\\"d\\u00fcnya\\\"\"}";
+    TEST_ASSERT_TRUE(ykv_llm_test_parse_prompt(good, strlen(good), output,
+                                               sizeof(output)));
+    TEST_ASSERT_EQUAL_STRING("Merhaba \"dünya\"", output);
+    const char *bad[] = {
+        "{}", "{\"input\":\"\"}", "{\"input\":\"x\",\"extra\":1}",
+        "{\"input\":1}", "not json",
+    };
+    for (size_t i = 0U; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(bad[i], strlen(bad[i]), output,
+                                                    sizeof(output)));
+    }
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_defaults_and_apply_public_json);
+    RUN_TEST(test_rejections);
+    RUN_TEST(test_parse_prompt);
+    return UNITY_END();
+}

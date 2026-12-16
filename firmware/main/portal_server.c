@@ -1,4 +1,7 @@
 #include "portal_server.h"
+#include "llm_client.h"
+#include "llm_test_config.h"
+#include "llm_test_store.h"
 #include "wifi_mgmt.h"
 
 #include "esp_app_desc.h"
@@ -11,8 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const uint8_t portal_html_start[] __asm("_binary_portal_html_start");
-extern const uint8_t portal_html_end[] __asm("_binary_portal_html_end");
+extern const uint8_t portal_html_start[] __asm("_binary_portal_html_gz_start");
+extern const uint8_t portal_html_end[] __asm("_binary_portal_html_gz_end");
 
 static httpd_handle_t s_server;
 static ykv_app_config_t *s_config;
@@ -44,6 +47,7 @@ static esp_err_t root_get(httpd_req_t *request)
 {
     safe_headers(request);
     (void)httpd_resp_set_type(request, "text/html");
+    (void)httpd_resp_set_hdr(request, "Content-Encoding", "gzip");
     return httpd_resp_send(request, (const char *)portal_html_start,
                            (ssize_t)(portal_html_end - portal_html_start));
 }
@@ -329,6 +333,193 @@ static esp_err_t turn_post(httpd_req_t *request)
     return send_json(request, "202 Accepted", "{\"accepted\":true}");
 }
 
+static bool current_allow_insecure(void)
+{
+    (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool allow = s_config->network.allow_insecure_http;
+    (void)xSemaphoreGive(s_lock);
+    return allow;
+}
+
+static esp_err_t llm_test_config_get(httpd_req_t *request)
+{
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    char *json = (char *)malloc(YKV_LLM_TEST_PUBLIC_JSON_MAX);
+    if (config == NULL || json == NULL) {
+        free(config);
+        free(json);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    ykv_llm_test_defaults(config);
+    (void)ykv_llm_test_store_load(config, NULL);
+    const bool ok = ykv_llm_test_public_json(config, json,
+                                             YKV_LLM_TEST_PUBLIC_JSON_MAX);
+    ykv_llm_test_wipe(config);
+    free(config);
+    const esp_err_t result = ok
+        ? send_json(request, "200 OK", json)
+        : send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
+    free(json);
+    return result;
+}
+
+static esp_err_t llm_test_config_post(httpd_req_t *request)
+{
+    char *body = NULL;
+    size_t used = 0U;
+    if (!read_json_body(request, &body, &used)) return ESP_OK;
+    ykv_llm_test_config_t *current =
+        (ykv_llm_test_config_t *)malloc(sizeof(*current));
+    ykv_llm_test_config_t *candidate =
+        (ykv_llm_test_config_t *)malloc(sizeof(*candidate));
+    if (current == NULL || candidate == NULL) {
+        memset(body, 0, used);
+        free(body); free(current); free(candidate);
+        return request_error(request, "503 Service Unavailable", "memory", NULL);
+    }
+    ykv_llm_test_defaults(current);
+    (void)ykv_llm_test_store_load(current, NULL);
+    const bool allow = current_allow_insecure();
+    ykv_config_input_error_t error = {0};
+    const ykv_config_input_status_t parsed = ykv_llm_test_apply_json(
+        current, body, used, allow, candidate, &error);
+    memset(body, 0, used);
+    free(body);
+    if (parsed != YKV_CONFIG_INPUT_OK) {
+        char status_text[40];
+        (void)snprintf(status_text, sizeof(status_text), "%d Invalid Configuration",
+                       parsed == YKV_CONFIG_INPUT_TOO_LARGE ? 413 : 400);
+        ykv_llm_test_wipe(current);
+        ykv_llm_test_wipe(candidate);
+        free(current); free(candidate);
+        return request_error(request, status_text,
+                             ykv_config_input_status_name(parsed), error.field);
+    }
+    const char *store_error = NULL;
+    const ykv_llm_test_store_status_t saved =
+        ykv_llm_test_store_save(candidate, &store_error);
+    ykv_llm_test_wipe(current);
+    ykv_llm_test_wipe(candidate);
+    free(current); free(candidate);
+    if (saved != YKV_LLM_TEST_STORE_OK) {
+        char error_json[96];
+        (void)snprintf(error_json, sizeof(error_json), "{\"error\":\"%s\"}",
+                       store_error != NULL ? store_error : "store_write");
+        return send_json(request, "503 Service Unavailable", error_json);
+    }
+    return send_json(request, "200 OK", "{\"saved\":true}");
+}
+
+static esp_err_t llm_test_config_delete(httpd_req_t *request)
+{
+    if (request->content_len != 0U) {
+        return request_error(request, "400 Bad Request", "body_not_accepted", "body");
+    }
+    const char *store_error = NULL;
+    if (ykv_llm_test_store_clear(&store_error) != YKV_LLM_TEST_STORE_OK) {
+        char error_json[96];
+        (void)snprintf(error_json, sizeof(error_json), "{\"error\":\"%s\"}",
+                       store_error != NULL ? store_error : "store_erase");
+        return send_json(request, "503 Service Unavailable", error_json);
+    }
+    return send_json(request, "200 OK", "{\"cleared\":true}");
+}
+
+static esp_err_t llm_test_request_post(httpd_req_t *request)
+{
+    char *body = NULL;
+    size_t used = 0U;
+    if (!read_json_body(request, &body, &used)) return ESP_OK;
+    char *prompt = (char *)malloc(YKV_LLM_TEST_PROMPT_MAX + 1U);
+    if (prompt == NULL) {
+        memset(body, 0, used);
+        free(body);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    const bool parsed_prompt = ykv_llm_test_parse_prompt(body, used, prompt,
+                                                         YKV_LLM_TEST_PROMPT_MAX + 1U);
+    memset(body, 0, used);
+    free(body);
+    if (!parsed_prompt) {
+        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        free(prompt);
+        return request_error(request, "400 Bad Request", "invalid_input", "input");
+    }
+    if (!wifi_mgmt_sta_connected()) {
+        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        free(prompt);
+        return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
+    }
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    char *answer = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    if (config == NULL || answer == NULL) {
+        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        free(prompt); free(config); free(answer);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    ykv_llm_test_defaults(config);
+    const ykv_llm_test_store_status_t loaded =
+        ykv_llm_test_store_load(config, NULL);
+    const bool allow = current_allow_insecure();
+    if (loaded != YKV_LLM_TEST_STORE_OK ||
+        !ykv_llm_test_config_valid(config, allow)) {
+        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        ykv_llm_test_wipe(config);
+        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(prompt); free(config); free(answer);
+        return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
+    }
+    int upstream_status = 0;
+    const esp_err_t result = ykv_llm_test_chat(config, allow, prompt, answer,
+                                               APP_CONFIG_TEXT_MAX + 1U,
+                                               &upstream_status);
+    memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+    ykv_llm_test_wipe(config);
+    free(prompt);
+    free(config);
+    if (result != ESP_OK) {
+        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(answer);
+        if (upstream_status >= 100) {
+            char error_json[96];
+            (void)snprintf(error_json, sizeof(error_json),
+                           "{\"ok\":false,\"error\":\"upstream_status\",\"status\":%d}",
+                           upstream_status);
+            return send_json(request, "502 Bad Gateway", error_json);
+        }
+        return send_json(request, "502 Bad Gateway",
+                         "{\"ok\":false,\"error\":\"request_failed\"}");
+    }
+    const size_t answer_length = strlen(answer);
+    const size_t escaped_size = answer_length * 6U + 1U;
+    char *escaped = (char *)malloc(escaped_size);
+    char *response = (char *)malloc(escaped_size + 96U);
+    if (escaped == NULL || response == NULL) {
+        free(escaped); free(response);
+        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(answer);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    const bool escaped_ok = ykv_json_escape(answer, escaped, escaped_size);
+    memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+    free(answer);
+    if (!escaped_ok) {
+        free(escaped); free(response);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
+    }
+    (void)snprintf(response, escaped_size + 96U,
+                   "{\"ok\":true,\"status\":%d,\"response\":\"%s\"}",
+                   upstream_status, escaped);
+    const esp_err_t sent = send_json(request, "200 OK", response);
+    memset(escaped, 0, escaped_size);
+    memset(response, 0, escaped_size + 96U);
+    free(escaped);
+    free(response);
+    return sent;
+}
+
 static esp_err_t not_found(httpd_req_t *request)
 {
     return send_json(request, "404 Not Found", "{\"error\":\"not_found\"}");
@@ -378,8 +569,9 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     s_callbacks = *callbacks;
     s_generation = initial_generation;
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
-    configuration.max_uri_handlers = 12U;
-    configuration.stack_size = 8192U;
+    configuration.max_uri_handlers = 16U;
+    /* The LLM test-panel proxy performs HTTPS from the HTTP worker task. */
+    configuration.stack_size = 12288U;
     /* Required for the wildcard captive-probe fallback route to match; the
      * default matcher is exact-string only and returns 404 for probe paths. */
     configuration.uri_match_fn = httpd_uri_match_wildcard;
@@ -396,6 +588,10 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = wifi_scan_get},
         {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = diagnostics_get},
         {.uri = "/api/turn", .method = HTTP_POST, .handler = turn_post},
+        {.uri = "/api/llm-test/config", .method = HTTP_GET, .handler = llm_test_config_get},
+        {.uri = "/api/llm-test/config", .method = HTTP_POST, .handler = llm_test_config_post},
+        {.uri = "/api/llm-test/config", .method = HTTP_DELETE, .handler = llm_test_config_delete},
+        {.uri = "/api/llm-test/request", .method = HTTP_POST, .handler = llm_test_request_post},
         {.uri = "/*", .method = HTTP_GET, .handler = fallback_get},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {

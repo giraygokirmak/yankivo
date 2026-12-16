@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "audio.h"
 #include "app_config.h"
+#include "llm_test_config.h"
 #include "esp_err.h"
 
 #define YKV_STT_TEXT_MAX APP_CONFIG_TEXT_MAX
@@ -25,5 +26,12 @@ esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
                            esp_err_t (*write_playback)(void *ctx, const uint8_t *data,
                                                        size_t length),
                            esp_err_t (*finish_playback)(void *ctx), void *ctx);
+
+/* Portal test-panel call: OpenAI-compatible /chat/completions using the saved
+ * test endpoint and its custom headers. status_out receives the upstream HTTP
+ * status when headers were fetched. Never logs or returns header values. */
+esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
+                            bool allow_insecure_http, const char *input,
+                            char *answer, size_t answer_size, int *status_out);
 
 #endif
