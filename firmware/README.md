@@ -47,10 +47,15 @@ blocked**.
   proxy `POST /api/llm-test/request` calls `{base_url}/chat/completions` with `stream:false`
   using the saved custom headers and CA bundle validation; it returns `409 sta_down` when the
   STA link is down and `not_configured` before settings exist. `DELETE /api/llm-test/config`
-  clears the record. Live LAN check through the device reached the upstream (a deliberately
-  fake bearer token returned upstream HTTP 401 reported as `502 {"ok":false,
-  "error":"upstream_status","status":401}`), which is transport evidence only, not a real
-  provider completion (REAL-UPSTREAM remains NOT EXECUTED).
+  clears the record. The test-panel reader accepts both a normal JSON completion body and an
+  OpenAI-compatible SSE stream (`text/event-stream`, `data: {...}` / `data: [DONE]`) even when
+  a provider streams despite `stream:false`; SSE is parsed incrementally so the raw stream is
+  not retained and long streams do not hit the non-stream JSON body bound. A non-2xx upstream
+  status is reported as `upstream_status`; a malformed 2xx body is `invalid_response`. Live LAN
+  check through the device: a deliberate fake token surfaced HTTP 401, and a configured
+  authorized endpoint returned a real model completion (`{"ok":true,"status":200,
+  "response":"..."}`). This is command-level LLM test-panel evidence; full STT/turn/TTS
+  provider acceptance is not claimed.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
   font or external script; source size is **19495 bytes**. To stay inside the fixed 1 MiB app
   partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
@@ -58,8 +63,8 @@ blocked**.
   readable/editable; re-run CMake configure (idf.py does automatically via the configure
   dependency) after HTML edits.
 - Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
-  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFDB90 bytes, leaving
-  0x2470 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFE0A0 bytes, leaving
+  0x1F60 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
   are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
   entries); without that, LTO moves them to flash and boot panics with cache disabled. The
   embedded CA bundle uses the common subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)

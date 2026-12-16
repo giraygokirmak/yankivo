@@ -348,7 +348,7 @@ bounded Wi-Fi scan (`/api/wifi/scan`), secret-free diagnostics (`/api/diagnostic
 portal asset hygiene. Host-unit tests cover the pure helpers, LLM test-panel config validation
 and secret-free public JSON, and portal markup (GCC 16.2.0, unsanitized, 7/7 suites PASS on
 2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO) completed on 2026-12-16 with
-`yankivo.bin` = 0xFDB90 bytes, fitting the fixed 0x100000-byte factory partition with 0x2470
+`yankivo.bin` = 0xFE0A0 bytes, fitting the fixed 0x100000-byte factory partition with 0x1F60
 bytes free after gzip-compressing the embedded portal asset, switching the embedded CA bundle
 to the common
 subset and keeping linker-fragment `(noflash)` objects non-LTO so cache-disabled code stays in
@@ -380,10 +380,15 @@ reset erases it). `GET /api/llm-test/config` returns header names and configured
 header values; POST with an empty value retains that named stored secret; managed headers and
 CR/LF values are rejected. `POST /api/llm-test/request` proxies to `{base_url}/chat/completions`
 with `stream:false`, custom headers and CA bundle validation; `DELETE /api/llm-test/config`
-clears the record. Host-unit tests were added for config validation, secret-free public JSON and
-prompt parsing (7/7 suites PASS). A live LAN request through the device with a saved fake bearer
-token reached the upstream and surfaced HTTP 401 as an upstream-status error; this is transport
-evidence only, not a model completion (REAL-UPSTREAM stays **NOT EXECUTED**). The embedded
-portal asset is gzip-compressed at CMake configure time (~6.2 KiB vs 19495 raw) and served with
-`Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFDB90 bytes leaves 0x2470 bytes free in
-the fixed 1 MiB partition.
+clears the record. Host-unit tests cover config validation, secret-free public JSON, prompt
+parsing and JSON/SSE answer extraction (7/7 suites PASS). The test-panel reader accepts both a
+normal JSON completion and an OpenAI-compatible SSE stream (`text/event-stream`, `data: {...}`,
+`data: [DONE]`) even when a provider streams despite `stream:false`; SSE is consumed
+incrementally without retaining the raw stream, and 2xx parse failures are reported as
+`invalid_response` instead of a misleading upstream HTTP status. Live LAN checks through the
+device surfaced HTTP 401 for a deliberate fake token, and a configured authorized endpoint
+returned a real model completion (`ok:true`, HTTP 200). This is command-level LLM test-panel
+evidence only; full product STT/turn/TTS upstream acceptance remains **NOT EXECUTED**. The
+embedded portal asset is gzip-compressed at CMake configure time (~6.2 KiB vs 19495 raw) and
+served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFE0A0 bytes leaves 0x1F60
+bytes free in the fixed 1 MiB partition.
