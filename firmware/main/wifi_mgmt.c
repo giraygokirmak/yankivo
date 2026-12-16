@@ -81,6 +81,9 @@ static const char *disconnect_error_name(uint8_t reason)
     }
 }
 
+/* DHCP option 114 must remain valid for the whole DHCP server lifetime. */
+static const char kCaptivePortalUri[] = "http://192.168.4.1/";
+
 static esp_err_t configure_ap_dhcp_dns(void)
 {
     esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
@@ -88,8 +91,23 @@ static esp_err_t configure_ap_dhcp_dns(void)
     esp_netif_dns_info_t dns;
     memset(&dns, 0, sizeof(dns));
     IP_ADDR4(&dns.ip, 192, 168, 4, 1);
+    /* Stop our own DHCP server (not the client) to change options atomically. */
     (void)esp_netif_dhcps_stop(ap);
-    const esp_err_t result = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
+    esp_err_t result = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
+    if (result == ESP_OK) {
+        const uint8_t offer_dns = 1U;
+        result = esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET,
+                                        ESP_NETIF_DOMAIN_NAME_SERVER,
+                                        (void *)&offer_dns, sizeof(offer_dns));
+    }
+    if (result == ESP_OK) {
+        /* Modern Windows/Android/iOS clients prefer the explicit captive-portal
+         * URI over probe-based detection; both paths remain active. */
+        result = esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET,
+                                        ESP_NETIF_CAPTIVEPORTAL_URI,
+                                        (void *)kCaptivePortalUri,
+                                        (uint32_t)(sizeof(kCaptivePortalUri) - 1U));
+    }
     (void)esp_netif_dhcps_start(ap);
     return result;
 }
@@ -203,7 +221,7 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap)
     if (err == ESP_OK && setup_ap) {
         s_ap_active = true;
         const esp_err_t dns_err = configure_ap_dhcp_dns();
-        if (dns_err != ESP_OK) uart_bridge_logf("Setup AP DNS option failed: %ld", (long)dns_err);
+        if (dns_err != ESP_OK) uart_bridge_logf("Setup AP DHCP options failed: %ld", (long)dns_err);
         if (captive_portal_start() != ESP_OK) uart_bridge_logf("Captive DNS start failed");
         uart_bridge_logf("Setup AP %s at http://192.168.4.1", "ready");
     }

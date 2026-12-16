@@ -99,28 +99,32 @@ size_t ykv_dns_build_response(const uint8_t *query, size_t query_len,
     const uint16_t qtype = read_u16(query + offset);
     const uint16_t qclass = read_u16(query + offset + 2U);
     offset += 4U;
-    /* Answer only IN/A queries; other types get no synthetic answer. */
-    if (qtype != 1U || qclass != 1U) return 0U;
+    if (qclass != 1U) return 0U; /* only Internet-class queries */
     const size_t question_end = offset;
-    const size_t response_len = question_end + 16U;
+    const bool answer_a = qtype == 1U;
+    const size_t response_len = question_end + (answer_a ? 16U : 0U);
     if (response_len > capacity) return 0U;
     memcpy(response, query, question_end);
     write_u16(response + 2U, (uint16_t)(0x8180U | (flags & 0x0100U)));
     write_u16(response + 4U, 1U);
-    write_u16(response + 6U, 1U);
+    write_u16(response + 6U, answer_a ? 1U : 0U);
     write_u16(response + 8U, 0U);
     write_u16(response + 10U, 0U);
-    uint8_t *answer = response + question_end;
-    answer[0] = 0xc0U;
-    answer[1] = 0x0cU;
-    write_u16(answer + 2U, 1U);
-    write_u16(answer + 4U, 1U);
-    answer[6] = 0U;
-    answer[7] = 0U;
-    answer[8] = 0U;
-    answer[9] = 60U;
-    write_u16(answer + 10U, 4U);
-    memcpy(answer + 12U, ip, 4U);
+    if (answer_a) {
+        uint8_t *answer = response + question_end;
+        answer[0] = 0xc0U;
+        answer[1] = 0x0cU;
+        write_u16(answer + 2U, 1U);
+        write_u16(answer + 4U, 1U);
+        answer[6] = 0U;
+        answer[7] = 0U;
+        answer[8] = 0U;
+        answer[9] = 60U;
+        write_u16(answer + 10U, 4U);
+        memcpy(answer + 12U, ip, 4U);
+    }
+    /* Non-A types (AAAA, HTTPS/SVCB, ...) get an empty NOERROR/NODATA reply so
+     * dual-stack resolvers fall back to the captured A record without stalling. */
     return response_len;
 }
 

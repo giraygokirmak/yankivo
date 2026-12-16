@@ -81,10 +81,14 @@ static void test_dns_build_response(void)
     TEST_ASSERT_EQUAL_UINT8(4U, answer[14]);
     TEST_ASSERT_EQUAL_UINT8(1U, answer[15]);
 
-    /* Unsupported AAAA query is ignored rather than mis-answered. */
+    /* AAAA query gets a NOERROR/NODATA reply (no synthetic AAAA answer). */
     const size_t aaaa_len = build_query(query, "example.com", 28U);
-    TEST_ASSERT_EQUAL_UINT32(0U,
+    TEST_ASSERT_EQUAL_UINT32(aaaa_len,
         ykv_dns_build_response(query, aaaa_len, ip, response, sizeof(response)));
+    TEST_ASSERT_EQUAL_UINT8(0x81U, response[2]);
+    TEST_ASSERT_EQUAL_UINT8(0x80U, response[3]);
+    TEST_ASSERT_EQUAL_UINT8(1U, response[5]); /* QDCOUNT */
+    TEST_ASSERT_EQUAL_UINT8(0U, response[7]); /* ANCOUNT */
     /* Truncated and too-small buffers are rejected. */
     const size_t a_len = build_query(query, "example.com", 1U);
     TEST_ASSERT_EQUAL_UINT32(0U, ykv_dns_build_response(query, 5U, ip, response, sizeof(response)));

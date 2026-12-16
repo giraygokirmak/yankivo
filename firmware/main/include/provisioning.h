@@ -25,10 +25,11 @@ typedef struct {
 bool ykv_captive_probe_path(const char *path);
 const char *ykv_captive_redirect_url(void);
 
-/* Builds a DNS A-record response for a single-question IN/A query. Returns the
- * response length in bytes, or 0 for malformed, truncated or unsupported
- * queries (caller then ignores the datagram). Response buffer must hold at
- * least query_len + 16 bytes; capacity is checked. */
+/* Builds a DNS response for a single-question IN query: an A record for type A,
+ * or a NOERROR/NODATA reply for other types (AAAA, HTTPS/SVCB, ...). Returns
+ * the response length in bytes, or 0 for malformed/truncated/non-IN queries
+ * (caller then ignores the datagram). Response buffer must hold at least
+ * query_len + 16 bytes for A queries; capacity is checked. */
 size_t ykv_dns_build_response(const uint8_t *query, size_t query_len,
                               const uint8_t ip[4], uint8_t *response,
                               size_t capacity);

@@ -380,6 +380,9 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
     configuration.max_uri_handlers = 12U;
     configuration.stack_size = 8192U;
+    /* Required for the wildcard captive-probe fallback route to match; the
+     * default matcher is exact-string only and returns 404 for probe paths. */
+    configuration.uri_match_fn = httpd_uri_match_wildcard;
     configuration.lru_purge_enable = true;
     configuration.recv_wait_timeout = 15;
     configuration.send_wait_timeout = 15;
