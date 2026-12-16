@@ -103,6 +103,134 @@ static esp_err_t post_request(esp_http_client_handle_t client, const uint8_t *bo
     return result;
 }
 
+/* Bounded answer reader used by the test panel: accepts a non-stream JSON body
+ * (bounded) or incrementally consumes OpenAI-compatible SSE even when the
+ * provider streams despite stream:false. Raw chunks are never retained. */
+static esp_err_t read_llm_answer(esp_http_client_handle_t client,
+                                 char *answer, size_t answer_size,
+                                 unsigned max_unicode_scalars)
+{
+    const int status = esp_http_client_get_status_code(client);
+    if (status < 200 || status >= 300) return HTTP_STATUS_ERROR;
+    uint8_t chunk[512];
+    int mode = 0; /* 0 = deciding, 1 = JSON body, 2 = SSE */
+    uint8_t *json = NULL;
+    size_t json_used = 0U;
+    char *line = NULL;
+    size_t line_used = 0U;
+    size_t answer_used = 0U;
+    bool sse_done = false;
+    esp_err_t result = ESP_OK;
+    answer[0] = '\0';
+    for (;;) {
+        const int got = esp_http_client_read(client, (char *)chunk, (int)sizeof(chunk));
+        if (got < 0) {
+            result = ESP_FAIL;
+            break;
+        }
+        if (got == 0) break;
+        size_t offset = 0U;
+        while (offset < (size_t)got && result == ESP_OK && !sse_done) {
+            if (mode == 0) {
+                const unsigned char c = chunk[offset];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                    ++offset;
+                    continue;
+                }
+                if (c == '{') {
+                    mode = 1;
+                    json = (uint8_t *)malloc(YKV_HTTP_RESPONSE_MAX + 1U);
+                    if (json == NULL) { result = ESP_ERR_NO_MEM; break; }
+                } else {
+                    mode = 2;
+                    line = (char *)malloc(2048U);
+                    if (line == NULL) { result = ESP_ERR_NO_MEM; break; }
+                }
+            } else if (mode == 1) {
+                const size_t remaining = (size_t)got - offset;
+                if (remaining > YKV_HTTP_RESPONSE_MAX - json_used) {
+                    result = ESP_ERR_INVALID_SIZE;
+                    break;
+                }
+                memcpy(json + json_used, chunk + offset, remaining);
+                json_used += remaining;
+                offset = (size_t)got;
+            } else {
+                const unsigned char c = chunk[offset++];
+                if (c == '\n') {
+                    size_t line_length = line_used;
+                    if (line_length > 0U && line[line_length - 1U] == '\r') {
+                        --line_length;
+                    }
+                    const ykv_llm_sse_line_status_t fed =
+                        ykv_json_feed_llm_sse_line(line, line_length, answer,
+                                                   answer_size, &answer_used);
+                    line_used = 0U;
+                    if (fed == YKV_LLM_SSE_INVALID) {
+                        result = HTTP_STATUS_ERROR;
+                        break;
+                    }
+                    if (fed == YKV_LLM_SSE_DONE) {
+                        sse_done = true;
+                        break;
+                    }
+                } else {
+                    if (line_used >= 2048U) {
+                        result = ESP_ERR_INVALID_SIZE;
+                        break;
+                    }
+                    line[line_used++] = (char)c;
+                }
+            }
+        }
+        if (result != ESP_OK || sse_done) break;
+    }
+    if (result == ESP_OK) {
+        if (mode == 0) {
+            result = ESP_FAIL;
+        } else if (mode == 1) {
+            if (!esp_http_client_is_complete_data_received(client)) {
+                result = ESP_FAIL;
+            } else {
+                json[json_used] = 0U;
+                if (!ykv_json_extract_llm_answer((const char *)json, json_used,
+                                                 answer, answer_size,
+                                                 max_unicode_scalars)) {
+                    result = HTTP_STATUS_ERROR;
+                }
+            }
+        } else {
+            if (!sse_done && line_used > 0U) {
+                size_t line_length = line_used;
+                if (line[line_length - 1U] == '\r') --line_length;
+                if (ykv_json_feed_llm_sse_line(line, line_length, answer,
+                                               answer_size, &answer_used) ==
+                    YKV_LLM_SSE_INVALID) {
+                    result = HTTP_STATUS_ERROR;
+                }
+            }
+            if (result == ESP_OK) {
+                if (!sse_done && !esp_http_client_is_complete_data_received(client)) {
+                    result = ESP_FAIL;
+                } else if (answer_used == 0U ||
+                           !ykv_json_llm_text_valid(answer, max_unicode_scalars)) {
+                    result = HTTP_STATUS_ERROR;
+                }
+            }
+        }
+    }
+    if (result != ESP_OK) answer[0] = '\0';
+    if (line != NULL) {
+        memset(line, 0, 2048U);
+        free(line);
+    }
+    if (json != NULL) {
+        memset(json, 0, YKV_HTTP_RESPONSE_MAX + 1U);
+        free(json);
+    }
+    return result;
+}
+
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                 const uint8_t *wav, size_t wav_length,
                                 char *text, size_t text_size)
@@ -188,7 +316,7 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
                               YKV_HTTP_RESPONSE_MAX, &response_length);
     }
     if (client != NULL) (void)esp_http_client_cleanup(client);
-    if (result == ESP_OK && !ykv_json_extract_llm_answer(
+    if (result == ESP_OK && !ykv_json_extract_llm_answer_auto(
         (const char *)response, response_length, answer, answer_size, config->llm_max_chars)) {
         result = HTTP_STATUS_ERROR;
     }
@@ -210,11 +338,8 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
         return ESP_ERR_INVALID_ARG;
     }
     char *request = (char *)malloc(YKV_HTTP_REQUEST_MAX);
-    uint8_t *response = (uint8_t *)malloc(YKV_HTTP_RESPONSE_MAX + 1U);
     if (request != NULL) request[0] = '\0';
-    if (request == NULL || response == NULL) {
-        free(request);
-        free(response);
+    if (request == NULL) {
         answer[0] = '\0';
         return ESP_ERR_NO_MEM;
     }
@@ -225,9 +350,7 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
                                  config->base_url);
     if (length == 0U || written <= 0 || (size_t)written >= sizeof(url)) {
         memset(request, 0, YKV_HTTP_REQUEST_MAX);
-        memset(response, 0, YKV_HTTP_RESPONSE_MAX + 1U);
         free(request);
-        free(response);
         answer[0] = '\0';
         return ESP_ERR_INVALID_ARG;
     }
@@ -263,13 +386,7 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
     if (result == ESP_OK) {
         status = esp_http_client_get_status_code(client);
         if (status_out != NULL) *status_out = status;
-        size_t response_length = 0U;
-        result = read_response(client, response, YKV_HTTP_RESPONSE_MAX, &response_length);
-        if (result == ESP_OK && !ykv_json_extract_llm_answer(
-            (const char *)response, response_length, answer, answer_size,
-            APP_CONFIG_TEXT_MAX)) {
-            result = HTTP_STATUS_ERROR;
-        }
+        result = read_llm_answer(client, answer, answer_size, APP_CONFIG_TEXT_MAX);
     }
     if (client != NULL) {
         (void)esp_http_client_close(client);
@@ -277,9 +394,7 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
     }
     if (result != ESP_OK) answer[0] = '\0';
     memset(request, 0, YKV_HTTP_REQUEST_MAX);
-    memset(response, 0, YKV_HTTP_RESPONSE_MAX + 1U);
     free(request);
-    free(response);
     return result;
 }
 

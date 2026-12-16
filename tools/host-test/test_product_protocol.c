@@ -218,6 +218,37 @@ static void test_json(void)
     CHECK(!ykv_json_extract_llm_answer(multiple, sizeof(multiple) - 1U, output, sizeof(output), 100U));
     CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 5U));
     CHECK(!ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 1U));
+
+    /* Providers may stream SSE even with stream:false; auto handles both. */
+    CHECK(ykv_json_extract_llm_answer_auto(answer, sizeof(answer) - 1U, output,
+                                           sizeof(output), 100U));
+    CHECK(strcmp(output, "Yan\u0131t") == 0);
+    const char sse[] =
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Mer\"}}]}\r\n\r\n"
+        "data:{\"choices\":[{\"delta\":{\"content\":\"haba\"},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n";
+    CHECK(ykv_json_extract_llm_answer_auto(sse, sizeof(sse) - 1U, output,
+                                           sizeof(output), 100U));
+    CHECK(strcmp(output, "Merhaba") == 0);
+    CHECK(ykv_json_extract_llm_sse_answer(sse, sizeof(sse) - 1U, output,
+                                          sizeof(output), 100U));
+    CHECK(strcmp(output, "Merhaba") == 0);
+    CHECK(!ykv_json_extract_llm_sse_answer(sse, sizeof(sse) - 1U, output,
+                                           sizeof(output), 2U));
+    const char sse_truncated[] = "data: {\"choices\":[{\"delta\":{\"content\":\"abcd\"}}]}";
+    CHECK(!ykv_json_extract_llm_sse_answer(sse_truncated, sizeof(sse_truncated) - 1U,
+                                           output, 4U, 100U));
+    const char sse_tool[] =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n";
+    CHECK(!ykv_json_extract_llm_sse_answer(sse_tool, sizeof(sse_tool) - 1U,
+                                           output, sizeof(output), 100U));
+    const char sse_bad[] = "data: not-json\n\n";
+    CHECK(!ykv_json_extract_llm_sse_answer(sse_bad, sizeof(sse_bad) - 1U,
+                                           output, sizeof(output), 100U));
+    const char sse_empty[] = "data: [DONE]\n\n";
+    CHECK(!ykv_json_extract_llm_sse_answer(sse_empty, sizeof(sse_empty) - 1U,
+                                           output, sizeof(output), 100U));
 }
 
 static void test_tts_and_multipart(void)

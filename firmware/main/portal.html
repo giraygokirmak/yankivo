@@ -254,6 +254,7 @@ $('llm-send').addEventListener('click',async()=>{
    if(v.error==='sta_down')throw Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
    if(v.error==='not_configured')throw Error('Önce LLM endpoint ayarlarını kaydedin.');
    if(v.error==='upstream_status')throw Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
+   if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı chat completion veya SSE biçiminde ayrıştırılamadı.');
    throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
   }
   $('llm-response').textContent=text(v.response);

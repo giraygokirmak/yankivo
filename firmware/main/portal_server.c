@@ -482,12 +482,17 @@ static esp_err_t llm_test_request_post(httpd_req_t *request)
     if (result != ESP_OK) {
         memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
         free(answer);
-        if (upstream_status >= 100) {
+        if (upstream_status >= 100 &&
+            (upstream_status < 200 || upstream_status >= 300)) {
             char error_json[96];
             (void)snprintf(error_json, sizeof(error_json),
                            "{\"ok\":false,\"error\":\"upstream_status\",\"status\":%d}",
                            upstream_status);
             return send_json(request, "502 Bad Gateway", error_json);
+        }
+        if (upstream_status >= 200 && upstream_status < 300) {
+            return send_json(request, "502 Bad Gateway",
+                             "{\"ok\":false,\"error\":\"invalid_response\"}");
         }
         return send_json(request, "502 Bad Gateway",
                          "{\"ok\":false,\"error\":\"request_failed\"}");

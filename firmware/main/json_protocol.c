@@ -152,6 +152,135 @@ bool ykv_json_extract_llm_answer(const char *input, size_t length,
     return shape;
 }
 
+static bool stream_bad_tool(const cJSON *item)
+{
+    return cJSON_IsObject(item) &&
+           (cJSON_GetObjectItemCaseSensitive(item, "tool_calls") != NULL ||
+            cJSON_GetObjectItemCaseSensitive(item, "function_call") != NULL);
+}
+
+bool ykv_json_llm_text_valid(const char *text, unsigned max_unicode_scalars)
+{
+    return text != NULL && valid_utf8(text, max_unicode_scalars);
+}
+
+ykv_llm_sse_line_status_t ykv_json_feed_llm_sse_line(
+    const char *line, size_t length, char *output, size_t capacity, size_t *used)
+{
+    if (line == NULL || output == NULL || used == NULL || capacity < 2U ||
+        *used >= capacity) return YKV_LLM_SSE_INVALID;
+    if (length < 5U || memcmp(line, "data:", 5U) != 0) return YKV_LLM_SSE_IGNORE;
+    size_t start = 5U;
+    if (start < length && line[start] == ' ') ++start;
+    const size_t payload_length = length - start;
+    if (payload_length == 6U && memcmp(line + start, "[DONE]", 6U) == 0) {
+        return YKV_LLM_SSE_DONE;
+    }
+    if (payload_length == 0U) return YKV_LLM_SSE_INVALID;
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(line + start, payload_length,
+                                            &parse_end, false);
+    bool ok = true;
+    if (root != NULL && parse_end != NULL) {
+        const char *tail = parse_end;
+        const char *const limit = line + length;
+        while (tail < limit && (*tail == ' ' || *tail == '\t' || *tail == '\r')) {
+            ++tail;
+        }
+        if (tail != limit) ok = false;
+    }
+    if (root == NULL || !cJSON_IsObject(root) || !ok) {
+        cJSON_Delete(root);
+        return YKV_LLM_SSE_INVALID;
+    }
+    const cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
+    if (cJSON_IsArray(choices)) {
+        const int count = cJSON_GetArraySize(choices);
+        if (count == 1) {
+            const cJSON *choice = cJSON_GetArrayItem(choices, 0);
+            const cJSON *delta = cJSON_IsObject(choice)
+                ? cJSON_GetObjectItemCaseSensitive(choice, "delta") : NULL;
+            const cJSON *message = cJSON_IsObject(choice)
+                ? cJSON_GetObjectItemCaseSensitive(choice, "message") : NULL;
+            const cJSON *part = cJSON_IsObject(delta) ? delta :
+                                cJSON_IsObject(message) ? message : NULL;
+            if (!cJSON_IsObject(choice) || part == NULL ||
+                stream_bad_tool(choice) || stream_bad_tool(part)) {
+                ok = false;
+            } else {
+                const cJSON *content =
+                    cJSON_GetObjectItemCaseSensitive(part, "content");
+                if (content != NULL && !cJSON_IsNull(content)) {
+                    if (!cJSON_IsString(content) || content->valuestring == NULL) {
+                        ok = false;
+                    } else {
+                        const size_t add = strlen(content->valuestring);
+                        if (add >= capacity - *used) {
+                            ok = false;
+                        } else if (add > 0U) {
+                            memcpy(output + *used, content->valuestring, add);
+                            *used += add;
+                            output[*used] = '\0';
+                        }
+                    }
+                }
+            }
+        } else if (count != 0) {
+            ok = false;
+        }
+    }
+    cJSON_Delete(root);
+    return ok ? YKV_LLM_SSE_EVENT : YKV_LLM_SSE_INVALID;
+}
+
+bool ykv_json_extract_llm_sse_answer(const char *input, size_t length,
+                                     char *output, size_t capacity,
+                                     unsigned max_unicode_scalars)
+{
+    if (input == NULL || output == NULL || capacity < 2U || length == 0U) return false;
+    output[0] = '\0';
+    size_t used = 0U;
+    size_t position = 0U;
+    while (position < length) {
+        size_t end = position;
+        while (end < length && input[end] != '\n') ++end;
+        size_t line_end = end;
+        if (line_end > position && input[line_end - 1U] == '\r') --line_end;
+        const ykv_llm_sse_line_status_t status = ykv_json_feed_llm_sse_line(
+            input + position, line_end - position, output, capacity, &used);
+        if (status == YKV_LLM_SSE_INVALID) {
+            output[0] = '\0';
+            return false;
+        }
+        if (status == YKV_LLM_SSE_DONE) break;
+        position = end == length ? length : end + 1U;
+    }
+    if (used == 0U || !valid_utf8(output, max_unicode_scalars)) {
+        output[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+bool ykv_json_extract_llm_answer_auto(const char *input, size_t length,
+                                      char *output, size_t capacity,
+                                      unsigned max_unicode_scalars)
+{
+    if (input == NULL || output == NULL || capacity < 2U || length == 0U) return false;
+    size_t start = 0U;
+    while (start < length && (input[start] == ' ' || input[start] == '\t' ||
+                              input[start] == '\r' || input[start] == '\n')) {
+        ++start;
+    }
+    if (start >= length) return false;
+    if (input[start] == '{') {
+        return ykv_json_extract_llm_answer(input, length, output, capacity,
+                                           max_unicode_scalars);
+    }
+    return ykv_json_extract_llm_sse_answer(input, length, output, capacity,
+                                           max_unicode_scalars);
+}
+
 size_t ykv_json_write_tts_request(const char *model, const char *voice,
                                   const char *text, unsigned speed_x100,
                                   unsigned max_chars, char *output, size_t capacity)
