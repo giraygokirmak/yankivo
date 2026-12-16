@@ -1,0 +1,4 @@
+* text=auto
+*.py text eol=lf
+firmware/**/*.c text eol=lf
+firmware/**/*.h text eol=lf

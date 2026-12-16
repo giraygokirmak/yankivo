@@ -23,9 +23,19 @@ secrets.json
 *.pem
 *.key
 
-# Logs and local data
+# Logs, recordings, and test evidence (may contain private speech)
 logs/
 .tmp/
+.temp-self-test/
+evidence/
+*.wav
+*.pcm
+*.raw
+*.pcap
+*.pcapng
+sdkconfig
+sdkconfig.old
+managed_components/
 
 # Editors and operating systems
 .idea/
