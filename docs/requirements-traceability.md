@@ -389,9 +389,9 @@ incrementally without retaining the raw stream, and 2xx parse failures are repor
 device surfaced HTTP 401 for a deliberate fake token, and a configured authorized endpoint
 returned a real model completion (`ok:true`, HTTP 200). This is command-level LLM test-panel
 evidence only; full product STT/turn/TTS upstream acceptance remains **NOT EXECUTED**. The
-embedded portal asset is gzip-compressed at CMake configure time (~6.9 KiB / 7061 bytes vs 25223
-raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFEC40 bytes leaves
-0x13C0 bytes free in the fixed 1 MiB partition.
+embedded portal asset is gzip-compressed at CMake configure time (~7.3 KiB / 7424 bytes vs 26077
+raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFEEC0 bytes leaves
+0x1140 bytes free in the fixed 1 MiB partition.
 
 TTS test panel increment (2026-12-16): the portal now has a sibling TTS fieldset with base URL,
 model, voice id, timeout, up to 8 custom headers (including `Authorization`), request textarea,
@@ -410,10 +410,16 @@ the mock WAV, forwarded the saved `Authorization` header, and rejected a fresh c
 `voice_id`. A streaming stall seen when an upstream TTS response and the browser chunked download
 ran concurrently on the portal task was traced to the default 5760-byte lwIP TCP buffers; after
 raising the lwIP TCP send window/buffers (16384), receive mailbox (16) and Wi-Fi dynamic RX buffers
-(16), setting `TCP_NODELAY` on the streaming response socket, coalescing writes to 4096 bytes and
-limiting `httpd` open sockets to 4 (reserving lwIP sockets for outbound clients), fast 2 MiB mock
-(3/3) and paced 5 ms/chunk 1 MiB mock (2/2) runs completed byte-identical without stalling. A live
-command-level TTS test-panel request through the device to the configured real provider returned
-HTTP 200 with a 169004-byte RIFF/WAVE body in 10.9 s; the saved `Authorization` header name was
-retained (value never read back). These are local mock and command-level test-panel transport
-observations only; full product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
+(16), setting `TCP_NODELAY` on the streaming response socket, coalescing writes to 4096 bytes,
+limiting `httpd` open sockets to 4 (reserving lwIP sockets for outbound clients) and disabling
+Wi-Fi modem power save, fast 2 MiB mock (3/3), paced 5 ms/chunk 1 MiB mock (2/2) and paced
+512 B/25 ms 1 MiB mock runs completed byte-identical without stalling. Live command-level TTS
+test-panel requests through the device to the configured real provider returned HTTP 200 with a
+169004-byte RIFF/WAVE body in 10.9 s and a full 2672684-byte RIFF/WAVE body; the saved
+`Authorization` header name was retained (value never read back). Browser playback: after adding
+`media-src 'self' blob:` to the portal CSP (previously `default-src 'none'` blocked the blob audio
+URL and left the native player at 0:00 / 0:00 with play disabled) and validating RIFF/data lengths
+before creating the blob URL, headless Chrome checks against a local mock WAV and the real
+provider reached `readyState=4`, positive duration and `play()` success. These are local mock and
+command-level test-panel observations only; full product STT/turn/TTS REAL-UPSTREAM acceptance
+remains **NOT EXECUTED**.

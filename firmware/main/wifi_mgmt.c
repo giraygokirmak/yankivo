@@ -232,6 +232,9 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap)
     if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_STA, &wifi);
     if (err == ESP_OK && setup_ap) err = esp_wifi_set_config(WIFI_IF_AP, &ap);
     if (err == ESP_OK) err = esp_wifi_start();
+    /* Mains-powered audio device: disable modem power save so long portal
+     * audio streams do not hit Wi-Fi sleep latency spikes. */
+    if (err == ESP_OK) err = esp_wifi_set_ps(WIFI_PS_NONE);
     if (err == ESP_OK && setup_ap) {
         s_ap_active = true;
         const esp_err_t dns_err = configure_ap_dhcp_dns();

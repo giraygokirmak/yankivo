@@ -316,6 +316,23 @@ $('tts-clear').addEventListener('click',async()=>{
   await loadTtsTest();
  }catch(e){llmStatus('tts-save-status','Silinemedi: '+e.message,true);}
 });
+async function wavBlobComplete(blob){
+ if(blob.size<44)return false;
+ const head=new Uint8Array(await blob.slice(0,1024).arrayBuffer());
+ const tag=o=>String.fromCharCode(head[o],head[o+1],head[o+2],head[o+3]);
+ const u32=o=>(head[o]|(head[o+1]<<8)|(head[o+2]<<16)|(head[o+3]<<24))>>>0;
+ if(head.length<12||tag(0)!=='RIFF'||tag(8)!=='WAVE')return false;
+ let off=12,dataEnd=0;
+ while(off+8<=head.length){
+  const id=tag(off),sz=u32(off+4),body=off+8;
+  if(id==='data'){dataEnd=body+sz;break;}
+  if(sz>0x7fffffff)return false;
+  const next=body+sz+(sz&1);
+  if(next<=off)return false;
+  off=next;
+ }
+ return dataEnd>0&&dataEnd<=blob.size;
+}
 async function sendTts(input){
  if(!input.trim()){llmStatus('tts-request-status','İstek metni boş olamaz.',true);return;}
  const b1=$('tts-from-llm'),b2=$('tts-send');b1.disabled=true;b2.disabled=true;
@@ -335,7 +352,9 @@ async function sendTts(input){
   }
   const blob=await r.blob();
   if(!blob.size)throw Error('Sağlayıcı boş ses yanıtı döndürdü.');
+  if(!await wavBlobComplete(blob))throw Error('Sağlayıcı yanıtı eksik veya geçersiz WAV; oynatılamıyor.');
   ttsAudioUrl=URL.createObjectURL(blob);
+  audio.onerror=()=>llmStatus('tts-request-status','Tarayıcı ses yanıtını çözemedi.',true);
   audio.src=ttsAudioUrl;audio.hidden=false;audio.load();
   llmStatus('tts-request-status','Ses yanıtı alındı ('+blob.size+' bayt). Oynatmak için oynat düğmesini kullanın.');
  }catch(e){llmStatus('tts-request-status','Ses isteği başarısız: '+e.message,true);}

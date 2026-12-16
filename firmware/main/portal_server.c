@@ -26,7 +26,8 @@ static uint32_t s_generation;
 
 static const char CONTENT_SECURITY_POLICY[] =
     "default-src 'none'; style-src 'unsafe-inline'; "
-    "script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    "script-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 static void safe_headers(httpd_req_t *request)
 {
