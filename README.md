@@ -3,67 +3,96 @@
 <div align="center">
   <img src="assets/brand/yankivo-logo.svg" alt="Yankivo" width="760">
 
-  **An open-source, ESP32-based voice interface for OpenClaw**
+  **An ESP32-WROOM voice interface for OpenClaw**
 
   Listen. Think. Echo.
 </div>
 
-> **Status:** The project skeleton and hardware documentation are under development. This
-> repository does not yet contain working firmware or an OpenClaw integration.
+> **Status:** Phase 1 H1 is **FAIL/open**. The bounded H1 diagnostic firmware builds and flashes;
+> ten-block raw serial capture integrity passes; the new image passes the explicit-write software
+> counter gate and bounded tone comparison, while H1 remains open. No intelligible
+> device-microphone result has been established. H0 is **closed** by operator confirmation on
+> 2026-12-16. For H1 development the operator working convention **slot 0 = right microphone,
+> slot 1 = left microphone** is accepted without a further mapping trial. DSP, networking,
+> wake-word, upstream integrations and end-to-end testing remain unverified or blocked. No real
+> provider is configured.
+> See the [current H1 evidence summary](docs/h1-evidence-summary.md).
 
-Yankivo aims to turn an ESP32-WROOM-based NodeMCU-32S and a Google AIY Voice HAT into a
-minimal, open voice peripheral for OpenClaw. The name combines the Turkish word "yankı"
-("echo") with the idea of voice.
+The target is one offline-configured ESP32-WROOM/NodeMCU-32S with a Google AIY Voice HAT V1.
+The name combines the Turkish word "yankı" (echo) with the idea of voice.
 
-ESP32 handles microphone capture, audio output, and microphone status indication. Audio is
-transported over Wi-Fi; speech-to-text, the agent, and text-to-speech run on a server so the
-microcontroller does not need to perform those workloads locally.
+## Target product architecture
 
-## Features
-
-- Full-duplex or half-duplex audio over I2S on an ESP32
-- Reusable board and pin mappings, with the mapping for this setup in `hardware/README.md`
-- An OpenClaw connector layer that forwards microphone audio and plays back responses
-- A clear, server-side pipeline for STT, the agent, and TTS
-- No third-party API key or Wi-Fi credential baked into the firmware source
-
-## Architecture
-
-```
-Microphone ──I2S──> ESP32 ──Wi-Fi──> Server (OpenClaw + STT + TTS)
-                                      │
-Speaker ───<──I2S─── ESP32 <──Wi-Fi───┘
+```text
+HAT microphone ──I2S──> ESP32 firmware
+                          ├── HTTPS: existing STT service (/v1)
+                          ├── HTTPS: existing OpenClaw Gateway (/v1/chat/completions, non-streaming)
+                          └── HTTPS: existing TTS service (/v1)
+HAT speaker <────I2S──────────────┘
 ```
 
-The ESP32 streams captured audio to the server and receives synthesized speech to play.
-The server-side connector and protocol are defined separately; see `docs/architecture.md`.
+The firmware orchestrates STT → OpenClaw → TTS directly. The product has **no Python backend,
+bridge, database, intermediate relay, or custom companion service**. OpenAI-SDK-compatible field
+contracts are selected in device NVS; real provider/model/voice/agent identifiers and credentials
+must not be baked into source or published in reports.
+
+This repository does not bundle STT/TTS models or OpenClaw itself. Those are existing services.
+Phase 1 isolates microphone and speaker paths first, has no AEC/barge-in, and runs half-duplex on
+one tested route and command. A Python host tool is only an operator-side test/analysis utility,
+not part of the deployed system.
+
+## Current diagnostic scope
+
+- `firmware/` contains an ESP-IDF v5.4.1 H1 diagnostic source plus host-tested product modules
+  (configuration store, setup portal, Wi-Fi management, turn control, wake and upstream client
+  scaffolding). These modules compile and pass host unit tests only; they have not been validated
+  on device and are not yet a verified product runtime.
+- `tools/h1_bridge.py` collects a bounded 100 ms raw microphone capture over 1.5 Mbaud UART;
+  capture completes before transfer. It does not carry continuous raw I2S.
+- `TONE 3` exercises a low-level 1 kHz, three-second speaker test with bounded DMA silence
+  sequencing and software-safe amplifier requests.
+- Any compile or host self-test is labeled separately from `SERIAL-HIL` and `ACOUSTIC` evidence.
+  A CRC-valid log is not a working microphone, and a DMA counter is not audible speaker proof.
+
+## Security and physical-access boundary (Phase 1)
+
+Physical access to the boards, debugger, flash or reset controls is a **full-compromise boundary**.
+NVS/flash contents, including Wi-Fi and upstream secrets, are treated as extractable and modifiable;
+there is no NVS/flash encryption or secure-element mitigation in Phase 1. Do not provision a device
+that an untrusted person can access.
+
+The local portal is open, unauthenticated HTTP, including after setup. Portal authentication and
+CSRF protection are accepted out-of-scope risks, not implemented safeguards. **LAN-only deployment
+is a scope assumption, not a network access control**: use a trusted isolated test LAN, and never
+forward portal ports or remote administration to an untrusted network or the internet.
+
+Startup/retry AP and LAN HTTP can expose exchanged configuration traffic to nearby or local-network
+attackers. Factory reset erases device-held settings but does not revoke credentials at providers;
+rotate/revoke them separately if compromise is possible. Physical GPIO rewiring can also defeat the
+speaker-control software requests. Logs and evidence must exclude credentials, transcripts and
+provider responses, but this does not mitigate physical extraction or LAN traffic exposure.
 
 ## Repository layout
 
-- `firmware/` — ESP32 firmware (Arduino or ESP-IDF) and board configuration
-- `hardware/` — Pin mappings, wiring notes, and hardware constraints
-- `openclaw/` — OpenClaw integration notes and connector design
-- `docs/` — Architecture, protocol, and development documentation
-- `assets/brand/` — Logo and icon source files
+- `firmware/` — H1 ESP-IDF source and target board configuration
+- `hardware/` — NodeMCU/Voice HAT V1 pin mapping, power choices, and BTL constraints
+- `hardware/references/` — operator-supplied generic pinout illustrations, checksums and use limits
+- `openclaw/` — integration notes, not a local backend
+- `docs/` — requirements v1.4, architecture, protocol, H1 diagnostics, test plan, and traceability
+- `tools/` — operator-side diagnostic collection and validation only
+- `assets/brand/` — logo and icon source files
 
-## Getting started
+## Start here
 
-Read `docs/architecture.md` for the system design and `hardware/README.md` for the wiring
-used by this project. No firmware build or flashing instructions are included yet; those will
-be added once the first working firmware lands.
+Read [requirements v1.4](docs/requirements-v1.4.md) as the implementation baseline and
+[test plan](docs/test-plan.md) for gate/evidence definitions. Read
+[hardware wiring](hardware/README.md) before powering the board: use only one approved power path
+and never ground the BTL speaker negative terminal. [H1 diagnostic framing](docs/h1-serial-diagnostics.md)
+describes the actual bounded records and their counter limitations. No product provisioning or
+upstream run is available yet.
 
-## Branding
+## License and contributions
 
-The Yankivo logo and icon are provided as SVG and PNG in `assets/brand/`. The wordmark uses
-a custom geometric, all-lowercase geometric treatment with a microphone between radiating
-echo arcs. See `assets/brand/README.md` for colors and usage guidance.
-
-## License
-
-MIT. See `LICENSE`, copyright Macit Giray Gökırmak, 2026.
-
-## Contributing
-
-This project is in an early skeleton phase. If you would like to help shape the firmware,
-protocol, or integration, please open an issue describing your idea before submitting a large
-pull request.
+MIT, copyright Macit Giray Gökırmak, 2026. See `LICENSE`. Contributions must distinguish target
+architecture from executed measurements and must not submit credentials, real speech recordings, or
+unverified hardware-success claims.

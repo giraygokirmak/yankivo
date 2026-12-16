@@ -1,0 +1,340 @@
+# Yankivo Phase 1 Requirements Traceability
+
+## 1. Matrix status and authority
+
+This matrix traces **all 87 active requirement IDs** in the sponsor-approved 2026-11-26
+[requirements v1.5](requirements-v1.4.md) one-for-one. The baseline filename is retained for links,
+not as a version claim. The computed family count is HW 8 + UI 7 + PRV 9 + NET 5 + CFG 5 + SEC 6 +
+AUD 8 + STT 8 + TTS 9 + LLM 9 + WAKE 7 + SYS 6 = **87**. `YKV-LLM001`..`009` deliberately have no
+hyphen between family and number, preserving the newly specified ID spelling. All ten `YKV-OC-*`
+entries are retired (section 2.4), not aliases and not additional active rows. The final scripted
+audit must confirm 87 baseline IDs and 87 unique matrix rows with no missing/extra/duplicate IDs.
+The CFG rules have no explicit baseline phase column except the new LLM009 configuration-integrity
+row. The matrix does not collapse historical entries into broader rows or reintroduce server/Protocol-A
+or retired gateway design. **No main product runtime integration or provider credential test exists.**
+
+`requirements-v1.4.md` is the authority for requirement text, phase and gate scope. The
+[test plan](test-plan.md) supplies procedures and evidence classes. Where an older test-plan label
+conflicts with the v1.5 gate scope, the requirement wins and the mapping is recorded in section 2.
+Requirement statements below reproduce the linked v1.5 rows verbatim; its acceptance criteria
+remain authoritative. This document does not modify requirements, hardware or requirement-version
+history. Statuses and linked host instrumentation record the separately authorized firmware A/B
+and its unchanged acceptance tooling; this document itself makes no device or firmware change.
+Statuses describe supplied execution dispositions and documentary records;
+`NOT EXECUTED`, `BLOCKED`, and `FAIL` are not new hardware runs performed for this task.
+
+Status vocabulary used below:
+
+| Status | Meaning |
+| --- | --- |
+| **PASS** | The requirement's acceptance criterion is met by evidence of the required class. |
+| **FAIL** | A required run produced a failing result, or the acceptance path is currently blocked by such a failure. |
+| **PARTIAL** | A named subcheck passed but the acceptance criterion is not met. Never treated as PASS. |
+| **BLOCKED** | A named prerequisite is unavailable, so the test cannot be executed. |
+| **NOT EXECUTED** | No run exists. |
+| **ACCEPTED RISK** | A sponsor-approved risk decision is documented. It is not a functional pass. |
+
+No product-wide pass is claimed. Current real-device H1 observations and their artifact identities
+are recorded in section 6 and [h1-evidence-summary.md](h1-evidence-summary.md). Historical image `AEB08F61DE427754E1C4A4682A5A3FC4FDCC24584ECCEFFFA9692DD3820C94A7` supplies
+bounded serial capture, paired tone and acoustic-run evidence with a failing full-write counter. The
+subsequently authorized image `D1B03A99566579A97641D41FC9B20F219CEBEAE21456BEA55022644306CBCBCD`
+passes that software subcheck in one enabled/disabled pair, while H1 remains open. Historical
+`EF/0D` and watchdog observations are not silently reclassified as recurring failures of this image.
+Every unqualified measurement remains **NOT MEASURED**.
+
+## 2. Gate-scope reconciliation
+
+### 2.1 Authoritative gate scope
+
+The v1.5 gate table is authoritative:
+
+| Gate | Authoritative scope | Matrix treatment |
+| --- | --- | --- |
+| H0 | Board/HAT identity, unpowered wiring, pin map, LED verification, power-source choice | No connectivity, audio or electrical pass is implied. |
+| H1 | Raw I2S microphone capture to WAV, 1 kHz amplifier tone, AMP_ENABLE behaviour | Serial record integrity is not physical microphone or speaker evidence. |
+| H1b | 48 kHz stereo 32-bit to 16 kHz mono s16le, filtering, VAD timing, ring overflow policy | Separate from H1; cannot be closed by the H1 ten-block transport result. |
+| H2a | AP triggers, captive portal, network selection, persistence, AP close, mDNS portal, BOOT reset, STA backoff with no AP reopen | Includes STA/mDNS/portal/BOOT30 behaviours even where legacy test IDs carry an `H2B-` prefix. |
+| H2b | SNTP, CA validation for the three upstreams, secret-free logs | TLS/time/log privacy only. It does **not** own STA, mDNS, portal settings or BOOT30. |
+| H2c | Ring capacity/placement, sequential TLS, chunked TTS playback, wake arena estimate, heap floor | Memory feasibility only. Downstream mocks may support pre-H4 product exercises, but are not real-service or H4 acceptance evidence. |
+| H3 | Direct `/v1` STT, multipart/`Content-Length`, error mapping, empty transcript, WER | STT only. Real TTS/LLM service checks are H4-phase evidence. |
+| H3b | Ready English microWakeWord, licence, FAR/FRR, wake disabled in playback | Unchanged. |
+| H4 | Wake/trigger through capture, STT, LLM, TTS, playback, cancel, no-speech, LED states | Includes real TTS and LLM service contracts. |
+| H5 | One-hour soak, Wi-Fi loss, provider 429/5xx/timeout, direct LLM upstream restart, memory trend | Cross-cutting resilience gate. No OpenClaw restart is in scope; that retired gateway name is history only. |
+
+Legacy test IDs are retained where they already exist for continuity, but prefix alone does not
+assign a requirement phase. In particular:
+
+- `H2B-MDNS-*`, `H2B-PORTAL-*`, `H2B-NVS-REBOOT`, `H2B-ROAM-LOSS`, `H2B-NO-FALLBACK`,
+  `H2B-BOOT30`, `H2B-NO-REVOKE` and `H2B-LED-001` are **H2a**-phase tests under v1.5.
+- `H2C-STT/TTS-MOCK-001` are legacy development fixtures outside **H2c**; H2c closure needs
+  `H2C-MEM-001`. Re-indexed as `DEV-STT/TTS-MOCK-001`, they can satisfy mock-specific H3/H4
+  criteria but never replace real-upstream acceptance. Retired `H2C-GW-MOCK-001` is history only;
+  new `DEV-LLM-MOCK-001` is separately NOT EXECUTED.
+- `H3-TTS-REAL`, `H3-TTS-SPEAKER` and `H3-CONTRACT-CHAIN` are **H4**-phase evidence under v1.5
+  and do not close H3. `H3-GW-REAL` is a retired indexing label only; its separate successor
+  `H4-LLM-REAL-001` is BLOCKED and no gateway pass exists.
+
+### 2.2 AP after a failed configuration attempt — reconciled boundary
+
+The requirements and the inherited test-plan wording use different boundaries:
+
+- `YKV-PRV-001(b)` says AP mode opens when the last configuration attempt was unsuccessful.
+- `YKV-PRV-007` says a failed join keeps the device in AP mode for retry.
+- `YKV-PRV-001` also says a normal boot with valid config never opens AP.
+- `YKV-NET-003` says missing Wi-Fi after setup causes STA backoff and **no** AP reopen.
+- The inherited test-plan decision said that, once configuration exists, Wi-Fi/upstream/reboot
+  failures must not reopen AP, and only BOOT30 re-enters provisioning.
+
+This matrix uses the following explicit reading so that the requirement text is not silently
+weakened:
+
+1. **No valid configuration yet (initial provisioning):** a failed join or unsuccessful save
+   leaves/reopens the AP and portal for retry. This is `PRV-001(b)`/`PRV-007` and is tested by
+   `H2A-AP-RETRY-001` and `H2A-SAVE-NEG`.
+2. **Valid configuration exists, post-setup settings write fails:** the previous valid config is
+   retained (`CFG-003`) and AP opens for configuration retry under `PRV-001(b)`. The settings are
+   not partially applied; opening AP does not erase the preserved configuration.
+3. **Valid configuration exists, runtime Wi-Fi/upstream/TLS/reboot failure:** STA retries with
+   backoff and no AP. Only BOOT30 re-enters provisioning (`NET-003`, `PRV-001`, `UI-004`–`006`).
+
+A successful configuration write clears the remembered failure. Restricting AP retry to initial
+provisioning would narrow the literal `PRV-001(b)` rule; any change to its scope requires
+sponsor-approved change control under v1.5 section 12.
+
+### 2.3 Scope reconciliation and test development order
+
+The test procedures deliberately add setup and diagnostic work beyond the minimum v1.5 gate
+scope. These additions do **not** silently change requirement phase ownership:
+
+- `H2A-MDNS-AP-001` combines the authoritative two-device STA collision test with explicitly
+  optional AP-time observation. The optional observation is not an H2a exit criterion.
+- STT transport measurements over development UART/network fixtures support the H3 implementation;
+  they do not replace real `/audio/transcriptions` evidence or convert H3 into an audio-transport
+  gate.
+- H2b/H2c may use controlled development clients, PKI and downstream TTS/LLM mocks to prepare
+  product memory and security paths before H4. Such development is pre-H4 setup only. TTS and
+  LLM real-service acceptance, their H4 end-to-end criteria, and physical TTS playback remain
+  H4-owned.
+- H2c requires a documented wake-arena **estimate** before H4. `YKV-WAKE-001`–`005` still own model
+  selection and H3b measurements. If the selected model's actual arena invalidates that estimate,
+  H2c cannot remain closed without a revised memory report.
+- H2b's live-turn log audit and H2c's representative product exercises are setup evidence for
+  those gates, even if the same run also supports later H3/H4 checks. No setup run closes an H4
+  direct-service requirement by implication. H2a, H2b and H2c close before H4 as required by §9.
+
+The old `H2B-*` network IDs, surviving STT/TTS `H2C-*` mock IDs, and H3-prefixed real TTS IDs are retained as
+aliases for continuity only. The row's v1.5 phase and the test-plan alias table, not its prefix,
+determine ownership. Any stronger gate interpretation requires explicit change control under §12.
+
+### 2.4 Retired v1.4 OpenClaw requirements — no active aliases
+
+OpenClaw is **retired contractual history only**; there is no active OpenClaw, gateway agent,
+conversation-identity, gateway session-header or gateway-memory integration in v1.5. These ten IDs
+remain **RETIRED**, are not included in the 87 active IDs and were not executed. Their previous planned
+`BLOCKED`/`NOT EXECUTED` dispositions never prove any new LLM behavior.
+
+| Retired ID | Retired subject | New design relationship — NOT an alias/equality/test pass |
+|---|---|---|
+| YKV-OC-001 | Direct gateway `/chat/completions` using `oc.base_url` | Superseded by new direct-LLM hostname/auth semantics under LLM001 and independent schema-2 configuration. |
+| YKV-OC-002 | Bounded non-streaming gateway JSON | Superseded by LLM002 with explicit request/response budgets, caps and strict content-shape rejection. |
+| YKV-OC-003 | Configured agent as outbound `model` | Retired; LLM003 instead uses exact `llm.model_id` and prohibits agent/chat identity. |
+| YKV-OC-004 | Stable `oc.conv_id` gateway conversation identity | **Explicitly retired**; no conversation ID exists. New LLM006/LLM008 prohibit it. |
+| YKV-OC-005 | `x-openclaw-model` and session-key header absence | **Explicitly retired, not renamed as header translation**. New LLM001/LLM009 independently specify retained Authorization and strict per-service input. |
+| YKV-OC-006 | Tool directives could be treated as text or rejected | Superseded by LLM004: tool-related replies must be rejected, never forwarded as answer text. |
+| YKV-OC-007 | Cancel gateway socket without second request | New LLM005 separately specifies direct-LLM cancellation and resource release; no result carries over. |
+| YKV-OC-008 | Transcript-only gateway request | Superseded by LLM006's exactly-one-current-user-message envelope and no foreign configuration. |
+| YKV-OC-009 | Gateway failure recovery | Superseded by LLM007 direct-LLM timeout/error/validation recovery. |
+| YKV-OC-010 | No device history; optional gateway-owned context | Superseded by LLM008: stateless each turn, with no remote-context claim or gateway memory. |
+
+Legacy planned test names `DEV-GW-MOCK-001`, `H4-GW-REAL-001`, `H2C-GW-MOCK-001`,
+`H3-GW-REAL` and `H4-OC-HISTORY-001` are also retired. The new tests are
+`DEV-LLM-MOCK-001`, `H4-LLM-REAL-001` and `H4-LLM-STATELESS-001`; earlier H2C/H3 real/mock prefixes
+remain aliases for indexing only. **None of the old or renamed LLM tests was executed. Renames are
+not test passes and supply no compatibility evidence.**
+
+## 3. Requirement-to-test matrix (87 IDs)
+
+| Requirement | Authoritative requirement statement | Phase | Planned test IDs | Required acceptance evidence | Class | Status | Recorded / pending evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **YKV-HW-001** | Target hardware is exactly ESP32-WROOM on NodeMCU-32S with Google AIY Voice HAT **V1** (40-pin). | H0 | H0-CONTRACT-001; H0-POWER-001 | Build and test log names the board and HAT revision; no V2/Bonnet assumption appears in code or docs. | DOCUMENT | **PARTIAL — operator image review** | 2026-11-25 top-view images show `Voice HAT`, a separate left/right microphone board, and an ESP32-WROOM-32 carrier. Operator supplies the target identity and a pin-review statement. Exact NodeMCU-32S and explicit HAT V1 revision labels are not established; no full build/test identity record. |
+| **YKV-HW-002** | Pin mapping used is: BCLK GPIO26, LRCLK GPIO25, DOUT GPIO22, DIN GPIO34, AMP_ENABLE GPIO27; HAT physical pins 12/35/40/38/36; 3V3 pin 17; 5 V pin 2 or 4; GND pin 6. | H0 | H0-POWER-001; pin-constant review | Firmware pin constants match this list; a wiring checklist is filled in and dated. | DOCUMENT; SERIAL-HIL review | **PARTIAL — corrected operator pin/continuity report** | On 2026-11-26 the operator disclosed wrong-pinout-based earlier wiring, withdrew the 2026-11-25 apparent-correct review, reported corrections while unpowered, traced all routes from actual labels and reported continuity-checker control. Full mapping is subsequently associated with a real 3.0 s enabled acoustic burst; this is limited functional support, not full circuit proof. Firmware constants still match. No per-route resistance list or end-to-end photographs exist; physical microphone mapping and alignment remain independent open questions. |
+| **YKV-HW-003** | `SPKR_L-` is never connected to GND. | H0 | H0-POWER-001 | Visual wiring check recorded; checklist item signed. | DOCUMENT | **PASS (operator visual observation)** | Operator explicitly confirms on 2026-11-25 that `SPKR_L-` is not connected to GND and both speaker terminals connect directly to the amplifier's BTL outputs. Recorded in `hardware/h0-physical-inspection.md`; the speaker was not visible in the supplied reference images. No electrical assertion is inferred. |
+| **YKV-HW-004** | Exactly one 5 V source is used: USB **or** external 5 V, never both. | H0 | H0-POWER-001 | Power checklist records which source was used. | DOCUMENT | **PASS — limited operator source-choice observation** | Corrected assembly: operator explicitly reported one NodeMCU USB 5 V/2 A input, NodeMCU VIN→HAT pin 2 only, pin 4 unused, and no external 5 V supply, with unpowered continuity cross-check. Meets only this row's source-choice logging criterion, not electrical capability or HW-005. Bounded diagnostics ran on that reported arrangement; current energized state after closing STATUS is not independently measured. |
+| **YKV-HW-005** | External supply, if used, is regulated 5 V and at least 3 A. | H0 | H0-POWER-001 | Supply label/model recorded in the test log. | DOCUMENT | **NOT RESOLVED — applicability and label evidence pending** | For the corrected reported route, whether HW-005 applies to the USB-adapter/VIN arrangement is not established; manufacturer/model and regulated label are not recorded. The reported 2 A input rating is not promoted to ≥3 A compliance. USB-only history does not close this new-route question. |
+| **YKV-HW-006** | All wiring is completed while unpowered. | H0 | H0-POWER-001 | Checklist confirms power was off during wiring. | DOCUMENT | **PASS — limited operator installation/cross-check observation** | On 2026-11-26 the operator explicitly reported unpowered corrected-route work and a power-off continuity cross-check, no external 5 V, and VIN→pin 2 only. Earlier installation was separately reported unpowered. This meets the installation record only; no historic PCM/WAV becomes corrected-assembly evidence, no electrical/acoustic pass is inferred, and new physical changes remain disallowed without separate approval. |
+| **YKV-HW-007** | Electrical DMM measurement (continuity, pin-36 resistance, loaded voltage) is waived for Phase 1 by explicit sponsor decision. No measurement evidence may be claimed. | Phase 1 | H0-POWER-001; waiver review | Document states the waiver; no test record claims a DMM result; risk is listed in §6. | DOCUMENT | **PASS (documentation waiver only)** | The documented waiver/risk acceptance meets this row's documentary criterion, not hardware electrical safety or functionality. No DMM, numeric resistance or loaded-voltage result is claimed. Operator explicitly reported an unpowered continuity-checker control but supplied no instrument identity, method/settings, per-route numeric readings or voltage values. This limited observation is not promoted to waived DMM evidence, electrical safety or a complete continuity certificate. |
+| **YKV-HW-008** | AMP_ENABLE active level and the pin-36 mapping must be confirmed by observable behaviour (tone audible only when enabled, silence when disabled) before amplifier control is considered working. | H1 | H1-SINE-001; H1-AMPSEQ-001; H1-AMPERR-002 | Tone test shows audible 1 kHz with enable asserted and silence with enable de-asserted. | ACOUSTIC; SERIAL-HIL for software sequence | **PARTIAL — new-image acoustic+software subchecks PASS; voltage/pin-36 level not measured; H1 open** | Historical runs stay FAIL. Authorized image `D1B03A99...CBCBCD`: enabled `01` has 29 contiguous qualifying 100 ms host 1 kHz windows (2.9 s) on both channels; disabled `02` has zero; both 307/307 writes have **0 active queue events**, amp 1/1 vs 0/0, terminal `esp_error=0`. The one remaining queue event occurs after the explicit-write window with `last_word=00000000`; it is recorded, not relabelled zero. No calibrated SPL, wire voltage or actual active-level measurement exists, so this requirement's full phrase is not closed. See hardware/h1-active-write-queue-diagnosis-20261126.md. |
+| **YKV-UI-001** | Status is shown using onboard LED(s) only. | H1 | H0-LED-001; H2A-LED-001; H4-E2E-001 | Each defined state is observable on the board. | DOCUMENT; direct device observation | NOT EXECUTED | NOT MEASURED — no LED state observation; H1 image has no verified LED control. |
+| **YKV-UI-002** | The software-controllable onboard LED and its active level must be verified on the actual board revision. GPIO number and polarity are **not** fixed by this document. | H0 | H0-LED-001 | `VERIFY`: test log names the LED GPIO and active level, or records that only a non-controllable power LED exists. | DOCUMENT; direct observation | NOT EXECUTED | NOT MEASURED — no verified board/GPIO/polarity observation or recorded controllable-LED absence. |
+| **YKV-UI-003** | No short-press production action exists. The only physical production action is factory reset. | H1 | H1-TRIGGER-001 | Code review shows no short-press handler; only the 30 s hold path exists. | DOCUMENT | NOT EXECUTED | NOT MEASURED — no recorded code review; H1 image exposes only diagnostic serial commands. |
+| **YKV-UI-004** | Factory reset requires BOOT (GPIO0) held for 30 s continuously. | H2a | H2A-BOOT30-001 | Hold < 30 s does nothing; hold ≥ 30 s triggers reset. | SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED — no threshold run; BOOT30 not implemented in H1 image. |
+| **YKV-UI-005** | BOOT must be released before the reboot occurs; the reset action completes only after release. | H2a | H2A-BOOT30-001 | Test log shows release-then-reboot ordering. | SERIAL-HIL; direct observation | NOT EXECUTED | NOT MEASURED. |
+| **YKV-UI-006** | Factory reset erases Wi-Fi, STT, TTS, direct-LLM settings and secrets, then boots into AP setup. | H2a | H2A-BOOT30-001; H2A-NVS-REBOOT-001 | After reset, NVS config is absent and AP setup starts. | SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED — NVS/portal not implemented in H1 image. |
+| **YKV-UI-007** | State indication covers at least: boot, AP setup, STA connecting, idle, capturing, processing, playing, error. Exact blink patterns are an implementation choice; they must be documented. | H1 | H0-LED-001; H2A-LED-001; H4-E2E-001 | Each state is distinguishable and documented in `firmware/README.md`. | DOCUMENT; device observation | NOT EXECUTED | NOT MEASURED — no pattern vocabulary or state observations. |
+| **YKV-PRV-001** | AP mode opens only when: (a) no valid Wi-Fi configuration exists on first setup, or (b) the last configuration attempt was unsuccessful, or (c) factory reset just occurred. | H2a | H2A-AP-001; H2A-SAVE-NEG; H2A-BOOT30-001; H2A-NO-FALLBACK-001 | Each trigger produces AP mode; a normal boot with valid config never does. | NETWORK-HIL; SERIAL-HIL | NOT EXECUTED | NOT MEASURED — see section 2.2 for the failed-configuration boundary. |
+| **YKV-PRV-002** | Setup AP is open (no Wi-Fi password). | H2a | H2A-AP-001 | AP is joinable without a key. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-PRV-003** | Captive portal is automatic: common captive-portal probe requests are redirected to the portal, and DNS capture routes HTTP requests to the device. | H2a | H2A-CAP-ANDROID; H2A-CAP-IOS; H2A-CAP-WINDOWS | Android, iOS and Windows each show the captive-portal prompt and open the portal, or the documented fallback URL works. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — no platform/version records. |
+| **YKV-PRV-004** | Portal lists visible networks, accepts SSID and password, and reports join failure with a distinguishable message. | H2a | H2A-SAVE-001; H2A-SAVE-NEG | Wrong password produces a failure message; correct password joins. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-PRV-005** | On successful join the AP closes and the device continues in STA mode. | H2a | H2A-SAVE-001 | AP disappears after join; STA link is up. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-PRV-006** | Wi-Fi credentials persist in NVS and survive reboot. | H2a | H2A-NVS-REBOOT-001 | Reboot reconnects without portal interaction. | SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-PRV-007** | If the join attempt fails, the device stays in AP mode so setup can be retried. | H2a | H2A-AP-RETRY-001; H2A-SAVE-NEG | Failed join returns to portal, not to a dead STA loop. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — this is the initial-provisioning case in section 2.2. |
+| **YKV-PRV-008** | Portal assets are served from the device, with no CDN, external font, or external script. | H2a | H2A-PORTAL-ASSET-001 | Page loads with WAN blocked; asset size is recorded. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-PRV-009** | Portal supports changing Wi-Fi, STT, TTS and direct-LLM settings after setup, and a diagnostics view showing firmware version, IP, RSSI and last error. | H2a | H2A-PORTAL-001; H2A-PORTAL-SEC-001 | Each field can be read and written after setup. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-NET-001** | After setup, the same portal is reachable over HTTP via mDNS. | H2a | H2A-MDNS-001 | Portal opens from a phone and a desktop on the same LAN. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — no mDNS implementation/run. |
+| **YKV-NET-002** | mDNS hostname is stable and documented; on collision the device uses a deterministic suffix. | H2a | H2A-MDNS-AP-001; H2A-MDNS-001 | Two devices on one LAN are both reachable. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-NET-003** | When Wi-Fi is missing, the device retries STA with exponential backoff. AP is **not** reopened. | H2a | H2A-ROAM-LOSS-001; H2A-NO-FALLBACK-001 | 10-minute disconnect test shows repeated retries and no AP. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — post-setup no-AP rule in section 2.2. |
+| **YKV-NET-004** | mDNS failure has a documented fallback (device IP shown in diagnostics/serial, and status indication). | H2a | H2A-MDNS-001; H2A-LED-001 | Test with mDNS blocked still yields a reachable portal. | NETWORK-HIL; SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-NET-005** | A conversation turn never starts while the STA link is down. | H4 | H2A-NO-FALLBACK-001; H4-E2E-NEG-003 | Disconnect during idle leaves device idle; no provider request is attempted. | NETWORK-HIL; REAL-UPSTREAM | NOT EXECUTED | NOT MEASURED — no turn engine exists. |
+| **YKV-CFG-001** | All runtime configuration is decoded from a valid schema-2 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Gate not stated (rules) | H0-CONTRACT-001; H0-SECRET-SCAN-001; HOST-UNIT-PORTAL-CONFIG-001 | Repository and binary string audit finds approved placeholders only, with no compiled secret/default identity. | DOCUMENT; HOST-UNIT | NOT EXECUTED | NOT MEASURED — no schema-2 implementation, repository/binary/portal audit or host config parser run; H1 image has no product config. |
+| **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED; no newer config runtime exists and no secret test was performed. |
+| **YKV-CFG-003** | Schema-2 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | NOT MEASURED; physical `appcfg` keys are `submitted`, `active`, `meta`. Generation wraps/commit/recovery and interrupted writes are only planned. |
+| **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | NOT EXECUTED | NOT MEASURED; no host token parser or portal test executed. No secret is masked/generated for representation; GET exposes `headers_configured` and `password_configured` booleans only. |
+| **YKV-CFG-005** | Schema changes use schema 2 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | NOT MEASURED; no deployed old schema or migration is claimed. |
+| **YKV-SEC-001** | Upstream TLS certificate validation is mandatory for STT, TTS and LLM. Disabling validation is not a supported option. | H2b | H2B-TLS-001 | A wrong/expired certificate fails the request; no bypass switch exists. | DEV-MOCK-HIL for negatives; REAL-UPSTREAM for closure | NOT EXECUTED | NOT MEASURED — no TLS client exists. |
+| **YKV-SEC-002** | SNTP time sync is required before TLS requests; failure is reported and blocks the turn. | H2b | H2B-SNTP-001; H2B-TLS-001 | Boot with SNTP blocked produces a clear error, not an unvalidated request. | DEV-MOCK-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-SEC-003** | Logs never contain secrets or conversation content. Diagnostics may contain status codes, timings, sizes and error IDs. | H2b | H2B-LOG-SECRET-001 | Log audit with a live turn shows no key, transcript or response text. | SERIAL-HIL; REAL-UPSTREAM log review | NOT EXECUTED | NOT MEASURED. |
+| **YKV-SEC-004** | Phase 1 explicitly accepts the risk of unencrypted NVS/flash and of an unauthenticated, open HTTP portal. Portal authentication/CSRF protection is **out of scope** for Phase 1 by sponsor decision. | Phase 1 | H0-CONTRACT-001; risk record | Document records the acceptance; no claim of portal authentication is made. | DOCUMENT | **ACCEPTED RISK** | Risk is recorded in requirements section 6; it is not a security test pass. |
+| **YKV-SEC-005** | Physical access is treated as a full-compromise boundary in Phase 1. | Phase 1 | README security review | Risk statement present in README security section. | DOCUMENT | **PASS (documentation only)** | Root README security section records full compromise on physical access to unencrypted NVS/flash, plus the accepted open-portal/LAN scope boundary. No mitigation or runtime security test is claimed. |
+| **YKV-SEC-006** | No credential is committed to the repository or written to a build artifact other than the device's own NVS. | Phase 1 | H0-SECRET-SCAN-001 | Secret scan of repo and build output is clean. | DOCUMENT | NOT EXECUTED | NOT MEASURED — no recorded secret scan; this matrix makes no credential-containing claim. |
+| **YKV-AUD-001** | Microphone capture is I2S at 48 kHz, stereo, 32-bit slot (S32_LE), matching HAT V1. | H0 | H1-MICRAW-001; H1-MICIND-002 | Raw capture is produced and its format documented. | DOCUMENT plus SERIAL-HIL; gate-level ACOUSTIC | **PARTIAL** | Image `AEB08F61...4A7` supplied sixteen corrected-assembly records, each with ten ordered CRC-valid blocks/RAW S32 stereo at the nominal 48 kHz; zero host overflow and terminal `esp_error=0`. Tone stimulus gives reproducible raw 1 kHz association. GPIO/HAT V1 physical inspection is still PARTIAL, physical microphone origin/independent inbox response and intelligibility remain unverified; transport is not a complete gate PASS. |
+| **YKV-AUD-002** | Meaningful bit position inside the 32-bit slot is verified by inspecting captured samples; a shift is applied only if evidence requires it. | H1 | H1-MICRAW-001; H1-MICIND-002 | `VERIFY`: test log states the observed alignment and the chosen shift. | SERIAL-HIL plus ACOUSTIC | **FAIL / NOT VERIFIED** | Corrected-assembly tone controls show a reproducible stimulus-associated 1 kHz component. Independently, all 57,600 six-run raw slot words have low nine bits only `0x000`/`0x1ff`. That storage pattern and standard I2S do not select 8 versus 9 meaningful shift or sensor resolution; initial proposed `>>8` is withdrawn. Physical origin/map/intelligible known token are still absent, so no alignment shift is selected or applied. |
+| **YKV-AUD-003** | Device converts to 16 kHz mono s16le for STT using decimation plus an adequate low-pass filter, not decimation alone. | H1b | H1B-CONVERT-001 | Spectrum/alias check recorded; speech intelligible in resulting WAV. | SERIAL-HIL; ACOUSTIC | NOT EXECUTED — host-unit development only | NOT MEASURED on device. **HOST-UNIT only:** 36-tap Q15 symmetric FIR + 3:1 decimation is implemented and 7/7 synthetic Unity tests pass (`-Werror`, CTest 1/1): passband 250–4000 Hz ≈0 dB, 8/9/12/17/20/22 kHz attenuated 58.79–80.82 dB at folded bins, saturation/DC/split-block/ring cases. The 7/7 result is correct HOST-UNIT-only evidence and is NOT INTEGRATED: DSP functions are not called by any device path, the firmware `.bin` is unchanged, and nothing was flashed. No real-microphone converted stream, alias measurement on hardware, intelligible WAV or H1b acceptance exists. |
+| **YKV-AUD-004** | A 1 kHz tone test proves the amplifier path independently of the microphone path. | H1 | H1-SINE-001; H1-AMPSEQ-001; H1-AMPERR-002 | Tone audible; no tone when AMP_ENABLE is inactive. | ACOUSTIC; SERIAL-HIL | **PASS for bounded acoustic software-assisted subcheck; H1 overall remains open** | New authorized image: one enabled host 2-channel WAV has 29 contiguous 0.1 s qualifying 1 kHz windows (2.9 s); disabled WAV has zero qualifying windows, with clean 307/307 write counters and **0 active queue events** in both. Operator's earlier independently reported hearing reviewed only prior pair and is not reattributed to this run. Uncalibrated; no SPL, absolute silence, GPIO voltage or physical active-level was measured. The extra derived `==3.0 s` helper condition is rejected, not the pre-existing 10-window criterion. Historical failures stay preserved. |
+| **YKV-AUD-005** | Capture uses a bounded ring with an explicit byte budget. Target utterance length is 12 s (16 kHz × 2 B × 12 = 384 000 B); this is a target, not a claim that it fits internal RAM. Actual placement must be measured. | H2c | H2C-MEM-001 | Memory report states achieved capacity and buffer placement. | SERIAL-HIL | NOT EXECUTED | NOT MEASURED — the 100 ms H1 buffer is not the product ring or a memory-budget result. |
+| **YKV-AUD-006** | The ring never overflows silently: overflow truncates by documented policy and flags the turn. | H1b | H1B-OVERRUN-001 | Overrun test shows truncation and a flagged result. | SERIAL-HIL | NOT EXECUTED — host-unit development only | NOT MEASURED on device. **HOST-UNIT only:** bounded ring implements whole-write rejection with retained queued bytes, `overrun`/`truncated_writes`/`discarded_bytes` accounting (saturating, not wrapping), exact-capacity acceptance, wrapping byte-for-byte reads, null/inconsistent-state rejection without phantom loss, and guarded memory. Serialized call contract, not lock-free. No turn-level overrun, no flagged real turn and no H1b acceptance. |
+| **YKV-AUD-007** | Voice activity detection is device-side and energy-based, with parameters as initial values: arming 1500 ms, speech start 250–300 ms, silence close 800 ms, no-speech cancel 5 s, max command 12 s, post-roll 150–200 ms, cooldown 500 ms. | H1b | H1B-VAD-001 | Each parameter is configurable or documented as fixed; a timing test log exists. | SERIAL-HIL | NOT EXECUTED — host-unit development only | NOT MEASURED on device. **HOST-UNIT only:** fixed parameters are documented and exercised at 20 ms per frame (1500 arming; 240 ms pre-roll/260 ms start; 800 close; 5000 no-speech with no post-roll; 600 frames = 12000 ms maximum; 8×20 ms post-roll before one-shot `turn_ready`; 500 ms cooldown then re-arming; second-turn latch reset). No physical-speech timing, no device execution and no H1b acceptance. |
+| **YKV-AUD-008** | Microphone capture is stopped for the entire playback of a response; the device must not trigger on its own output. | H4 | H4-E2E-PLAYBACK-001 | No self-trigger during 20 consecutive playbacks. | ACOUSTIC; SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-STT-001** | STT is called directly at `{stt.base_url}/audio/transcriptions` over HTTPS. | H3 | H3-STT-REAL-001; H4-CONTRACT-CHAIN | Request observed at the configured host; no intermediate Yankivo service. | REAL-UPSTREAM | **BLOCKED** | No STT address, identity or credential is available; no request made. H1 is also not closed. |
+| **YKV-STT-002** | Request is `multipart/form-data` with an explicit filename, content type and `Content-Length`. Body is assembled from the bounded ring; no chunked upload is required. | H3 | DEV-STT-MOCK-001; H3-STT-REAL-001 | Server receives a complete, correctly sized body. | DEV-MOCK-HIL; REAL-UPSTREAM | **BLOCKED** | Real acceptance blocked by missing configuration; mock shape test not executed. |
+| **YKV-STT-003** | Streaming upload from the ring is preferred where it can be done without chunked transfer; if not possible, a single bounded body is used. The server is not assumed to support streaming. | H3 | DEV-STT-MOCK-001; implementation-note review | Implementation notes state which mode is used and why. | DOCUMENT; DEV-MOCK-HIL | NOT EXECUTED | No recorded client/implementation-note review. Real-upstream testing is separately BLOCKED by missing configuration. |
+| **YKV-STT-004** | Fields sent: `model` from NVS, `language` (default `tr`), `response_format=json`, `temperature=0`. Audio is 16 kHz mono s16le wrapped in a WAV container. | H3 | DEV-STT-MOCK-001 | Mock endpoint validates every field and the WAV header. | DEV-MOCK-HIL | NOT EXECUTED | No mock request executed; real-upstream identity/configuration unavailable. |
+| **YKV-STT-005** | Response text is read from the JSON `text` field and trimmed. | H3 | DEV-STT-MOCK-001 | Parsing test covers empty, whitespace and punctuation-only results. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED — no parser test. |
+| **YKV-STT-006** | Result shorter than 2 characters or punctuation-only ⇒ no LLM call, no TTS call, turn ends quietly with a status indication. | H3 | DEV-STT-MOCK-001; H4-E2E-NEG-003 | Test shows zero downstream requests. | DEV-MOCK-HIL; REAL-UPSTREAM | NOT EXECUTED | No recorded mock/turn observation; H3/H4 prerequisites are not met. |
+| **YKV-STT-007** | `language` rejection by the server is a configuration/compatibility error; the device must not silently drop the field. | H3 | DEV-STT-MOCK-001 | Mock returning 400 for `language` produces an explicit error. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-STT-008** | Body size is checked against `stt.max_upload_bytes` before sending; oversized input is rejected locally. | H3 | DEV-STT-MOCK-001 | Oversize test produces no network request. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-001** | TTS is called directly at `{tts.base_url}/audio/speech` over HTTPS. | H4 | H4-TTS-REAL-001; H4-CONTRACT-CHAIN | Request observed at the configured host; no intermediate service. | REAL-UPSTREAM | **BLOCKED** | No TTS address, identity or credential available; no request made. |
+| **YKV-TTS-002** | Request fields: `model`, `voice`, `input`, `response_format=wav`, `speed`. Model and voice come from NVS. | H4 | DEV-TTS-MOCK-001 | Mock endpoint validates the JSON body. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED — no TTS client. |
+| **YKV-TTS-003** | Input text is capped by `tts.max_chars`; longer text is split at sentence boundaries or truncated by a documented policy. | H4 | DEV-TTS-MOCK-001; H4-E2E-NEG-003 | Long-text test shows the chosen policy. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-004** | Only WAV output is accepted. Compressed formats are not supported in Phase 1. | H4 | DEV-TTS-MOCK-001 | Non-WAV response is rejected with a clear error. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-005** | WAV `fmt ` and `data` chunks are validated before playback; malformed or truncated audio is rejected. | H4 | DEV-TTS-MOCK-001 | Corrupt-header and truncated-body tests fail cleanly. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-006** | Playback is streamed: audio is consumed and played in bounded chunks, not buffered as a whole response. | H4 | H2C-MEM-001; H4-TTS-SPEAKER-002 | Peak heap during playback stays within the H2c budget. | SERIAL-HIL; ACOUSTIC | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-007** | Sample rates 16, 24 and 48 kHz are resampled with a bounded converter to 48 kHz stereo 32-bit for I2S. | H4 | DEV-TTS-MOCK-001; H4-TTS-SPEAKER-002 | Each rate produces correct pitch and duration on hardware. | DEV-MOCK-HIL; ACOUSTIC | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-008** | Amplifier sequence: start I2S TX → wait 5–10 ms → AMP_ENABLE high → send PCM → AMP_ENABLE low → stop TX. AMP_ENABLE is low on every error path. | H4 | H1-AMPSEQ-001; H1-AMPERR-002; H4-E2E-NEG-003 | Sequence captured in logs; error-path test leaves amplifier off. | SERIAL-HIL; ACOUSTIC | NOT EXECUTED | NOT MEASURED — authorized H1 image's bounded software/acoustic pair is not H4 product playback acceptance; H1 remains open. |
+| **YKV-TTS-009** | At most three external TLS sessions exist, used sequentially, never concurrently. | H2c/H4 | H2C-MEM-001; H2B-TLS-001; H4-CONTRACT-CHAIN; H5-TLS-MEM-003 | Memory and connection report shows no overlap. | SERIAL-HIL; REAL-UPSTREAM | NOT EXECUTED | NOT MEASURED — no TLS client/session trace. H2c owns memory proof; H4 additionally traces non-overlapping external TLS in the device-direct chain. |
+| **YKV-LLM001** | The device calls only `{llm.base_url}/chat/completions` directly over validated HTTPS. It sends the exact retained `llm.authorization_value` as the sole `Authorization` header value, with no other custom authentication/session/gateway header and no credential in URL/body. | H4 | H4-LLM-REAL-001; H4-CONTRACT-CHAIN; DEV-LLM-MOCK-001 | Sanitized header-name/body audit proves exact path, retained-value use without transformation, no additional auth identity and no intermediate service. | REAL-UPSTREAM | **BLOCKED** | No direct LLM address, model identity or credential available; no request made. No matching main runtime client exists. |
+| **YKV-LLM002** | Request and response are bounded non-streaming JSON using the frozen envelope below, transcript cap 1,330 Unicode scalar values, request body <=8,192 B and mechanical response-body cap 16,384 B. Response Content-Type must be JSON and `choices[0].message.content` a nonempty string within `llm.max_chars`. Wrong Content-Type, empty or multi-element `choices`, wrong shapes/types, malformed JSON, streaming, truncation, oversized content or responses exceeding the cap are rejected; no partial answer reaches TTS. | H4 | HOST-UNIT-LLM-PARSER-001; DEV-LLM-MOCK-001 | Planned host parser and device mock cases distinguish parse acceptance from truncation/cap rejection for each listed invalid shape. | HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | Planned only: no parser, host-unit run or direct LLM integration exists. Requirements freeze request working allocation <=7,680 B, response working allocation <=8,192 B, request body <=8,192 B and mechanical response input cap 16,384 B; these are not memory measurements. See test-plan sections 10 (`HOST-UNIT-PORTAL-CONFIG-001`) and 12 (`HOST-UNIT-LLM-PARSER-001` / `DEV-LLM-MOCK-001`) for planned case lists to be populated after a real build. |
+| **YKV-LLM003** | Outbound `model` is exactly `llm.model_id`; there is no compiled/default model, agent, chat identity, conversation ID, automatic model discovery or `/models` call. | H4 | DEV-LLM-MOCK-001; HOST-UNIT-LLM-PARSER-001; H0-CONTRACT-001 | Request/config audit shows only configured `model`; no management request or fallback identity. | DOCUMENT; HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | No direct LLM model configuration, product implementation or audit. Absence of `/models` is a planned assertion, not a measured pass. |
+| **YKV-LLM004** | No tools, tool choices, function calls or execution are requested or performed. Tool-related messages and replies (`tool_calls`, tool/function messages, finish reasons requiring a tool, or non-text tool JSON) are rejected, never treated as an answer. | H4 | HOST-UNIT-LLM-PARSER-001; DEV-LLM-MOCK-001 | Tool-shaped request/response fixtures are rejected without tool execution or TTS text forwarding. | HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | Planned only; no tool-request or execution path is claimed as integrated or tested. |
+| **YKV-LLM005** | Cancellation closes the existing HTTP socket, releases request resources and starts no second HTTP cancellation or replacement request. | H4 | H4-E2E-NEG-003; DEV-LLM-MOCK-001 | Cancel test shows one request/socket close and no subsequent request for that turn; next turn can use a fresh socket. | DEV-MOCK-HIL; SERIAL-HIL | **BLOCKED** | No turn/socket implementation or configured upstream. |
+| **YKV-LLM006** | Each request carries text only: current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no system/assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | DEV-LLM-MOCK-001; HOST-UNIT-LLM-PARSER-001 | Body audit finds exactly the frozen fields, one current user message and no foreign configuration or secret. | HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | Planned serializer and mock checks only; no current request body exists to inspect. |
+| **YKV-LLM007** | Upstream connect/read/overall timeout, HTTP status error, TLS failure, disconnect or response validation failure ends the turn safely with an error indication and idle/recoverable state; the next valid turn works. | H4 | DEV-LLM-MOCK-001; H5-RECOVERY-002 | Controlled fault matrix shows bounded failure, no hang/reboot/amplifier enable/partial TTS and next-turn recovery. | DEV-MOCK-HIL; REAL-UPSTREAM | **BLOCKED** | No direct LLM client/turn engine or upstream credentials. |
+| **YKV-LLM008** | No transcript, answer or request history is persisted on the device or sent in later turns. Each request is stateless and contains current transcript only; no remote conversation context or service-side memory is assumed or claimed. | H4 | H4-LLM-STATELESS-001; DEV-LLM-MOCK-001 | Consecutive-turn sanitized request comparison and NVS/RAM review show no transcript/answer history or conversation identifier and no history-dependent second body. | SERIAL-HIL; DOCUMENT | **NOT EXECUTED** | This renamed planned test has no execution record and is not legacy acceptance. No product state or history path is claimed. |
+| **YKV-LLM009** | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | HOST-UNIT-PORTAL-CONFIG-001; H2A-PORTAL-SEC-001; DEV-LLM-MOCK-001 | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. | HOST-UNIT; NETWORK-HIL; DEV-MOCK-HIL | **NOT EXECUTED** | Planned config-integrity coverage. No portal schema-2 runtime or provider credential test is present. |
+| **YKV-WAKE-001** | H4 requires a ready pre-trained **English** microWakeWord model embedded in firmware. No custom Turkish model, no training, no fine-tuning. | H3b | H3B-WAKE-001 | Firmware contains the model; build log names its source and license. | ACOUSTIC; SERIAL-HIL | NOT EXECUTED | NOT MEASURED — no wake model or H3b build. |
+| **YKV-WAKE-002** | Model source and license are included in the repository third-party notices. | H3b | H3B-NOTICE-001 | Notice file lists model name, source URL and license. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
+| **YKV-WAKE-003** | The exact model file and its wake phrase are **not** fixed by this document; they are a verification item. | H3b | H3B-WAKE-001; H3B-NOTICE-001 | `VERIFY`: chosen model, phrase and license recorded before H3b closes. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
+| **YKV-WAKE-004** | Wake detection uses 16 kHz, 10 ms frames consistent with the microphone pipeline. | H3b | H3B-WAKE-001 | Frame timing matches capture. | SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-WAKE-005** | False-accept and false-reject rates are measured in quiet and noisy conditions and recorded; they are targets, not pre-approved numbers. | H3b | H3B-WAKE-001 | Measurement table exists; any threshold is sponsor-approved later. | ACOUSTIC | NOT EXECUTED | NOT MEASURED — no FAR/FRR. |
+| **YKV-WAKE-006** | Wake is disabled during playback and during processing. | H3b | H3B-WAKE-001; H4-E2E-PLAYBACK-001 | No wake event during playback tests. | ACOUSTIC; SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-WAKE-007** | A controlled test trigger exists for H1–H3 so a turn can be started before wake is integrated. It is not a shipped user feature. | H1 | H1-TRIGGER-001 | Trigger documented and removable by build flag. | DOCUMENT | NOT EXECUTED | NOT MEASURED — H1 image exposes diagnostic serial commands, not a reviewed/removable product trigger. |
+| **YKV-SYS-001** | Device states: `boot, ap_setup, sta_connecting, idle, arming, capturing, uploading, waiting, playing, error`. | H4 | H4-E2E-001 | Every state is reachable and logged. | SERIAL-HIL | NOT EXECUTED | NOT MEASURED — H1 image has no product state machine. |
+| **YKV-SYS-002** | A turn is: wake/trigger → capture with VAD → STT → LLM → TTS → playback → idle. | H4 | H4-E2E-001 | 10/10 quiet-room turns complete. | ACOUSTIC; REAL-UPSTREAM | **BLOCKED** | No wake, turn engine, upstream configuration or H1 closure. |
+| **YKV-SYS-003** | Any failure returns the device to `idle` (or `error` with recovery) without reboot and without leaving the amplifier enabled. | H4 | H4-E2E-NEG-003 | Fault injection for each error ID passes. | SERIAL-HIL; DEV-MOCK-HIL | **BLOCKED** | No error-path implementation; H1 amplifier control not accepted. |
+| **YKV-SYS-004** | Watchdog covers network waits and playback; a hung turn is aborted. | H4 | H4-E2E-WATCHDOG-001; H5-RECOVERY-002 | Induced hang is aborted. | SERIAL-HIL | NOT EXECUTED | NOT MEASURED — the earlier H1 watchdog is a failure observation, not H4 watchdog acceptance. |
+| **YKV-SYS-005** | No secrets, transcripts or response text are logged at any level. | H4 | H2B-LOG-SECRET-001; H4-E2E-001 | Log audit passes. | SERIAL-HIL; REAL-UPSTREAM | NOT EXECUTED | NOT MEASURED. |
+| **YKV-SYS-006** | A full turn must not require the portal to be open. | H4 | H4-E2E-001 | Portal closed during 10-turn test. | ACOUSTIC; REAL-UPSTREAM | **BLOCKED** | No turn engine or portal. |
+
+## 4. Gate coverage index
+
+All gate statuses below are current dispositions, not projections. A later gate cannot waive a
+failed or missing earlier gate.
+
+| Gate | Requirement coverage | Authoritative exit criteria | Status | Measurement |
+| --- | --- | --- | --- | --- |
+| **H0** | YKV-HW-001–006; YKV-UI-002; YKV-AUD-001 (H0 phase); YKV-CFG-001 planning only | Dated board/HAT identity, a completed unpowered wiring/power/BTL checklist, pin constants, LED controllability recorded/absent | PARTIAL operator observations — gate open | Wrong-pinout-based historical observations stay withdrawn. On 2026-11-26 operator reported unpowered correction/continuity cross-check, actual-label routing, BTL/service cable, single NodeMCU USB input/no external 5 V, and VIN→pin 2 only. HW-004/006 now meet only limited documentary criteria; HW-005 applicability/adapter-label evidence remains unresolved. `HW-001/002` remain PARTIAL because exact identity and full visual mapping proof are absent. Exact LED verification and H0-phase microphone physical response remain open; serial/hash/logs cannot close them. |
+| **H1** | YKV-HW-008; YKV-UI-001; YKV-UI-003; YKV-UI-007; YKV-AUD-002; YKV-AUD-004; YKV-WAKE-007. H0-phase `AUD-001` raw-capture criterion remains separately pending | Intelligible microphone WAV, audible 1 kHz with enable and silence without, 32-bit slot alignment recorded | **FAIL — gate open; authorized image passes bounded tone software/acoustic subchecks** | Historical image `AEB08F61...4A7` retains four active-write FAILs and its 3.0 s enabled/zero disabled host comparison. Authorized `D1B03A99...CBCBCD` adds one pair with zero active events, successful cleanup and measured 2.9 s enabled / zero disabled host windows. This is not an exact-3-s claim or physical underrun/level test. Six-run host-tone microphone series has strong last-30 ms stimulus-associated raw response, but first-60 ms common content prevents separating physical pickup from coupling. Known-token intelligibility, two-microphone mapping, alignment, H0/LED/trigger remain open. |
+| **H1b** | YKV-AUD-003; YKV-AUD-006; YKV-AUD-007 | 16 kHz conversion with alias check, VAD timing, overrun test | BLOCKED | NOT MEASURED — H1 not closed and no converted stream/VAD/overrun run. |
+| **H2a** | YKV-UI-004–006; YKV-PRV-001–009; YKV-NET-001–004; YKV-CFG-002–005 | AP triggers/captive/network/persistence/close; mDNS portal; BOOT30; 10-minute backoff with no AP | NOT EXECUTED | NOT MEASURED — no portal/NVS/Wi-Fi implementation in H1 image. |
+| **H2b** | YKV-SEC-001–003 | Wrong/expired certificate fails; SNTP failure blocks; live log audit clean | NOT EXECUTED | NOT MEASURED — no TLS/SNTP client or live turn. |
+| **H2c** | YKV-AUD-005; YKV-TTS-009 H2c aspect; YKV-TTS-006 supporting memory measurement; wake-arena estimate is not WAKE acceptance | Memory report: achieved ring capacity/placement, no concurrent TLS, bounded TTS playback, wake-arena estimate, heap floor | NOT EXECUTED | NOT MEASURED — H1 100 ms buffer is not product memory evidence. Section 2.3 separates setup mocks from H4 acceptance. |
+| **H3** | YKV-STT-001–008 | Direct STT, multipart/`Content-Length`, error IDs, empty transcript, WER table | BLOCKED | NOT MEASURED — no STT address/identity/credential; no mock run; H1 not closed. |
+| **H3b** | YKV-WAKE-001–006 | English model/licence recorded, FAR/FRR table, no wake during playback | NOT EXECUTED | NOT MEASURED. |
+| **H4** | YKV-NET-005; YKV-AUD-008; YKV-TTS-001–008; YKV-TTS-009 (H4 aspect); **YKV-LLM001–009**; YKV-SYS-001–006; YKV-WAKE-001/006 | 10/10 quiet-room turns, cancel/no-speech, mic off during playback, latency table; `H4-CONTRACT-CHAIN` additionally records no overlapping external TLS sessions | BLOCKED | NOT MEASURED — no wake/model, direct-LLM product runtime, turn engine, upstream configuration or accepted H1 amplifier path. Ten prior `YKV-OC-*` entries remain retired in section 2.4, not counted here. `H2C-MEM-001` and the H4 chain observation separately own the two aspects of `TTS-009`. |
+| **H5** | YKV-SYS-003/004; **YKV-LLM007**; YKV-TTS-009; cross-cutting resilience; planned direct LLM upstream restart | One-hour soak, fault matrix, next-turn recovery, heap/TLS trend, no secret in logs | BLOCKED | NOT MEASURED — no operating product path. The restart scope is the configured direct LLM upstream, not the retired OpenClaw gateway. |
+
+## 5. Captive-portal coverage map
+
+`YKV-PRV-003` requires Android, iOS and Windows records, or the documented fallback. A successful
+probe redirect on one client is not universal captive-portal proof.
+
+| Test | Platform | Required report | Class | Status | Result |
+| --- | --- | --- | --- | --- | --- |
+| H2A-CAP-ANDROID | Android, version/browser recorded | Join, automatic prompt vs fallback, save outcome, redacted artifacts | NETWORK-HIL | NOT EXECUTED | NOT MEASURED |
+| H2A-CAP-IOS | iOS/iPadOS, version/browser recorded | Captive sheet/browser, fallback, save outcome, redacted artifacts | NETWORK-HIL | NOT EXECUTED | NOT MEASURED |
+| H2A-CAP-WINDOWS | Windows 10/11, version/browser recorded | NCSI/browser prompt, fallback, save outcome, redacted artifacts | NETWORK-HIL | NOT EXECUTED | NOT MEASURED |
+
+## 6. H1 recorded evidence and prohibited substitutions
+
+The detailed evidence disposition is in [h1-evidence-summary.md](h1-evidence-summary.md).
+
+| H1 item | Current disposition | Limit |
+| --- | --- | --- |
+| Bounded device capture | All sixteen corrected-assembly operations (ten speech + six deterministic tone) have ten ordered CRC-valid blocks: real serial transport PASS; image `AEB08F61...4A7` | `10 × 3,840 = 38,400` bytes nominal raw 100 ms; host overflow 0, workers closed, terminal `esp_error=0`. This does not prove physical I2S timing, meaningful PCM, origin, intelligibility or physical slot map. Read-return timestamps are not DMA-edge timing. Those sixteen captures preceded the separate tone-only A/B image flash; no microphone capture followed it. |
+| Microphone physical path | **PARTIAL / NOT ACCEPTED** (`H1-MICIND-002`): corrected-assembly ten-run speech plus six-run deterministic tone series executed | Quiet 1 kHz amplitude about 1.7e-5…3.6e-5 versus 0.00276…0.00467 during stimulus; readonly last-30 ms cross-check strongly confirms raw association. Common first-60 ms content and similar slot responses mean physical pickup is not distinguished from coupling. No per-microphone map or known-token intelligible WAV. Procedure-limited short-tone ASR output is unused. |
+| Tone software gate | **PASS for authorized image `D1B03A99...CBCBCD`; earlier image stays FAIL** | New enabled/disabled pair (`01/02`) each has 307/307 writes, 0 active queue events, amp 1/1 versus 0/0, terminal success, safe amplifier-off request and zero host overflow. A later idle event is retained as `all_count=1`, `last_word=0`, `first_event=311 stage=4`; it is not reported as zero or moved into the active count only to manufacture success. The original `AEB08F61...4A7` four runs retain one active-marker event each. This single A/B pair is neither a 10-run reliability test nor a physical-underrun measurement. |
+| Physical tone/amplifier | **Bounded speaker A/B PASS including queue/cleanup; H1 active-level prerequisite remains PARTIAL** | Authorized pair 01/02 (image `D1B03A99...CBCBCD`) has measured 2.9 s enabled / zero disabled host windows, no clipped host samples, 307/307 writes, **0 active queue events** and a safe off request. Separate host clock windows need not total exactly 3 s for a nominal 3 s device tone. The older exact-3-s helper flag is withdrawn as an extra-criterion defect, not erased from the v1 artifact. No actual voltage, absolute room silence or underrun measurement; see `YKV-HW-008` and the diagnosis. |
+| Electrical DMM | NOT MEASURED — sponsor waiver; separate unpowered continuity-checker operator report | Operator explicitly reported continuity cross-check and no external 5 V, with no numeric resistance, per-route checker results or voltage. Do not describe it as a DMM pass. |
+
+A serial log, ESP-IDF error number, ELF/build hash, build counter, DMA count, GPIO readback or
+write counter is **not** physical audio, speaker output, microphone input, or an electrical
+measurement. Conversely, missing acoustic evidence does not convert the valid ten-block serial
+integrity result into a serial transport failure.
+
+No STT, TTS or direct LLM product request was made for this matrix; no OpenClaw product request was
+made either (that integration is retired). No service address, model/voice identity or credential is
+available, no OpenAI-compatible provider credential test exists, and none is invented. No main
+product runtime direct-LLM integration exists. An open local model
+was downloaded explicitly for a standalone offline probe. It processed only 100 ms tone/quiet
+fragments and omitted an explicit rate conversion to the model input; its no-text result is
+**procedure-limited and never quoted as intelligibility**. No service transcript exists.
+Development mocks may later prove labelled client behaviour only; they cannot close a real-upstream
+requirement.
+
+## 7. Required future metric fields
+
+These remain **NOT MEASURED** until populated from a real run report:
+
+| Area | Required fields |
+| --- | --- |
+| Raw/device capture | sample rate/channel/slot description; block bytes/duration; sequence/CRC; transfer time; zero/peak/RMS/clipping/DC per slot; observed bit placement; physical microphone response |
+| Converted audio | 16 kHz mono s16le rate; UART payload rate; duration; missing/duplicate frames; longest gap; queue high-water; alias/filter observations |
+| Speaker/amplifier | sine frequency/duration; acoustic start/stop; buffer underruns; enable/disable timestamps; idle/error acoustic outcome. DMM-waived electrical fields remain NOT MEASURED; any different instrument/scope requires separate approved requirements change |
+| Provisioning | AP-ready time; captive prompt/fallback per client; save success/failure; reboot persistence; interrupted-save result; mDNS resolution; BOOT hold/reset outcome |
+| Upstreams | stage timings; status classes; timeouts; `Content-Length`/body bytes; response format/length; retry/backoff; next-turn result; sanitized provider labels |
+| Security | scan scope/findings; no secret portal readback; bounded-input/robustness outcomes; TLS negative outcome each case; no-plaintext fallback; no secret in logs/evidence. Portal auth/CSRF testing is out of scope under `YKV-SEC-004`. |
+| Wake/E2E | attempts/detections/misses/false activations; detection latency; E2E count; stage/P50/P95; early truncation; missing PCM; transcript disposition |
+| Memory/soak | minimum/lifetime heap; largest block; buffer watermark; allocation failures; TLS handshakes; resets/watchdogs/disconnects; turn timeline; one-hour trend |
+
+No WER, FAR/FRR, early-truncation, missing-segment, P50/P95, RAM-peak, leak or one-hour-stability
+value exists in this baseline.
+
+## 8. Withdrawn traces and non-goals
+
+The following do not close any row above:
+
+- Protocol A WebSocket/VS01 framing, sequence resumption, bearer handshake, server
+  HELLO/WELCOME/AUDIO handling, or Python session/adapter tests;
+- a Yankivo Python backend, proxy, bridge or database deployed as a runtime component;
+- a host mock/parser success labelled as physical microphone, speaker, GPIO or electrical proof;
+- continuous raw 48 kHz stereo 32-bit audio over a 1.5 Mbaud 8-N-1 UART;
+- a DMM/safety claim derived from the waiver, visual inspection, firmware logs or GPIO readback;
+- universal captive-portal/mDNS support from one unrecorded client;
+- device factory reset presented as provider-side credential revocation;
+- development-mock results presented as real STT/TTS/LLM/TLS contract evidence;
+- a serial counter, ELF/build hash or build counter presented as audible audio or an electrical
+  measurement.
+
+The requirement authority and wording, hardware, host system audio settings and ignore rules are
+unchanged by this traceability update. The separately authorized firmware change is the single
+tail-write/polling-order A/B with one new flashed image and one executed enabled/disabled pair;
+temporary host capture/analysis tooling does not change product runtime or the wire contract.

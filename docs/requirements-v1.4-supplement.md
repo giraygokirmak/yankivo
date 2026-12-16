@@ -1,0 +1,57 @@
+# Phase 1 implementation supplement — 2026-11-26 operator decisions
+
+This document supplements [requirements v1.4](requirements-v1.4.md) where it conflicts.
+Historical test requirements and evidence are not rewritten into passes.
+
+## Scope and architecture
+
+- One firmware chain: wake or development trigger → bounded record → direct STT → stateless direct
+  LLM → direct TTS WAV → I2S playback → idle. No OpenClaw, Yankivo service, backend, agent,
+  gateway identity, tool execution, database or companion application.
+- No new DSP/FIR/VAD/ring/AEC integration in this simplified Phase 1. Each third 48 kHz I2S frame's
+  selected 32-bit slot is right-shifted to PCM16; this is simple sample selection, not anti-alias
+  filtering. Fixed duration is bounded; unrecognised or blank speech ends quietly.
+- TTS accepts PCM16 mono/stereo WAV at 16/24/48 kHz. RIFF/fmt/data lengths are validated before
+  any amplifier request; bounded blocks use integer repetition to 48 kHz. No compressed formats,
+  streamed LLM event, answer text logging or live microphone-to-speaker loop.
+- The physical acceptance exception is the operator's exact report: **"ses kaydımı doğru ve temiz
+  dinledim"**. This is an operator attestation, not a retroactive PASS for older negative evidence
+  and not proof of output-volume, electrical, WER or wake-word quality.
+
+## Configuration, transport and portal
+
+- appcfg schema **3**. Device-local records store schema/version, generation, byte count, CRC-32
+  and completeness. NVS plaintext is explicitly accepted. CRC detects accidental damage only;
+  it is not encryption or authentication.
+- Services have independent base URL, model, timeout and full **`Authorization: value`** input.
+  Base schemes are HTTPS by default or HTTP only when `wifi.allow_insecure_http=true`. Hosts are
+  DNS/IPv4 with optional port; path exactly `/v1`, no userinfo/query/fragment/control/percent tricks.
+- HTTP upstream is a development choice, not TLS bypass. Official ESP-IDF HTTPS uses
+  `esp_crt_bundle_attach` certificate validation; certificate-verification skipping is forbidden.
+  Actual provider CA-chain verification remains a device/upstream test, not a host-test claim.
+- The 192044-byte product record/WAV arena and 192-KiB TTS response are compile-time limits. HTTP
+  response bodies are bounded, not unbounded streams; only the validated WAV-to-I2S conversion is
+  blocked. Memory feasibility is measured on firmware build/device, never assumed from host tests.
+- Empty/missing replacement service values retain old secrets; empty Wi-Fi password retains and only
+  JSON `null` selects open Wi-Fi. GET exposes presence booleans only, never a secret or masked replica.
+- Local portal is unauthenticated plain HTTP with embedded HTML only. Other reachable network users
+  can read public settings/change device configuration and observe submitted portal credentials. Use
+  only a trusted isolated test LAN. Validated settings are written `submitted` → pending meta → active
+  → final commit marker. Boot never selects an unmatched pending config; faults are reported as such.
+- First setup opens `yankivo-setup`; an initial unsuccessful join retains a recovery AP. A later
+  runtime Wi-Fi outage retries with capped exponential backoff and does not automatically reopen it.
+  mDNS uses the configured label and serial/IP fallback. Captive DNS and collision handling are test
+  items, not claims in this build.
+
+## Wake word and acceptance state
+
+- Plain ESP32 uses ready ESP-SR WakeNet9s **`wn9s_hiesp`, phrase “Hi, ESP”**, not S3/P4-gated
+  `wn9_hiesp`. AEC/NS/VAD/AGC are off, wake detection only and mono interleaved PCM.
+- 48 kHz/10 ms RX blocks provide PCM for a tiny queue feeding AFE with its actual
+  `get_feed_chunksize()`, not an assumed 512. Wake fetch runs in its own bounded task. Requests
+  cannot start during upstream processing, playback or STA loss.
+- Host GCC/CTest and compiler builds validate software structure and mocked parsing only. Firmware
+  `idf.py build` proves compilation/link/partition feasibility, not a provider, NVS power cut,
+  Wi-Fi, speaker acoustic, microphone intelligibility or wake-detection acceptance test.
+- Physical flashing/playback/provider calls occur only after host tests and build pass. Actual
+  credentials are entered only through the operator's portal, never in source, HTML, logs or evidence.

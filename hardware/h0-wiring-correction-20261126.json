@@ -1,0 +1,72 @@
+{
+  "schema": "yankivo-h0-wiring-correction-v1",
+  "observation_utc_date": "2026-11-26",
+  "evidence_class": "OPERATOR-OBSERVATION",
+  "status": "PARTIAL",
+  "scope": "Post-correction operator statements. Bounded authorized STATUS/RAW/TONE/TONEOFF diagnostics and host-microphone captures are recorded separately; this document update itself performs no hardware/power operation or electrical measurement.",
+  "root_cause": "Operator reported that the earlier physical wiring had followed a completely incorrect pinout image. The earlier general APPARENTLY CORRECT route review is withdrawn; the historical identity-image observations remain dated 2026-11-25 evidence and are not rewritten.",
+  "firmware_constants_match_required_mapping": true,
+  "operator_reported_corrections_unpowered": true,
+  "reported_signal_and_power_routes": {
+    "BCLK": {"node_mcu_label": "GPIO26", "voice_hat_physical_pin": 12, "operator_traced_correct": true},
+    "LRCLK": {"node_mcu_label": "GPIO25", "voice_hat_physical_pin": 35, "operator_traced_correct": true},
+    "DOUT": {"node_mcu_label": "GPIO22", "voice_hat_physical_pin": 40, "operator_traced_correct": true},
+    "DIN": {"node_mcu_label": "GPIO34", "voice_hat_physical_pin": 38, "operator_traced_correct": true},
+    "AMP_ENABLE": {"node_mcu_label": "GPIO27", "voice_hat_physical_pin": 36, "operator_traced_correct": true},
+    "3V3": {"node_mcu_label": "3V3", "voice_hat_physical_pin": 17, "operator_traced_correct": true},
+    "GND": {"node_mcu_label": "GND", "voice_hat_physical_pin": 6, "operator_traced_correct": true},
+    "reported_power": {"node_mcu_input": "one USB 5 V/2 A supply", "node_mcu_output_label": "VIN", "voice_hat_physical_pin": 2, "hat_pin_4_used": false}
+  },
+  "post_correction_direct_observations": {
+    "operator_report_2026_11_26_continuity_cross_check": "Operator explicitly reports no external 5 V supply connected, unpowered continuity-checker control and apparent correspondence with the pin scheme/reference images. This supersedes the earlier no-continuity-measurement statement only for the stated checked routes. Exact pin-to-pin result list, checker identity/model and numeric resistance values were NOT RECORDED; no loaded voltage was measured.",
+    "operator_repeat_pair_listening_observation_2026_11_26": "For 14-tone-enabled-listen / 15-tone-disabled-listen only, operator reported enabled tone audible and disabled tone not audible. This supplements, but does not replace, the independently captured uncalibrated host WAVs.",
+    "assistant_unattended_host_audio_authorization_2026_11_26": "Operator explicitly authorized this assistant to use this host computer's microphone and speakers and judge the captured acoustic artifacts without asking the operator to listen. Fixed centred/opposite approximately 10 cm geometry, existing host system volume, existing wiring and existing power arrangement were retained; no bystander recording was sought.",
+    "host_devices_observed": {"output_device": 10, "output_name": "Speakers (Senary Audio)", "input_device": 12, "input_name": "Microphone Array (Intel SST)"},
+    "operator_reports_no_external_5v_source_connected": true,
+    "power_recheck_reported_when_unpowered": true,
+    "operator_authorized_microphone_and_full_speaker_tests": true,
+    "seven_signal_and_rail_routes_reported_traced": true,
+    "microphone_board_service_cable_installed": true,
+    "two_speaker_terminals_connected_to_separate_btl_outputs": true,
+    "spkr_negative_not_connected_to_ground": true,
+    "no_loose_conductor_or_visible_short": true,
+    "vin_and_hat_pin_2_labels_explicitly_confirmed": true
+  },
+  "unverified_or_unconfirmed": [
+    "No end-to-end corrected wiring photograph was supplied.",
+    "No DMM voltage or numeric resistance measurement was performed; operator explicitly reported a qualitative unpowered continuity-checker control. Behavioural host-acoustic enabled/disabled tone exists, but neither that report nor the acoustic test proves electrical safety or full signal topology.",
+    "No loaded voltage, adapter label, checker/model/settings, per-route numeric resistance result or individually listed continuity readings were recorded; limited operator continuity-checker report is not proof of correct voltage or full electrical safety.",
+    "Operator explicitly reported no external 5 V supply connected and an unpowered continuity cross-check; present live power state is not inferred from the later USB diagnostic.",
+    "Electrical adequacy of the changed power route is not established by the report/software observations.",
+    "Exact NodeMCU/HAT revision, software-controllable LED GPIO/polarity, microphone-slot mapping and PCM bit alignment remain unresolved."
+  ],
+  "generic_reference_images": [
+    {
+      "file": "references/raspberry-pi-40pin-physical-numbering.png",
+      "original_name": "Raspberry-Pi-GPIO-Header-with-Photo.png",
+      "sha256": "2B31F631950DBA50C9E9096BF96B2C93803E107C51B2623B0AE7CBFC5765B8DD",
+      "source_license": "NOT ESTABLISHED",
+      "scope": "Generic 40-pin physical numbering only; not AIY HAT revision or actual-wire proof."
+    },
+    {
+      "file": "references/esp32-devkit-v1-pinout-reference.png",
+      "original_name": "ESP32-Pinout.png",
+      "sha256": "B4844255477050DB07BC4DAEC128F7FE01A1B5DF3544A2686DFB20BB7F57B33D",
+      "source_page": "https://lastminuteengineers.com/esp32-pinout-reference/",
+      "source_license": "NOT ESTABLISHED; source page states all rights reserved",
+      "scope": "Generic 30-pin ESP32 devkit-v1 illustration only; actual NodeMCU silkscreen labels remain authoritative."
+    }
+  ],
+  "required_next_operator_observations": "The operator's no-external-5 V and unpowered-continuity report fulfilled the immediate power-inspection boundary for the authorized bounded diagnostic series. Present live power state is not inferred from the USB diagnostic. Remaining H0 observations are exact board/HAT revision and software-controllable LED identity/polarity. H1 acoustic/bit/mapping work and active-write queue-event review remain separate gates.",
+  "electrical_measurement_scope_note": "Operator unpowered continuity-checker report is qualitative. No instrument model, per-route numeric resistance or loaded voltage exists; electrical_measurements_performed remains false for this record rather than claiming a DMM test.",
+  "acoustic_evidence_record": "h1-corrected-assembly-observations-20261126.md",
+  "acoustic_measurement_summary": "Two enabled/disabled pairs: each enabled host WAV has 30 contiguous qualifying 100 ms 1 kHz windows per channel (3.0 s); both disabled WAVs have zero candidates. Repeat audible/not-audible operator observation recorded. Software qovf=1 in each of four tone operations; combined amplifier acceptance remains FAIL.",
+  "microphone_measurement_summary": "Ten speech runs inconclusive; six deterministic 1 kHz runs show strong last-30-ms stimulus-associated raw response versus quiet. First-60-ms common content and absent per-mic targeting prevent assigning physical pickup, mapping or meaningful PCM shift. H1 remains open.",
+  "final_status_observation": "16-status-final: audio_ready=1 tx_enabled=0 free_heap=215428 largest_free=110592. Software state only; not proof of physical unplugged power or voltage.",
+  "electrical_measurements_performed": false,
+  "acoustic_response_verified": "LIMITED: host microphone captured 1 kHz only in enabled device-tone runs; operator also reported audible enabled tone only. Physical microphone origin, per-microphone mapping and meaningful PCM bit alignment are NOT VERIFIED.",
+  "new_device_command_executed": "Bounded authorized STATUS, 100 ms RAW captures, TONE 3 and TONEOFF 3 runs executed on COM7 after this record; no product/upstream operation.",
+  "firmware_changed_or_flashed": false,
+  "h0_complete": false,
+  "h1_complete": false
+}
