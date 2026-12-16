@@ -1,0 +1,177 @@
+/* Host-unit tests for pure provisioning helpers: captive probe classification,
+ * DNS response builder, scan/diagnostics JSON and portal static asset hygiene.
+ * These are not NETWORK-HIL captive-portal or device acceptance evidence. */
+#include "provisioning.h"
+#include "unity.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef YKV_PORTAL_HTML
+#error "YKV_PORTAL_HTML must point at firmware/main/portal.html"
+#endif
+
+void setUp(void) {}
+void tearDown(void) {}
+
+static void test_captive_probe_paths_and_redirect(void)
+{
+    TEST_ASSERT_TRUE(ykv_captive_probe_path("/generate_204"));
+    TEST_ASSERT_TRUE(ykv_captive_probe_path("/generate_204?x=1"));
+    TEST_ASSERT_TRUE(ykv_captive_probe_path("/hotspot-detect.html"));
+    TEST_ASSERT_TRUE(ykv_captive_probe_path("/connecttest.txt"));
+    TEST_ASSERT_TRUE(ykv_captive_probe_path("/ncsi.txt"));
+    TEST_ASSERT_TRUE(ykv_captive_probe_path("/fwlink"));
+    TEST_ASSERT_FALSE(ykv_captive_probe_path("/"));
+    TEST_ASSERT_FALSE(ykv_captive_probe_path("/api/config"));
+    TEST_ASSERT_FALSE(ykv_captive_probe_path(NULL));
+    TEST_ASSERT_EQUAL_STRING("http://192.168.4.1/", ykv_captive_redirect_url());
+}
+
+static size_t build_query(uint8_t *out, const char *name, uint16_t qtype)
+{
+    memset(out, 0, 12);
+    out[0] = 0x12U;
+    out[1] = 0x34U;
+    out[2] = 0x01U; /* RD */
+    out[5] = 1U;    /* QDCOUNT */
+    size_t at = 12U;
+    const char *part = name;
+    while (*part != '\0') {
+        const char *dot = strchr(part, '.');
+        const size_t length = dot != NULL ? (size_t)(dot - part) : strlen(part);
+        out[at++] = (uint8_t)length;
+        memcpy(out + at, part, length);
+        at += length;
+        if (dot == NULL) break;
+        part = dot + 1;
+    }
+    out[at++] = 0U;
+    out[at++] = (uint8_t)(qtype >> 8);
+    out[at++] = (uint8_t)(qtype & 0xffU);
+    out[at++] = 0U;
+    out[at++] = 1U;
+    return at;
+}
+
+static void test_dns_build_response(void)
+{
+    uint8_t query[128];
+    uint8_t response[256];
+    const size_t query_len = build_query(query, "connectivitycheck.gstatic.com", 1U);
+    const uint8_t ip[4] = {192U, 168U, 4U, 1U};
+    const size_t reply = ykv_dns_build_response(query, query_len, ip, response, sizeof(response));
+    TEST_ASSERT_EQUAL_UINT32(query_len + 16U, reply);
+    TEST_ASSERT_EQUAL_UINT8(0x12U, response[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x34U, response[1]);
+    TEST_ASSERT_EQUAL_UINT8(0x81U, response[2]);
+    TEST_ASSERT_EQUAL_UINT8(0x80U, response[3]);
+    TEST_ASSERT_EQUAL_UINT8(0U, response[4]);
+    TEST_ASSERT_EQUAL_UINT8(1U, response[5]); /* QDCOUNT */
+    TEST_ASSERT_EQUAL_UINT8(0U, response[6]);
+    TEST_ASSERT_EQUAL_UINT8(1U, response[7]); /* ANCOUNT */
+    const uint8_t *answer = response + query_len;
+    TEST_ASSERT_EQUAL_UINT8(0xc0U, answer[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x0cU, answer[1]);
+    TEST_ASSERT_EQUAL_UINT8(1U, answer[3]); /* A */
+    TEST_ASSERT_EQUAL_UINT8(4U, answer[11]);
+    TEST_ASSERT_EQUAL_UINT8(192U, answer[12]);
+    TEST_ASSERT_EQUAL_UINT8(168U, answer[13]);
+    TEST_ASSERT_EQUAL_UINT8(4U, answer[14]);
+    TEST_ASSERT_EQUAL_UINT8(1U, answer[15]);
+
+    /* Unsupported AAAA query is ignored rather than mis-answered. */
+    const size_t aaaa_len = build_query(query, "example.com", 28U);
+    TEST_ASSERT_EQUAL_UINT32(0U,
+        ykv_dns_build_response(query, aaaa_len, ip, response, sizeof(response)));
+    /* Truncated and too-small buffers are rejected. */
+    const size_t a_len = build_query(query, "example.com", 1U);
+    TEST_ASSERT_EQUAL_UINT32(0U, ykv_dns_build_response(query, 5U, ip, response, sizeof(response)));
+    TEST_ASSERT_EQUAL_UINT32(0U, ykv_dns_build_response(query, a_len, ip, response, a_len + 4U));
+    TEST_ASSERT_EQUAL_UINT32(0U, ykv_dns_build_response(NULL, a_len, ip, response, sizeof(response)));
+    TEST_ASSERT_EQUAL_UINT32(0U, ykv_dns_build_response(query, a_len, NULL, response, sizeof(response)));
+    TEST_ASSERT_EQUAL_UINT32(0U, ykv_dns_build_response(query, a_len, ip, NULL, sizeof(response)));
+}
+
+static void test_scan_and_diagnostics_json(void)
+{
+    char escaped[64];
+    TEST_ASSERT_TRUE(ykv_json_escape("a\"b\\c\n", escaped, sizeof(escaped)));
+    TEST_ASSERT_EQUAL_STRING("a\\\"b\\\\c\\u000a", escaped);
+    char tiny[4];
+    TEST_ASSERT_FALSE(ykv_json_escape("abcdef", tiny, sizeof(tiny)));
+
+    ykv_wifi_scan_entry_t entries[2];
+    memset(entries, 0, sizeof(entries));
+    strcpy(entries[0].ssid, "home \"5\"");
+    entries[0].rssi = -42;
+    entries[0].secure = true;
+    strcpy(entries[1].ssid, "cafe");
+    entries[1].rssi = -71;
+    entries[1].secure = false;
+    char json[1024];
+    TEST_ASSERT_TRUE(ykv_provision_scan_json(entries, 2U, json, sizeof(json)));
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"networks\":[{\"ssid\":\"home \\\"5\\\"\",\"rssi\":-42,\"secure\":true},"
+        "{\"ssid\":\"cafe\",\"rssi\":-71,\"secure\":false}]}", json);
+    TEST_ASSERT_FALSE(ykv_provision_scan_json(entries, 2U, json, 16U));
+    TEST_ASSERT_FALSE(ykv_provision_scan_json(NULL, 1U, json, sizeof(json)));
+    TEST_ASSERT_FALSE(ykv_provision_scan_json(entries, YKV_PROVISION_SCAN_MAX + 1U,
+                                              json, sizeof(json)));
+
+    char diag[512];
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_json(
+        diag, sizeof(diag), "1.2.3", false, true, "", false, 0,
+        "failed", "auth_failed", 7U, 123456U, 4096U));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"firmware_version\":\"1.2.3\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"sta_connected\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"ap_active\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"rssi\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"join_state\":\"failed\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"last_error\":\"auth_failed\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"generation\":7"));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"portal_asset_bytes\":4096"));
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_json(
+        diag, sizeof(diag), "1.2.3", true, false, "192.168.1.50", true, -55,
+        "connected", "", 8U, 1000U, 4096U));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"ip\":\"192.168.1.50\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"rssi\":-55"));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"join_state\":\"connected\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"last_error\":\"\""));
+}
+
+static void test_portal_html_has_no_external_assets(void)
+{
+    FILE *file = fopen(YKV_PORTAL_HTML, "rb");
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_EQUAL_INT(0, fseek(file, 0, SEEK_END));
+    const long size = ftell(file);
+    TEST_ASSERT_TRUE(size > 0L);
+    TEST_ASSERT_EQUAL_INT(0, fseek(file, 0, SEEK_SET));
+    char *html = (char *)malloc((size_t)size + 1U);
+    TEST_ASSERT_NOT_NULL(html);
+    const size_t read = fread(html, 1U, (size_t)size, file);
+    fclose(file);
+    html[read] = '\0';
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)size, (uint32_t)read);
+    TEST_ASSERT_NULL(strstr(html, "<link"));
+    TEST_ASSERT_NULL(strstr(html, "<script src"));
+    TEST_ASSERT_NULL(strstr(html, "@import"));
+    TEST_ASSERT_NULL(strstr(html, "url("));
+    TEST_ASSERT_NULL(strstr(html, "src=\"http"));
+    TEST_ASSERT_NULL(strstr(html, "href=\"http"));
+    printf("Portal embedded asset size: %ld bytes\n", size);
+    free(html);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_captive_probe_paths_and_redirect);
+    RUN_TEST(test_dns_build_response);
+    RUN_TEST(test_scan_and_diagnostics_json);
+    RUN_TEST(test_portal_html_has_no_external_assets);
+    puts("HOST-UNIT provisioning only: no captive portal or device acceptance claim");
+    return UNITY_END();
+}

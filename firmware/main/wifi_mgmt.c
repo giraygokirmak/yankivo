@@ -1,4 +1,5 @@
 #include "wifi_mgmt.h"
+#include "captive_portal.h"
 #include "uart_bridge.h"
 
 #include "esp_event.h"
@@ -7,20 +8,27 @@
 #include "esp_sntp.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/timers.h"
 #include "mdns.h"
 
+#include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
 #include <string.h>
 
+#define JOIN_TIMEOUT_MS 20000U
+
 static volatile bool s_sta_connected;
 static volatile bool s_ap_active;
 static bool s_mdns_started;
+static bool s_has_target;
 static char s_sta_ip_text[16];
 static char s_device_name[33];
+static char s_last_error[24];
 static TimerHandle_t s_retry_timer;
 static uint32_t s_retry_s = 1U;
+static TickType_t s_connect_tick;
 
 static void apply_mdns(void)
 {
@@ -54,6 +62,38 @@ static void schedule_retry(void)
     }
 }
 
+static const char *disconnect_error_name(uint8_t reason)
+{
+    switch ((wifi_err_reason_t)reason) {
+    case WIFI_REASON_NO_AP_FOUND:
+        return "ap_not_found";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_MIC_FAILURE:
+        return "auth_failed";
+    case WIFI_REASON_ASSOC_FAIL:
+    case WIFI_REASON_ASSOC_EXPIRE:
+        return "join_failed";
+    default:
+        return "disconnected";
+    }
+}
+
+static esp_err_t configure_ap_dhcp_dns(void)
+{
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap == NULL) return ESP_ERR_INVALID_STATE;
+    esp_netif_dns_info_t dns;
+    memset(&dns, 0, sizeof(dns));
+    IP_ADDR4(&dns.ip, 192, 168, 4, 1);
+    (void)esp_netif_dhcps_stop(ap);
+    const esp_err_t result = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
+    (void)esp_netif_dhcps_start(ap);
+    return result;
+}
+
 static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -63,6 +103,8 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (event->esp_netif != esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) return;
     s_sta_connected = true;
     s_retry_s = 1U;
+    s_connect_tick = 0;
+    s_last_error[0] = '\0';
     (void)xTimerStop(s_retry_timer, pdMS_TO_TICKS(100));
     (void)snprintf(s_sta_ip_text, sizeof(s_sta_ip_text), IPSTR, IP2STR(&event->ip_info.ip));
     wifi_mgmt_stop_fallback_ap();
@@ -75,11 +117,15 @@ static void on_sta_disconnect(void *arg, esp_event_base_t base, int32_t id, void
     (void)arg;
     (void)base;
     (void)id;
-    (void)data;
+    const wifi_event_sta_disconnected_t *event = (const wifi_event_sta_disconnected_t *)data;
     const bool had_connection = s_sta_connected;
+    const uint8_t reason = event != NULL ? event->reason : 0U;
     s_sta_connected = false;
-    uart_bridge_logf("STA down (%s); retry scheduled, no AP reopen",
-                     had_connection ? "runtime" : "join");
+    (void)snprintf(s_last_error, sizeof(s_last_error), "%s", disconnect_error_name(reason));
+    uart_bridge_logf("STA down reason=%u (%s, %s); retry scheduled, AP %s",
+                     (unsigned)reason, s_last_error,
+                     had_connection ? "runtime" : "join",
+                     s_ap_active ? "kept open" : "closed");
     schedule_retry();
 }
 
@@ -90,12 +136,18 @@ static void on_ap_start(void *arg, esp_event_base_t base, int32_t id, void *data
     (void)id;
     (void)data;
     s_ap_active = true;
-    apply_mdns();
 }
 
-esp_err_t wifi_mgmt_init(const ykv_app_config_t *config)
+esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap)
 {
     if (config == NULL) return ESP_ERR_INVALID_ARG;
+    s_sta_connected = false;
+    s_ap_active = false;
+    s_mdns_started = false;
+    s_last_error[0] = '\0';
+    s_retry_s = 1U;
+    s_connect_tick = 0;
+    s_has_target = config->network.ssid[0] != '\0';
     (void)strncpy(s_device_name, config->network.device_name, sizeof(s_device_name) - 1U);
     s_device_name[sizeof(s_device_name) - 1U] = '\0';
     esp_err_t err = esp_netif_init();
@@ -103,6 +155,7 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config)
     err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
     (void)esp_netif_create_default_wifi_sta();
+    if (setup_ap) (void)esp_netif_create_default_wifi_ap();
     wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&init_config);
     if (err != ESP_OK) return err;
@@ -132,10 +185,30 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config)
     wifi.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wifi.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
 
-    err = esp_wifi_set_mode(WIFI_MODE_STA);
+    wifi_config_t ap = {0};
+    if (setup_ap) {
+        const char *ssid = "yankivo-setup";
+        (void)snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "%s", ssid);
+        ap.ap.ssid_len = (uint8_t)strlen(ssid);
+        ap.ap.channel = 6;
+        ap.ap.authmode = WIFI_AUTH_OPEN; /* Accepted setup-LAN risk; no Wi-Fi key. */
+        ap.ap.max_connection = 2;
+        ap.ap.beacon_interval = 100;
+    }
+
+    err = esp_wifi_set_mode(setup_ap ? WIFI_MODE_APSTA : WIFI_MODE_STA);
     if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_STA, &wifi);
+    if (err == ESP_OK && setup_ap) err = esp_wifi_set_config(WIFI_IF_AP, &ap);
     if (err == ESP_OK) err = esp_wifi_start();
-    if (err == ESP_OK && config->network.ssid[0] != '\0') {
+    if (err == ESP_OK && setup_ap) {
+        s_ap_active = true;
+        const esp_err_t dns_err = configure_ap_dhcp_dns();
+        if (dns_err != ESP_OK) uart_bridge_logf("Setup AP DNS option failed: %ld", (long)dns_err);
+        if (captive_portal_start() != ESP_OK) uart_bridge_logf("Captive DNS start failed");
+        uart_bridge_logf("Setup AP %s at http://192.168.4.1", "ready");
+    }
+    if (err == ESP_OK && s_has_target) {
+        s_connect_tick = xTaskGetTickCount();
         const esp_err_t connected = esp_wifi_connect();
         if (connected != ESP_OK && connected != ESP_ERR_WIFI_CONN) return connected;
         schedule_retry();
@@ -143,31 +216,13 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config)
     return err;
 }
 
-void wifi_mgmt_start_fallback_ap(const char *name)
-{
-    if (s_ap_active) return;
-    (void)esp_netif_create_default_wifi_ap();
-    wifi_config_t ap = {0};
-    const char *ssid = (name != NULL && *name != '\0') ? name : "yankivo-setup";
-    (void)snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "%s", ssid);
-    ap.ap.ssid_len = (uint8_t)strlen(ssid);
-    ap.ap.channel = 6;
-    ap.ap.authmode = WIFI_AUTH_OPEN; /* Accepted setup-LAN risk; no Wi-Fi key. */
-    ap.ap.max_connection = 2;
-    ap.ap.beacon_interval = 100;
-    const esp_err_t mode_result = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    const esp_err_t config_result = mode_result == ESP_OK
-                                        ? esp_wifi_set_config(WIFI_IF_AP, &ap) : mode_result;
-    const esp_err_t start_result = config_result == ESP_OK ? esp_wifi_start() : config_result;
-    s_ap_active = start_result == ESP_OK;
-    uart_bridge_logf("Setup AP %s at http://192.168.4.1",
-                     s_ap_active ? "ready" : "failed");
-}
-
 void wifi_mgmt_stop_fallback_ap(void)
 {
     if (!s_ap_active) return;
-    if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) s_ap_active = false;
+    if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+        s_ap_active = false;
+        captive_portal_stop();
+    }
 }
 
 bool wifi_mgmt_sta_connected(void)
@@ -193,9 +248,89 @@ const char *wifi_mgmt_sta_ip(char *buf, size_t size)
     return buf;
 }
 
+const char *wifi_mgmt_join_state(void)
+{
+    if (s_sta_connected) return "connected";
+    if (s_last_error[0] != '\0') return "failed";
+    if (s_ap_active) return "joining";
+    if (s_has_target) return "connecting";
+    return "idle";
+}
+
+const char *wifi_mgmt_last_error(void)
+{
+    return s_last_error;
+}
+
+esp_err_t wifi_mgmt_scan(ykv_wifi_scan_entry_t *entries, size_t max, size_t *count)
+{
+    if (entries == NULL || count == NULL || max == 0U) return ESP_ERR_INVALID_ARG;
+    *count = 0U;
+    if (max > YKV_PROVISION_SCAN_MAX) max = YKV_PROVISION_SCAN_MAX;
+    wifi_scan_config_t config;
+    memset(&config, 0, sizeof(config));
+    config.show_hidden = false;
+    esp_err_t err = esp_wifi_scan_start(&config, true);
+    if (err != ESP_OK) return err;
+    uint16_t found = 0U;
+    err = esp_wifi_scan_get_ap_num(&found);
+    if (err != ESP_OK) return err;
+    if (found == 0U) return ESP_OK;
+    if (found > max) found = (uint16_t)max;
+    wifi_ap_record_t *records = (wifi_ap_record_t *)calloc(found, sizeof(*records));
+    if (records == NULL) return ESP_ERR_NO_MEM;
+    uint16_t received = found;
+    err = esp_wifi_scan_get_ap_records(&received, records);
+    if (err != ESP_OK) {
+        free(records);
+        return err;
+    }
+    size_t used = 0U;
+    for (uint16_t i = 0U; i < received && used < max; ++i) {
+        char ssid[sizeof(records[i].ssid) + 1U];
+        memcpy(ssid, records[i].ssid, sizeof(records[i].ssid));
+        ssid[sizeof(records[i].ssid)] = '\0';
+        if (ssid[0] == '\0') continue;
+        ykv_wifi_scan_entry_t entry;
+        memset(&entry, 0, sizeof(entry));
+        (void)snprintf(entry.ssid, sizeof(entry.ssid), "%s", ssid);
+        entry.rssi = records[i].rssi;
+        entry.secure = records[i].authmode != WIFI_AUTH_OPEN;
+        /* Descending RSSI keeps the strongest network first for the portal. */
+        size_t at = used;
+        while (at > 0U && entries[at - 1U].rssi < entry.rssi) {
+            entries[at] = entries[at - 1U];
+            --at;
+        }
+        entries[at] = entry;
+        ++used;
+    }
+    free(records);
+    *count = used;
+    return ESP_OK;
+}
+
+bool wifi_mgmt_sta_rssi(int *rssi)
+{
+    if (rssi == NULL || !s_sta_connected) return false;
+    wifi_ap_record_t info;
+    memset(&info, 0, sizeof(info));
+    if (esp_wifi_sta_get_ap_info(&info) != ESP_OK) return false;
+    *rssi = info.rssi;
+    return true;
+}
+
 void wifi_mgmt_poll(void)
 {
-    /* Only app_main opens the first-install setup AP. After a valid published
-     * configuration exists, joins and later outages just use bounded retries;
-     * neither boot/join timeout nor a runtime disconnect opens an AP. */
+    /* A verified device that later loses Wi-Fi retries with exponential backoff
+     * and never reopens the AP. The AP only remains open from boot while an
+     * unverified configuration is being joined. */
+    if (s_ap_active && !s_sta_connected && s_has_target && s_last_error[0] == '\0' &&
+        s_connect_tick != 0) {
+        const TickType_t elapsed = xTaskGetTickCount() - s_connect_tick;
+        if ((uint32_t)elapsed * portTICK_PERIOD_MS >= JOIN_TIMEOUT_MS) {
+            (void)snprintf(s_last_error, sizeof(s_last_error), "%s", "join_timeout");
+            uart_bridge_logf("STA join timed out; setup AP remains open");
+        }
+    }
 }

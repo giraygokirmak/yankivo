@@ -22,8 +22,17 @@
 #include <string.h>
 
 static ykv_app_config_t *g_config;
+static uint32_t g_generation;
+static bool g_attempt_verified;
 static volatile bool g_restart_pending;
 static volatile bool g_factory_pending;
+
+static bool wifi_credentials_changed(const ykv_app_config_t *candidate)
+{
+    if (g_config == NULL) return true;
+    return strcmp(candidate->network.ssid, g_config->network.ssid) != 0 ||
+           strcmp(candidate->network.password, g_config->network.password) != 0;
+}
 
 static esp_err_t publish_config(const ykv_app_config_t *candidate, char *error, size_t size,
                                 uint32_t *generation)
@@ -35,12 +44,25 @@ static esp_err_t publish_config(const ykv_app_config_t *candidate, char *error, 
         return ESP_ERR_INVALID_STATE;
     }
     (void)board_set_amplifier(false);
+    const bool wifi_changed = wifi_credentials_changed(candidate);
+    /* Service-only changes keep an already verified Wi-Fi configuration. A new
+     * or changed Wi-Fi target (or any change while unverified) is re-validated
+     * in APSTA at the next boot so a failed join keeps the recovery AP open. */
+    const bool keep_verified = !wifi_changed && g_attempt_verified && g_generation != 0U;
     const char *store_error = NULL;
-    const ykv_config_store_status_t saved = ykv_config_store_save(candidate, generation, &store_error);
+    const ykv_config_store_status_t saved = ykv_config_store_save_stage(
+        candidate, generation, &store_error);
     if (saved != YKV_CONFIG_STORE_OK) {
         (void)snprintf(error, size, "%s", store_error != NULL ? store_error : "store");
         turn_cancel_reconfigure();
         return ESP_FAIL;
+    }
+    const char *attempt_error = NULL;
+    if (ykv_config_store_attempt_save(*generation, keep_verified, &attempt_error) !=
+        YKV_CONFIG_STORE_OK) {
+        /* Missing/unverified attempt fails safe into APSTA validation. */
+        uart_bridge_logf("Attempt marker write failed: %s",
+                         attempt_error != NULL ? attempt_error : "store");
     }
     g_restart_pending = true;
     return ESP_OK;
@@ -64,16 +86,33 @@ void app_main(void)
     g_config = calloc(1U, sizeof(*g_config));
     if (g_config == NULL) result = ESP_ERR_NO_MEM;
     if (g_config != NULL) ykv_app_config_defaults(g_config);
-    uint32_t generation = 0U;
     const ykv_config_store_status_t loaded = g_config != NULL
-        ? ykv_config_store_load(g_config, &generation, NULL) : YKV_CONFIG_STORE_MEMORY;
-    const bool complete = result == ESP_OK && loaded == YKV_CONFIG_STORE_OK &&
-                          ykv_app_config_complete(g_config, NULL, 0U);
+        ? ykv_config_store_load(g_config, &g_generation, NULL) : YKV_CONFIG_STORE_MEMORY;
     if (loaded != YKV_CONFIG_STORE_OK && result == ESP_OK) {
         uart_bridge_logf("No committed schema-3 configuration; opening setup AP");
         ykv_app_config_defaults(g_config);
+        g_generation = 0U;
     }
-    if (result == ESP_OK) result = wifi_mgmt_init(g_config);
+    const bool wifi_ready = result == ESP_OK && loaded == YKV_CONFIG_STORE_OK &&
+                            ykv_app_config_wifi_ready(g_config);
+    const bool complete = wifi_ready && ykv_app_config_complete(g_config, NULL, 0U);
+    if (wifi_ready) {
+        ykv_config_attempt_t attempt;
+        const char *attempt_error = NULL;
+        if (ykv_config_store_attempt_load(&attempt, &attempt_error) == YKV_CONFIG_STORE_OK) {
+            (void)ykv_config_attempt_matches(&attempt, g_generation, &g_attempt_verified);
+        } else {
+            g_attempt_verified = false;
+        }
+    }
+    const bool setup_ap = !wifi_ready || !g_attempt_verified;
+    if (wifi_ready && !g_attempt_verified) {
+        uart_bridge_logf("Unverified Wi-Fi configuration; APSTA validation starts");
+    } else if (wifi_ready) {
+        uart_bridge_logf("Verified Wi-Fi configuration generation %lu; STA-only boot",
+                         (unsigned long)g_generation);
+    }
+    if (result == ESP_OK) result = wifi_mgmt_init(g_config, setup_ap);
     if (result != ESP_OK) {
         uart_bridge_logf("Audio/Wi-Fi initialization failed: %ld", (long)result);
         (void)board_set_amplifier(false);
@@ -83,12 +122,12 @@ void app_main(void)
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
     }
-    if (!complete) wifi_mgmt_start_fallback_ap("yankivo-setup");
     const portal_callbacks_t callbacks = {
         .publish = publish_config,
         .trigger_turn = turn_request,
+        .scan = wifi_mgmt_scan,
     };
-    result = portal_server_start(g_config, &callbacks);
+    result = portal_server_start(g_config, g_generation, &callbacks);
     if (result == ESP_OK && complete) result = turn_init(g_config);
     if (result == ESP_OK && complete) result = wake_init();
     if (result != ESP_OK) {
@@ -104,12 +143,29 @@ void app_main(void)
     uart_bridge_logf("Free heap: %lu; largest: %lu; config generation: %lu",
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-                     (unsigned long)generation);
+                     (unsigned long)g_generation);
 
     int64_t boot_since = 0;
+    bool attempt_persist_attempted = false;
     while (true) {
         uart_bridge_poll();
         wifi_mgmt_poll();
+        /* The AP closes immediately on GOT_IP; persist the verification marker
+         * for the next boot so a successful join reboots STA-only. */
+        if (wifi_ready && !g_attempt_verified && !attempt_persist_attempted &&
+            g_generation != 0U && wifi_mgmt_sta_connected()) {
+            attempt_persist_attempted = true;
+            const char *attempt_error = NULL;
+            if (ykv_config_store_attempt_save(g_generation, true, &attempt_error) ==
+                YKV_CONFIG_STORE_OK) {
+                g_attempt_verified = true;
+                uart_bridge_logf("Wi-Fi join verified; generation %lu",
+                                 (unsigned long)g_generation);
+            } else {
+                uart_bridge_logf("Verified attempt marker failed: %s",
+                                 attempt_error != NULL ? attempt_error : "store");
+            }
+        }
         if (complete && result == ESP_OK) {
             /* This resumes an idle listener after Wi-Fi/time acquisition. Idle
              * is idempotent, so it does not reset AFE or mutate its buffers. */

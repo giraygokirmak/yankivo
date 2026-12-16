@@ -84,9 +84,24 @@ target_include_directories(test_portal_config PRIVATE
 )
 ykv_test_options(test_portal_config)
 target_link_libraries(test_portal_config PRIVATE app_config_host)
+file(TO_CMAKE_PATH "${FROZEN_FIRMWARE_DIR}/portal.html" YKV_PORTAL_HTML_PATH)
+add_executable(test_provisioning
+    "${TEST_SOURCE_DIR}/test_provisioning.c"
+    "${FROZEN_FIRMWARE_DIR}/provisioning.c"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_provisioning PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${UNITY_DIR}"
+)
+target_compile_definitions(test_provisioning PRIVATE
+    YKV_PORTAL_HTML="${YKV_PORTAL_HTML_PATH}"
+)
+ykv_test_options(test_provisioning)
 enable_testing()
 add_test(NAME audio_dsp COMMAND test_audio_dsp)
 add_test(NAME portal_config COMMAND test_portal_config)
+add_test(NAME provisioning COMMAND test_provisioning)
 
 set(CJSON_SOURCE "" CACHE FILEPATH "cJSON implementation used only by protocol host tests")
 if(NOT CJSON_SOURCE)

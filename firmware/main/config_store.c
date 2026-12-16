@@ -42,6 +42,49 @@ void ykv_config_store_record_init(ykv_config_record_t *record,
                                                    sizeof(record->config));
 }
 
+static uint32_t attempt_crc32(const ykv_config_attempt_t *attempt)
+{
+    return ykv_config_store_crc32(attempt, offsetof(ykv_config_attempt_t, crc32));
+}
+
+void ykv_config_attempt_init(ykv_config_attempt_t *attempt,
+                             uint32_t generation, bool verified)
+{
+    if (attempt == NULL) {
+        return;
+    }
+    memset(attempt, 0, sizeof(*attempt));
+    attempt->schema = APP_CONFIG_SCHEMA_VERSION;
+    attempt->version = APP_CONFIG_SCHEMA_VERSION;
+    attempt->generation = generation;
+    attempt->verified = verified ? 1U : 0U;
+    attempt->crc32 = attempt_crc32(attempt);
+}
+
+bool ykv_config_attempt_valid(const ykv_config_attempt_t *attempt)
+{
+    return attempt != NULL &&
+           attempt->schema == APP_CONFIG_SCHEMA_VERSION &&
+           attempt->version == APP_CONFIG_SCHEMA_VERSION &&
+           (attempt->verified == 0U || attempt->verified == 1U) &&
+           attempt->crc32 == attempt_crc32(attempt);
+}
+
+bool ykv_config_attempt_matches(const ykv_config_attempt_t *attempt,
+                                uint32_t generation, bool *verified)
+{
+    if (!ykv_config_attempt_valid(attempt) || attempt->generation != generation) {
+        if (verified != NULL) {
+            *verified = false;
+        }
+        return false;
+    }
+    if (verified != NULL) {
+        *verified = attempt->verified != 0U;
+    }
+    return true;
+}
+
 bool ykv_config_record_valid(const ykv_config_record_t *record,
                             const char **reason)
 {
@@ -50,13 +93,24 @@ bool ykv_config_record_valid(const ykv_config_record_t *record,
     }
     if (record == NULL || record->schema != APP_CONFIG_SCHEMA_VERSION ||
         record->version != APP_CONFIG_SCHEMA_VERSION ||
-        record->payload_bytes != sizeof(record->config) || record->complete != 1U ||
-        !record->config.complete || record->config.version != APP_CONFIG_SCHEMA_VERSION ||
+        record->payload_bytes != sizeof(record->config) ||
+        (record->complete != 0U && record->complete != 1U) ||
+        record->config.version != APP_CONFIG_SCHEMA_VERSION ||
+        record->config.complete != (record->complete != 0U) ||
         record->payload_crc32 != ykv_config_store_crc32(&record->config,
                                                         sizeof(record->config))) {
         return false;
     }
-    if (!ykv_app_config_complete(&record->config, NULL, 0U)) {
+    if (record->complete != 0U) {
+        if (!ykv_app_config_complete(&record->config, NULL, 0U)) {
+            if (reason != NULL) {
+                *reason = "incomplete";
+            }
+            return false;
+        }
+    } else if (!ykv_app_config_wifi_ready(&record->config)) {
+        /* A provisioning-stage record must at least carry valid Wi-Fi
+         * settings; the conversation path stays closed until complete=true. */
         if (reason != NULL) {
             *reason = "incomplete";
         }

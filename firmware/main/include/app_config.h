@@ -114,6 +114,17 @@ ykv_config_input_status_t ykv_app_config_apply_json(
     const ykv_app_config_t *current, const char *body, size_t body_length,
     ykv_app_config_t *candidate, ykv_config_input_error_t *error);
 
+/* First-setup Wi-Fi stage: accepts only a strict "wifi" object, requires a
+ * non-empty SSID, retains an empty password and clears it only for JSON null.
+ * The resulting candidate is a valid provisioning-stage config even when the
+ * service groups are still missing; runtime conversation paths stay gated by
+ * ykv_app_config_complete(). On error candidate is restored to current. */
+ykv_config_input_status_t ykv_app_config_apply_wifi_json(
+    const ykv_app_config_t *current, const char *body, size_t body_length,
+    ykv_app_config_t *candidate, ykv_config_input_error_t *error);
+
+bool ykv_app_config_wifi_ready(const ykv_app_config_t *config);
+
 bool ykv_app_config_complete(const ykv_app_config_t *config,
                              char *missing, size_t missing_size);
 

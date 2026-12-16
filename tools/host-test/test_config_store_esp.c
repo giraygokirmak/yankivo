@@ -221,6 +221,59 @@ static void test_pending_and_clear(void)
     TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_NOT_FOUND, ykv_config_store_load(&readback, NULL, NULL));
 }
 
+static void test_stage_save_attempt_and_clear(void)
+{
+    ykv_app_config_t stage, readback, complete;
+    uint32_t generation = 0;
+    ykv_app_config_defaults(&stage);
+    snprintf(stage.network.ssid, sizeof(stage.network.ssid), "%s", "stage-ssid");
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_INVALID_ARGUMENT,
+                      ykv_config_store_save(&stage, &generation, NULL));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK,
+                      ykv_config_store_save_stage(&stage, &generation, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1U, generation);
+    memset(&readback, 0, sizeof(readback));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_load(&readback, &generation, NULL));
+    TEST_ASSERT_TRUE(ykv_app_config_wifi_ready(&readback));
+    TEST_ASSERT_FALSE(ykv_app_config_complete(&readback, NULL, 0U));
+    TEST_ASSERT_FALSE(readback.complete);
+
+    ykv_config_attempt_t attempt;
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_NOT_FOUND,
+                      ykv_config_store_attempt_load(&attempt, NULL));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_attempt_save(1U, false, NULL));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_attempt_load(&attempt, NULL));
+    bool verified = true;
+    TEST_ASSERT_TRUE(ykv_config_attempt_matches(&attempt, 1U, &verified));
+    TEST_ASSERT_FALSE(verified);
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_attempt_save(1U, true, NULL));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_attempt_load(&attempt, NULL));
+    TEST_ASSERT_TRUE(ykv_config_attempt_matches(&attempt, 1U, &verified));
+    TEST_ASSERT_TRUE(verified);
+    TEST_ASSERT_FALSE(ykv_config_attempt_matches(&attempt, 2U, &verified));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_INVALID_ARGUMENT,
+                      ykv_config_store_attempt_save(0U, true, NULL));
+
+    const int attempt_entry = entry_find(YKV_CONFIG_STORE_ATTEMPT_KEY);
+    TEST_ASSERT_GREATER_THAN(-1, attempt_entry);
+    entries[attempt_entry].bytes[0] ^= 0x5aU;
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_BAD_SCHEMA,
+                      ykv_config_store_attempt_load(&attempt, NULL));
+
+    complete_config(&complete, "full-after-stage");
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK,
+                      ykv_config_store_save_stage(&complete, &generation, NULL));
+    TEST_ASSERT_EQUAL_UINT32(2U, generation);
+    memset(&readback, 0, sizeof(readback));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_load(&readback, NULL, NULL));
+    TEST_ASSERT_TRUE(ykv_app_config_complete(&readback, NULL, 0U));
+
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_clear(NULL));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_NOT_FOUND,
+                      ykv_config_store_attempt_load(&attempt, NULL));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_NOT_FOUND, ykv_config_store_load(&readback, NULL, NULL));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -229,6 +282,7 @@ int main(void)
     TEST_ASSERT_GREATER_THAN(0, close_count);
     RUN_TEST(test_fault_after_every_commit_restores_or_rejects);
     RUN_TEST(test_pending_and_clear);
+    RUN_TEST(test_stage_save_attempt_and_clear);
     puts("HOST-MOCK NVS: no physical power-cut or device acceptance");
     return UNITY_END();
 }

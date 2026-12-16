@@ -40,5 +40,11 @@ CONFIG_LWIP_SO_REUSE=y
 # on plain ESP32 (full WakeNet9 is gated to S3/P4/S31 upstream).
 CONFIG_SR_WN_WN9S_HIESP=y
 
+# Fit the fixed 1 MiB factory partition: the common Mozilla CA subset keeps
+# ~99% coverage (same esp_crt_bundle_attach path, still mandatory validation)
+# and avoids the ~35 KiB cost of the full 200-certificate bundle.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+CONFIG_ESP_ERR_TO_NAME_LOOKUP=n
+
 # Phase 1 accepted risk: NVS plain text, no flash encryption, HTTP portal.
 CONFIG_SECURE_FLASH_ENC_ENABLED=n

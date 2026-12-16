@@ -153,11 +153,14 @@ ykv_config_store_status_t ykv_config_store_load(ykv_app_config_t *config,
     return status;
 }
 
-ykv_config_store_status_t ykv_config_store_save(const ykv_app_config_t *config,
-                                                 uint32_t *generation, const char **error)
+static ykv_config_store_status_t save_common(const ykv_app_config_t *config,
+                                             uint32_t *generation, const char **error,
+                                             bool allow_stage)
 {
+    const bool config_complete = config != NULL && ykv_app_config_complete(config, NULL, 0U);
+    const bool config_stage = config != NULL && ykv_app_config_wifi_ready(config);
     if (error != NULL) *error = NULL;
-    if (config == NULL || !ykv_app_config_complete(config, NULL, 0U)) {
+    if (config == NULL || (!config_complete && !(allow_stage && config_stage))) {
         if (error != NULL) *error = "incomplete";
         return YKV_CONFIG_STORE_INVALID_ARGUMENT;
     }
@@ -208,7 +211,7 @@ ykv_config_store_status_t ykv_config_store_save(const ykv_app_config_t *config,
         goto done;
     }
     const uint32_t next = current + 1U;
-    ykv_config_store_record_init(record, config, next, true);
+    ykv_config_store_record_init(record, config, next, config_complete);
     if (!ykv_config_record_valid(record, error)) {
         status = invalid_schema("incomplete", error);
         goto done;
@@ -257,6 +260,68 @@ done:
         free(record);
     }
     memset(&meta, 0, sizeof(meta));
+    return status;
+}
+
+ykv_config_store_status_t ykv_config_store_save(const ykv_app_config_t *config,
+                                                 uint32_t *generation, const char **error)
+{
+    return save_common(config, generation, error, false);
+}
+
+ykv_config_store_status_t ykv_config_store_save_stage(const ykv_app_config_t *config,
+                                                       uint32_t *generation,
+                                                       const char **error)
+{
+    return save_common(config, generation, error, true);
+}
+
+ykv_config_store_status_t ykv_config_store_attempt_load(
+    ykv_config_attempt_t *attempt, const char **error)
+{
+    if (error != NULL) *error = NULL;
+    if (attempt == NULL) return YKV_CONFIG_STORE_INVALID_ARGUMENT;
+    nvs_handle_t handle;
+    esp_err_t result = open_store(&handle, NVS_READONLY, error);
+    if (result != ESP_OK) {
+        return result == ESP_ERR_NVS_NOT_FOUND ? YKV_CONFIG_STORE_NOT_FOUND
+                                               : (result == ESP_ERR_NVS_NO_FREE_PAGES ||
+                                                  result == ESP_ERR_NVS_NEW_VERSION_FOUND
+                                                      ? YKV_CONFIG_STORE_BAD_SCHEMA
+                                                      : YKV_CONFIG_STORE_IO);
+    }
+    memset(attempt, 0, sizeof(*attempt));
+    result = read_exact_blob(handle, YKV_CONFIG_STORE_ATTEMPT_KEY, attempt, sizeof(*attempt));
+    nvs_close(handle);
+    if (result == ESP_ERR_NVS_NOT_FOUND) return YKV_CONFIG_STORE_NOT_FOUND;
+    if (result != ESP_OK || !ykv_config_attempt_valid(attempt)) {
+        memset(attempt, 0, sizeof(*attempt));
+        if (error != NULL) *error = "bad_schema";
+        return YKV_CONFIG_STORE_BAD_SCHEMA;
+    }
+    return YKV_CONFIG_STORE_OK;
+}
+
+ykv_config_store_status_t ykv_config_store_attempt_save(
+    uint32_t generation, bool verified, const char **error)
+{
+    if (error != NULL) *error = NULL;
+    if (generation == 0U) {
+        if (error != NULL) *error = "generation";
+        return YKV_CONFIG_STORE_INVALID_ARGUMENT;
+    }
+    ykv_config_attempt_t attempt;
+    ykv_config_attempt_init(&attempt, generation, verified);
+    nvs_handle_t handle;
+    const esp_err_t opened = open_store(&handle, NVS_READWRITE, error);
+    if (opened != ESP_OK) {
+        if (error != NULL && *error == NULL) *error = "store_open";
+        return status_from_esp(opened, error);
+    }
+    const ykv_config_store_status_t status =
+        write_blob(handle, YKV_CONFIG_STORE_ATTEMPT_KEY, &attempt, sizeof(attempt), error);
+    nvs_close(handle);
+    memset(&attempt, 0, sizeof(attempt));
     return status;
 }
 

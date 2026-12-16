@@ -380,6 +380,109 @@ static void test_store_crc_known_vector(void)
     TEST_ASSERT_EQUAL_UINT32(0U, ykv_config_store_crc32(NULL, 3U));
 }
 
+static void test_wifi_only_stage_json(void)
+{
+    ykv_app_config_t current;
+    ykv_app_config_t candidate;
+    ykv_config_input_error_t error;
+    ykv_app_config_defaults(&current);
+    const char *stage =
+        "{\"wifi\":{\"ssid\":\"home\",\"password\":\"wifi-stage-canary\","
+        "\"device_name\":\"yankivo-stage\",\"allow_insecure_http\":true}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          ykv_app_config_apply_wifi_json(&current, stage, strlen(stage),
+                                                         &candidate, &error));
+    TEST_ASSERT_TRUE(ykv_app_config_wifi_ready(&candidate));
+    TEST_ASSERT_FALSE(ykv_app_config_complete(&candidate, NULL, 0U));
+    TEST_ASSERT_FALSE(candidate.complete);
+    TEST_ASSERT_EQUAL_STRING("home", candidate.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("wifi-stage-canary", candidate.network.password);
+    char public_json[4096];
+    TEST_ASSERT_TRUE(ykv_app_config_public_json(&candidate, public_json, sizeof(public_json)));
+    TEST_ASSERT_NULL(strstr(public_json, "wifi-stage-canary"));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"wifi_ready\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"complete\":false"));
+
+    const char *retain = "{\"wifi\":{\"ssid\":\"home2\"}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          ykv_app_config_apply_wifi_json(&candidate, retain, strlen(retain),
+                                                         &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("home2", candidate.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("wifi-stage-canary", candidate.network.password);
+
+    const char *open = "{\"wifi\":{\"ssid\":\"open-net\",\"password\":null}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          ykv_app_config_apply_wifi_json(&candidate, open, strlen(open),
+                                                         &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("open-net", candidate.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("", candidate.network.password);
+
+    const char *reject[] = {
+        "{\"wifi\":{\"ssid\":\"\"}}",
+        "{\"wifi\":{}}",
+        "{\"wifi\":{\"ssid\":\"x\",\"unknown\":1}}",
+        "{\"stt\":{\"model_id\":\"only-service\"}}",
+        "{\"wifi\":{\"ssid\":\"x\"},\"stt\":{\"model_id\":\"mixed\"}}",
+        "{\"wifi\":{\"password\":\"new-only\"}}",
+    };
+    for (size_t i = 0; i < sizeof(reject) / sizeof(reject[0]); ++i) {
+        TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK,
+                              ykv_app_config_apply_wifi_json(&candidate, reject[i],
+                                                             strlen(reject[i]), &candidate,
+                                                             &error));
+        /* Every rejection leaves the previous Wi-Fi stage untouched. */
+        TEST_ASSERT_EQUAL_STRING("open-net", candidate.network.ssid);
+        TEST_ASSERT_EQUAL_STRING("", candidate.network.password);
+        TEST_ASSERT_TRUE(ykv_app_config_wifi_ready(&candidate));
+    }
+}
+
+static void test_stage_record_validity_and_attempt_marker(void)
+{
+    ykv_app_config_t current;
+    ykv_app_config_t stage;
+    ykv_config_input_error_t error;
+    ykv_config_record_t record;
+    const char *reason = NULL;
+    ykv_app_config_defaults(&current);
+    const char *body = "{\"wifi\":{\"ssid\":\"stage-ssid\"}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          ykv_app_config_apply_wifi_json(&current, body, strlen(body),
+                                                         &stage, &error));
+    ykv_config_store_record_init(&record, &stage, 4U, false);
+    TEST_ASSERT_TRUE(ykv_config_record_valid(&record, &reason));
+    TEST_ASSERT_EQUAL_STRING("ok", reason);
+    /* Marking a Wi-Fi-only config as complete must be rejected. */
+    ykv_config_store_record_init(&record, &stage, 4U, true);
+    TEST_ASSERT_FALSE(ykv_config_record_valid(&record, &reason));
+    TEST_ASSERT_EQUAL_STRING("incomplete", reason);
+    /* Complete=0 cannot hide an empty SSID. */
+    ykv_app_config_t empty;
+    ykv_app_config_defaults(&empty);
+    ykv_config_store_record_init(&record, &empty, 4U, false);
+    TEST_ASSERT_FALSE(ykv_config_record_valid(&record, &reason));
+
+    ykv_config_attempt_t attempt;
+    bool verified = true;
+    ykv_config_attempt_init(&attempt, 9U, false);
+    TEST_ASSERT_TRUE(ykv_config_attempt_valid(&attempt));
+    TEST_ASSERT_TRUE(ykv_config_attempt_matches(&attempt, 9U, &verified));
+    TEST_ASSERT_FALSE(verified);
+    TEST_ASSERT_FALSE(ykv_config_attempt_matches(&attempt, 10U, &verified));
+    TEST_ASSERT_FALSE(verified);
+    ykv_config_attempt_init(&attempt, 9U, true);
+    TEST_ASSERT_TRUE(ykv_config_attempt_matches(&attempt, 9U, &verified));
+    TEST_ASSERT_TRUE(verified);
+    attempt.crc32 ^= 1U;
+    TEST_ASSERT_FALSE(ykv_config_attempt_valid(&attempt));
+    TEST_ASSERT_FALSE(ykv_config_attempt_matches(&attempt, 9U, &verified));
+    TEST_ASSERT_FALSE(verified);
+    ykv_config_attempt_init(&attempt, 9U, false);
+    attempt.verified = 2U;
+    attempt.crc32 = ykv_config_store_crc32(&attempt, offsetof(ykv_config_attempt_t, crc32));
+    TEST_ASSERT_FALSE(ykv_config_attempt_valid(&attempt));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -396,5 +499,7 @@ int main(void)
     RUN_TEST(test_incomplete_is_not_published);
     RUN_TEST(test_store_roundtrip_and_corruption);
     RUN_TEST(test_store_crc_known_vector);
+    RUN_TEST(test_wifi_only_stage_json);
+    RUN_TEST(test_stage_record_validity_and_attempt_marker);
     return UNITY_END();
 }

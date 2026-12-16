@@ -47,6 +47,16 @@ static void wipe(char *memory, size_t size)
     }
 }
 
+static void wipe_bytes(void *memory, size_t size)
+{
+    if (memory != NULL) {
+        volatile unsigned char *p = (volatile unsigned char *)memory;
+        while (size-- > 0U) {
+            *p++ = 0U;
+        }
+    }
+}
+
 static void json_skip_space(json_cursor_t *cursor)
 {
     while (cursor->offset < cursor->length) {
@@ -966,6 +976,141 @@ cleanup:
     return result;
 }
 
+bool ykv_app_config_wifi_ready(const ykv_app_config_t *config)
+{
+    return config != NULL && config->version == APP_CONFIG_SCHEMA_VERSION &&
+           config->network.ssid[0] != '\0';
+}
+
+ykv_config_input_status_t ykv_app_config_apply_wifi_json(
+    const ykv_app_config_t *current, const char *body, size_t body_length,
+    ykv_app_config_t *candidate, ykv_config_input_error_t *error)
+{
+    ykv_config_input_status_t result = YKV_CONFIG_INPUT_OK;
+    ykv_app_config_t *merged = NULL;
+    json_members_t *members = NULL;
+    apply_context_t context;
+    if (error != NULL) {
+        error->status = YKV_CONFIG_INPUT_OK;
+        error->field = NULL;
+    }
+    if (current == NULL || candidate == NULL) {
+        if (error != NULL) {
+            error->status = YKV_CONFIG_INPUT_JSON;
+            error->field = "config";
+        }
+        return YKV_CONFIG_INPUT_JSON;
+    }
+    if (candidate != current) {
+        memcpy(candidate, current, sizeof(*candidate));
+    }
+    if (body == NULL || body_length == 0U || body_length > APP_CONFIG_POST_MAX ||
+        memchr(body, '\0', body_length) != NULL) {
+        if (error != NULL) {
+            error->status = body_length > APP_CONFIG_POST_MAX ? YKV_CONFIG_INPUT_TOO_LARGE
+                                                               : YKV_CONFIG_INPUT_JSON;
+            error->field = "body";
+        }
+        return body_length > APP_CONFIG_POST_MAX ? YKV_CONFIG_INPUT_TOO_LARGE
+                                                 : YKV_CONFIG_INPUT_JSON;
+    }
+    merged = (ykv_app_config_t *)malloc(sizeof(*merged));
+    members = (json_members_t *)malloc(sizeof(*members));
+    if (merged == NULL || members == NULL) {
+        free(merged);
+        free(members);
+        if (error != NULL) {
+            error->status = YKV_CONFIG_INPUT_MEMORY;
+            error->field = "memory";
+        }
+        return YKV_CONFIG_INPUT_MEMORY;
+    }
+    memcpy(merged, current, sizeof(*merged));
+    memset(members, 0, sizeof(*members));
+    context.candidate = merged;
+    context.error = error;
+    context.status = YKV_CONFIG_INPUT_OK;
+    if (!json_parse_document(body, body_length, members) || members->count == 0U) {
+        result = YKV_CONFIG_INPUT_OBJECT;
+        if (error != NULL) {
+            error->status = result;
+            error->field = "body";
+        }
+        goto cleanup;
+    }
+    bool ok = true;
+    for (size_t i = 0; i < members->count; ++i) {
+        const char *group = members->members[i].group;
+        const char *name = members->members[i].name;
+        const bool known = strcmp(group, "wifi") == 0 &&
+            (strcmp(name, "ssid") == 0 || strcmp(name, "password") == 0 ||
+             strcmp(name, "device_name") == 0 ||
+             strcmp(name, "allow_insecure_http") == 0);
+        if (!known) {
+            ok = apply_fail(&context, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown");
+            break;
+        }
+    }
+    const json_member_t *ssid = json_find(members, "wifi", "ssid");
+    if (ok && (ssid == NULL || ssid->kind != JSON_STRING || ssid->length == 0U)) {
+        ok = apply_fail(&context, ssid == NULL ? YKV_CONFIG_INPUT_INCOMPLETE
+                                               : (ssid->length == 0U ? YKV_CONFIG_INPUT_LENGTH
+                                                                     : YKV_CONFIG_INPUT_TYPE),
+                        "wifi.ssid");
+    }
+    if (ok) {
+        ok = apply_boolean(&context, json_find(members, "wifi", "allow_insecure_http"),
+                           &merged->network.allow_insecure_http,
+                           "wifi.allow_insecure_http");
+    }
+    if (ok) {
+        ok = apply_string(&context, ssid, merged->network.ssid,
+                          sizeof(merged->network.ssid), APP_CONFIG_SSID_MAX,
+                          false, true, "wifi.ssid");
+    }
+    const json_member_t *password = json_find(members, "wifi", "password");
+    if (ok && password != NULL) {
+        if (password->kind == JSON_NULL) {
+            wipe(merged->network.password, sizeof(merged->network.password));
+        } else if (password->kind == JSON_STRING && password->length == 0U) {
+            /* Empty retains the previous password. */
+        } else {
+            ok = apply_string(&context, password, merged->network.password,
+                              sizeof(merged->network.password), APP_CONFIG_WIFI_PASS_MAX,
+                              true, true, "wifi.password");
+        }
+    }
+    if (ok) {
+        ok = apply_string(&context, json_find(members, "wifi", "device_name"),
+                          merged->network.device_name,
+                          sizeof(merged->network.device_name),
+                          APP_CONFIG_DEVICE_NAME_MAX, true, false, "wifi.device_name");
+    }
+    if (!ok) {
+        result = context.status == YKV_CONFIG_INPUT_OK ? YKV_CONFIG_INPUT_JSON
+                                                       : context.status;
+        goto cleanup;
+    }
+    merged->version = APP_CONFIG_SCHEMA_VERSION;
+    merged->complete = ykv_app_config_complete(merged, NULL, 0U);
+    if (!ykv_app_config_wifi_ready(merged)) {
+        result = YKV_CONFIG_INPUT_INCOMPLETE;
+        if (error != NULL) {
+            error->status = result;
+            error->field = "wifi.ssid";
+        }
+        goto cleanup;
+    }
+    memcpy(candidate, merged, sizeof(*candidate));
+    result = YKV_CONFIG_INPUT_OK;
+cleanup:
+    wipe_bytes(merged, sizeof(*merged));
+    wipe_bytes(members, sizeof(*members));
+    free(merged);
+    free(members);
+    return result;
+}
+
 static bool missing_append(char *missing, size_t size, const char *name)
 {
     if (missing == NULL || size == 0U) {
@@ -1183,6 +1328,8 @@ bool ykv_app_config_public_json(const ykv_app_config_t *config,
     json_writer_text(&writer, "}");
     char missing[APP_CONFIG_MISSING_MAX];
     const bool complete = ykv_app_config_complete(config, missing, sizeof(missing));
+    json_writer_text(&writer, ",\"wifi_ready\":");
+    json_writer_text(&writer, ykv_app_config_wifi_ready(config) ? "true" : "false");
     json_writer_text(&writer, ",\"complete\":");
     json_writer_text(&writer, complete ? "true" : "false");
     json_writer_text(&writer, ",\"missing\":");

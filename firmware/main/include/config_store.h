@@ -14,6 +14,7 @@ extern "C" {
 #define YKV_CONFIG_STORE_SUBMITTED_KEY "submitted"
 #define YKV_CONFIG_STORE_ACTIVE_KEY "active"
 #define YKV_CONFIG_STORE_META_KEY "meta"
+#define YKV_CONFIG_STORE_ATTEMPT_KEY "attempt"
 
 typedef enum {
     YKV_CONFIG_STORE_OK = 0,
@@ -49,7 +50,25 @@ typedef struct {
     uint32_t crc32;
 } ykv_config_store_meta_t;
 
+/* Boot-time Wi-Fi join verification marker. It is stored separately from the
+ * configuration record and is erased with the same appcfg namespace on factory
+ * reset. A missing, corrupt or generation-mismatched marker is treated as
+ * unverified so recovery AP behaviour fails safe. */
+typedef struct {
+    uint32_t schema;
+    uint32_t version;
+    uint32_t generation;
+    uint32_t verified;
+    uint32_t crc32;
+} ykv_config_attempt_t;
+
 uint32_t ykv_config_store_crc32(const void *data, size_t length);
+
+void ykv_config_attempt_init(ykv_config_attempt_t *attempt,
+                             uint32_t generation, bool verified);
+bool ykv_config_attempt_valid(const ykv_config_attempt_t *attempt);
+bool ykv_config_attempt_matches(const ykv_config_attempt_t *attempt,
+                                uint32_t generation, bool *verified);
 
 void ykv_config_store_record_init(ykv_config_record_t *record,
                                   const ykv_app_config_t *config,
@@ -77,6 +96,17 @@ ykv_config_store_status_t ykv_config_store_load(ykv_app_config_t *config,
 
 ykv_config_store_status_t ykv_config_store_save(
     const ykv_app_config_t *config, uint32_t *generation, const char **error);
+
+/* Saves either a complete schema-3 config or a Wi-Fi-only provisioning-stage
+ * config (complete=false, wifi_ready=true). A record marked complete still
+ * requires every service field. */
+ykv_config_store_status_t ykv_config_store_save_stage(
+    const ykv_app_config_t *config, uint32_t *generation, const char **error);
+
+ykv_config_store_status_t ykv_config_store_attempt_load(
+    ykv_config_attempt_t *attempt, const char **error);
+ykv_config_store_status_t ykv_config_store_attempt_save(
+    uint32_t generation, bool verified, const char **error);
 
 ykv_config_store_status_t ykv_config_store_clear(const char **error);
 

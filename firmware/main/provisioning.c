@@ -1,0 +1,187 @@
+#include "provisioning.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static const char *const kCaptiveProbes[] = {
+    "/generate_204",
+    "/gen_204",
+    "/hotspot-detect.html",
+    "/library/test/success.html",
+    "/hotspotdetect",
+    "/success.txt",
+    "/connecttest.txt",
+    "/ncsi.txt",
+    "/redirect",
+    "/fwlink",
+    "/captiveportal",
+    "/canonical.html",
+};
+
+bool ykv_captive_probe_path(const char *path)
+{
+    if (path == NULL) return false;
+    char clean[128];
+    size_t length = 0U;
+    while (path[length] != '\0' && path[length] != '?' && path[length] != '#') {
+        if (length + 1U >= sizeof(clean)) return false;
+        clean[length] = path[length];
+        ++length;
+    }
+    clean[length] = '\0';
+    for (size_t i = 0; i < sizeof(kCaptiveProbes) / sizeof(kCaptiveProbes[0]); ++i) {
+        if (strcmp(clean, kCaptiveProbes[i]) == 0) return true;
+    }
+    return false;
+}
+
+const char *ykv_captive_redirect_url(void)
+{
+    return "http://192.168.4.1/";
+}
+
+bool ykv_json_escape(const char *input, char *output, size_t output_size)
+{
+    if (input == NULL || output == NULL || output_size == 0U) return false;
+    size_t used = 0U;
+    for (size_t i = 0U; input[i] != '\0'; ++i) {
+        const unsigned char c = (unsigned char)input[i];
+        if (c == '"' || c == '\\') {
+            if (used + 2U >= output_size) return false;
+            output[used++] = '\\';
+            output[used++] = (char)c;
+        } else if (c < 0x20U || c == 0x7fU) {
+            if (used + 6U >= output_size) return false;
+            const int written = snprintf(output + used, output_size - used, "\\u%04x", c);
+            if (written != 6) return false;
+            used += 6U;
+        } else {
+            if (used + 1U >= output_size) return false;
+            output[used++] = (char)c;
+        }
+    }
+    output[used] = '\0';
+    return true;
+}
+
+static uint16_t read_u16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static void write_u16(uint8_t *p, uint16_t value)
+{
+    p[0] = (uint8_t)(value >> 8);
+    p[1] = (uint8_t)(value & 0xffU);
+}
+
+size_t ykv_dns_build_response(const uint8_t *query, size_t query_len,
+                              const uint8_t ip[4], uint8_t *response,
+                              size_t capacity)
+{
+    if (query == NULL || ip == NULL || response == NULL || query_len < 12U ||
+        query_len > 512U) {
+        return 0U;
+    }
+    const uint16_t flags = read_u16(query + 2U);
+    if ((flags & 0x8000U) != 0U) return 0U; /* not a query */
+    if (read_u16(query + 4U) != 1U) return 0U; /* exactly one question */
+    size_t offset = 12U;
+    for (;;) {
+        if (offset >= query_len) return 0U;
+        const uint8_t label = query[offset++];
+        if (label == 0U) break;
+        if ((label & 0xc0U) != 0U) return 0U; /* no compressed names in queries */
+        if (label > 63U || offset + label > query_len) return 0U;
+        offset += label;
+    }
+    if (offset + 4U > query_len) return 0U;
+    const uint16_t qtype = read_u16(query + offset);
+    const uint16_t qclass = read_u16(query + offset + 2U);
+    offset += 4U;
+    /* Answer only IN/A queries; other types get no synthetic answer. */
+    if (qtype != 1U || qclass != 1U) return 0U;
+    const size_t question_end = offset;
+    const size_t response_len = question_end + 16U;
+    if (response_len > capacity) return 0U;
+    memcpy(response, query, question_end);
+    write_u16(response + 2U, (uint16_t)(0x8180U | (flags & 0x0100U)));
+    write_u16(response + 4U, 1U);
+    write_u16(response + 6U, 1U);
+    write_u16(response + 8U, 0U);
+    write_u16(response + 10U, 0U);
+    uint8_t *answer = response + question_end;
+    answer[0] = 0xc0U;
+    answer[1] = 0x0cU;
+    write_u16(answer + 2U, 1U);
+    write_u16(answer + 4U, 1U);
+    answer[6] = 0U;
+    answer[7] = 0U;
+    answer[8] = 0U;
+    answer[9] = 60U;
+    write_u16(answer + 10U, 4U);
+    memcpy(answer + 12U, ip, 4U);
+    return response_len;
+}
+
+bool ykv_provision_scan_json(const ykv_wifi_scan_entry_t *entries, size_t count,
+                             char *output, size_t output_size)
+{
+    if (output == NULL || output_size == 0U ||
+        (count > 0U && entries == NULL) || count > YKV_PROVISION_SCAN_MAX) {
+        return false;
+    }
+    size_t used = (size_t)snprintf(output, output_size, "{\"networks\":[");
+    if (used >= output_size) return false;
+    for (size_t i = 0U; i < count; ++i) {
+        char escaped[YKV_PROVISION_SSID_MAX * 6U + 1U];
+        if (!ykv_json_escape(entries[i].ssid, escaped, sizeof(escaped))) return false;
+        const int written = snprintf(output + used, output_size - used,
+                                     "%s{\"ssid\":\"%s\",\"rssi\":%d,\"secure\":%s}",
+                                     i == 0U ? "" : ",", escaped,
+                                     (int)entries[i].rssi,
+                                     entries[i].secure ? "true" : "false");
+        if (written < 0 || (size_t)written >= output_size - used) return false;
+        used += (size_t)written;
+    }
+    const int written = snprintf(output + used, output_size - used, "]}");
+    return written == 2 && (size_t)written < output_size - used;
+}
+
+bool ykv_provision_diagnostics_json(
+    char *output, size_t output_size,
+    const char *firmware_version,
+    bool sta_connected, bool ap_active,
+    const char *ip_address,
+    bool rssi_valid, int rssi,
+    const char *join_state, const char *last_error,
+    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes)
+{
+    if (output == NULL || output_size == 0U) return false;
+    char version[128];
+    char ip[64];
+    char state[48];
+    char error[96];
+    if (!ykv_json_escape(firmware_version != NULL ? firmware_version : "", version, sizeof(version)) ||
+        !ykv_json_escape(ip_address != NULL ? ip_address : "", ip, sizeof(ip)) ||
+        !ykv_json_escape(join_state != NULL ? join_state : "idle", state, sizeof(state)) ||
+        !ykv_json_escape(last_error != NULL ? last_error : "", error, sizeof(error))) {
+        return false;
+    }
+    char rssi_text[24];
+    if (rssi_valid) {
+        (void)snprintf(rssi_text, sizeof(rssi_text), "%d", rssi);
+    } else {
+        memcpy(rssi_text, "null", 5U);
+    }
+    const int written = snprintf(
+        output, output_size,
+        "{\"firmware_version\":\"%s\",\"sta_connected\":%s,\"ap_active\":%s,"
+        "\"ip\":\"%s\",\"rssi\":%s,\"join_state\":\"%s\",\"last_error\":\"%s\","
+        "\"generation\":%lu,\"free_heap\":%lu,\"portal_asset_bytes\":%lu}",
+        version, sta_connected ? "true" : "false", ap_active ? "true" : "false",
+        ip, rssi_text, state, error,
+        (unsigned long)generation, (unsigned long)free_heap,
+        (unsigned long)portal_asset_bytes);
+    return written > 0 && (size_t)written < output_size;
+}
