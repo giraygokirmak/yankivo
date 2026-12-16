@@ -1,7 +1,10 @@
 #include "portal_server.h"
+#include "audio.h"
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "llm_test_store.h"
+#include "wake.h"
+#include "wav.h"
 #include "wifi_mgmt.h"
 
 #include "esp_app_desc.h"
@@ -655,6 +658,109 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     return httpd_resp_send_chunk(request, NULL, 0);
 }
 
+#define TTS_PLAY_MAX_BYTES (8U * 1024U * 1024U)
+#define TTS_PLAY_RX_CHUNK 1024U
+
+typedef struct {
+    bool started;
+    esp_err_t error;
+} hw_playback_t;
+
+static bool hw_audio_sink(const uint8_t *data, size_t length, void *opaque)
+{
+    hw_playback_t *playback = (hw_playback_t *)opaque;
+    if (!playback->started) {
+        const esp_err_t started = audio_playback_start();
+        if (started != ESP_OK) {
+            playback->error = started;
+            return false;
+        }
+        playback->started = true;
+    }
+    const esp_err_t result = audio_playback_write(data, length);
+    if (result != ESP_OK) playback->error = result;
+    return result == ESP_OK;
+}
+
+static esp_err_t tts_test_play_post(httpd_req_t *request)
+{
+    if (!audio_is_ready()) {
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"audio_unavailable\"}");
+    }
+    if (request->content_len <= 0) {
+        return request_error(request, "411 Length Required", "body_required", "body");
+    }
+    if ((uint64_t)request->content_len > TTS_PLAY_MAX_BYTES) {
+        return request_error(request, "413 Content Too Large", "too_large", "body");
+    }
+    char content_type[64];
+    if (httpd_req_get_hdr_value_str(request, "Content-Type", content_type,
+                                    sizeof(content_type)) != ESP_OK ||
+        !((strncmp(content_type, "audio/wav", 9U) == 0 &&
+           (content_type[9] == '\0' || content_type[9] == ';' || content_type[9] == ' ')) ||
+          (strncmp(content_type, "audio/x-wav", 11U) == 0 &&
+           (content_type[11] == '\0' || content_type[11] == ';' || content_type[11] == ' ')))) {
+        return request_error(request, "415 Unsupported Media Type", "wav_required", "Content-Type");
+    }
+    uint8_t *rx = (uint8_t *)malloc(TTS_PLAY_RX_CHUNK);
+    uint8_t *decode = (uint8_t *)malloc(YKV_TTS_DECODE_BUFFER_BYTES);
+    ykv_wav_stream_t stream;
+    if (rx == NULL || decode == NULL ||
+        !ykv_wav_stream_init(&stream, (uint32_t)request->content_len, decode,
+                             YKV_TTS_DECODE_BUFFER_BYTES)) {
+        free(rx); free(decode);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    hw_playback_t playback = {.started = false, .error = ESP_OK};
+    wake_set_enabled(false);
+    const size_t total = (size_t)request->content_len;
+    size_t received = 0U;
+    bool stream_ok = true;
+    unsigned timeouts = 0U;
+    while (received < total) {
+        size_t want = total - received;
+        if (want > TTS_PLAY_RX_CHUNK) want = TTS_PLAY_RX_CHUNK;
+        const int got = httpd_req_recv(request, (char *)rx, want);
+        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 3U) { stream_ok = false; break; }
+            continue;
+        }
+        if (got <= 0) { stream_ok = false; break; }
+        timeouts = 0U;
+        received += (size_t)got;
+        if (!ykv_wav_stream_feed(&stream, rx, (size_t)got, hw_audio_sink, &playback)) {
+            stream_ok = false;
+            break;
+        }
+    }
+    size_t samples = 0U;
+    if (stream_ok &&
+        !ykv_wav_stream_finish(&stream, hw_audio_sink, &playback, &samples)) {
+        stream_ok = false;
+    }
+    esp_err_t finish_error = ESP_OK;
+    if (playback.started) finish_error = audio_playback_finish();
+    free(rx);
+    free(decode);
+    if (received != total) {
+        return send_json(request, "400 Bad Request", "{\"error\":\"transfer_failed\"}");
+    }
+    if (playback.error != ESP_OK) {
+        return send_json(request, "500 Internal Server Error", "{\"error\":\"audio_failed\"}");
+    }
+    if (!stream_ok) {
+        return send_json(request, "400 Bad Request", "{\"error\":\"invalid_wav\"}");
+    }
+    if (finish_error != ESP_OK) {
+        return send_json(request, "500 Internal Server Error", "{\"error\":\"audio_failed\"}");
+    }
+    char response[128];
+    (void)snprintf(response, sizeof(response),
+                   "{\"ok\":true,\"bytes\":%lu,\"samples\":%lu}",
+                   (unsigned long)received, (unsigned long)samples);
+    return send_json(request, "200 OK", response);
+}
+
 static esp_err_t not_found(httpd_req_t *request)
 {
     return send_json(request, "404 Not Found", "{\"error\":\"not_found\"}");
@@ -734,6 +840,7 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         {.uri = "/api/tts-test/config", .method = HTTP_POST, .handler = tts_test_config_post},
         {.uri = "/api/tts-test/config", .method = HTTP_DELETE, .handler = tts_test_config_delete},
         {.uri = "/api/tts-test/request", .method = HTTP_POST, .handler = tts_test_request_post},
+        {.uri = "/api/tts-test/play", .method = HTTP_POST, .handler = tts_test_play_post},
         {.uri = "/*", .method = HTTP_GET, .handler = fallback_get},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {

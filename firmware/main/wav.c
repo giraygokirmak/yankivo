@@ -162,3 +162,221 @@ bool ykv_wav_play_blocks(const uint8_t *input, size_t input_length,
     }
     return true;
 }
+
+enum {
+    WAV_STREAM_RIFF = 0,
+    WAV_STREAM_CHUNK_HEADER,
+    WAV_STREAM_FMT,
+    WAV_STREAM_SKIP,
+    WAV_STREAM_DATA,
+    WAV_STREAM_DONE
+};
+
+bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
+                         uint8_t *decode_buffer, size_t decode_capacity)
+{
+    if (stream == NULL || decode_buffer == NULL || decode_capacity < 8U ||
+        total_length < YKV_WAV_HEADER_BYTES) {
+        return false;
+    }
+    memset(stream, 0, sizeof(*stream));
+    stream->state = WAV_STREAM_RIFF;
+    stream->total_length = total_length;
+    stream->decode_buffer = decode_buffer;
+    stream->decode_capacity = decode_capacity;
+    return true;
+}
+
+static bool stream_emit_frame(ykv_wav_stream_t *stream, int16_t left, int16_t right,
+                              ykv_wav_block_sink_t sink, void *context)
+{
+    if (stream->decode_used + 8U > stream->decode_capacity) {
+        if (stream->decode_used == 0U || !stream->played ||
+            !sink(stream->decode_buffer, stream->decode_used, context)) {
+            return false;
+        }
+        stream->decode_used = 0U;
+        stream->played = false;
+    }
+    const int16_t channels[2] = {left, right};
+    for (size_t channel = 0; channel < 2U; ++channel) {
+        const size_t offset = stream->decode_used + 4U * channel;
+        stream->decode_buffer[offset] = 0U;
+        stream->decode_buffer[offset + 1U] = 0U;
+        stream->decode_buffer[offset + 2U] = (uint8_t)channels[channel];
+        stream->decode_buffer[offset + 3U] = (uint8_t)((uint16_t)channels[channel] >> 8);
+    }
+    stream->decode_used += 8U;
+    stream->played = true;
+    ++stream->samples_written;
+    return true;
+}
+
+bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t length,
+                         ykv_wav_block_sink_t sink, void *context)
+{
+    if (stream == NULL || sink == NULL || (data == NULL && length != 0U) ||
+        stream->failed || stream->decode_buffer == NULL) {
+        return false;
+    }
+    if (length > (size_t)(stream->total_length - stream->consumed)) {
+        stream->failed = true;
+        return false;
+    }
+    size_t offset = 0U;
+    while (offset < length && !stream->failed) {
+        switch (stream->state) {
+        case WAV_STREAM_RIFF:
+            while (offset < length && stream->header_used < sizeof(stream->header)) {
+                stream->header[stream->header_used++] = data[offset++];
+            }
+            if (stream->header_used == sizeof(stream->header)) {
+                const uint32_t declared = read32(stream->header + 4U);
+                if (memcmp(stream->header, "RIFF", 4U) != 0 ||
+                    memcmp(stream->header + 8U, "WAVE", 4U) != 0 ||
+                    declared < 4U || declared > stream->total_length - 8U) {
+                    stream->failed = true;
+                } else {
+                    stream->state = WAV_STREAM_CHUNK_HEADER;
+                }
+            }
+            break;
+        case WAV_STREAM_CHUNK_HEADER:
+            while (offset < length && stream->chunk_header_used < sizeof(stream->chunk_header)) {
+                stream->chunk_header[stream->chunk_header_used++] = data[offset++];
+            }
+            if (stream->chunk_header_used == sizeof(stream->chunk_header)) {
+                const uint32_t size = read32(stream->chunk_header + 4U);
+                stream->chunk_header_used = 0U;
+                if (memcmp(stream->chunk_header, "fmt ", 4U) == 0) {
+                    if (stream->got_fmt || size < 16U || size > stream->total_length) {
+                        stream->failed = true;
+                    } else {
+                        stream->chunk_size = size;
+                        stream->chunk_left = size;
+                        stream->fmt_used = 0U;
+                        stream->state = WAV_STREAM_FMT;
+                    }
+                } else if (memcmp(stream->chunk_header, "data", 4U) == 0) {
+                    if (!stream->got_fmt || stream->data_started || size == 0U ||
+                        size > stream->total_length ||
+                        size % (2U * (uint32_t)stream->channels) != 0U) {
+                        stream->failed = true;
+                    } else {
+                        stream->data_bytes = size;
+                        stream->data_left = size;
+                        stream->data_started = true;
+                        stream->state = WAV_STREAM_DATA;
+                    }
+                } else {
+                    if (size > UINT32_MAX - (size & 1U)) {
+                        stream->failed = true;
+                    } else {
+                        stream->chunk_left = size + (size & 1U);
+                        stream->state = stream->chunk_left == 0U
+                            ? WAV_STREAM_CHUNK_HEADER : WAV_STREAM_SKIP;
+                    }
+                }
+            }
+            break;
+        case WAV_STREAM_FMT:
+            while (offset < length && stream->chunk_left != 0U) {
+                const uint8_t byte = data[offset++];
+                if (stream->fmt_used < sizeof(stream->fmt)) {
+                    stream->fmt[stream->fmt_used++] = byte;
+                }
+                --stream->chunk_left;
+            }
+            if (stream->chunk_left == 0U) {
+                const uint16_t format = read16(stream->fmt + 0U);
+                const uint16_t channels = read16(stream->fmt + 2U);
+                const uint32_t rate = read32(stream->fmt + 4U);
+                const uint32_t byte_rate = read32(stream->fmt + 8U);
+                const uint16_t align = read16(stream->fmt + 12U);
+                const uint16_t bits = read16(stream->fmt + 14U);
+                if (stream->fmt_used != sizeof(stream->fmt) || format != 1U ||
+                    (channels != 1U && channels != 2U) || bits != 16U ||
+                    (rate != 16000U && rate != 24000U && rate != 48000U) ||
+                    align != 2U * channels || byte_rate != rate * align) {
+                    stream->failed = true;
+                } else {
+                    stream->channels = channels;
+                    stream->source_rate = rate;
+                    stream->got_fmt = true;
+                    stream->chunk_left = stream->chunk_size & 1U;
+                    stream->state = stream->chunk_left == 0U
+                        ? WAV_STREAM_CHUNK_HEADER : WAV_STREAM_SKIP;
+                }
+            }
+            break;
+        case WAV_STREAM_SKIP: {
+            const size_t available = length - offset;
+            const size_t take = available < (size_t)stream->chunk_left
+                ? available : (size_t)stream->chunk_left;
+            offset += take;
+            stream->chunk_left -= (uint32_t)take;
+            if (stream->chunk_left == 0U) stream->state = WAV_STREAM_CHUNK_HEADER;
+            break;
+        }
+        case WAV_STREAM_DATA: {
+            const size_t frame_bytes = 2U * (size_t)stream->channels;
+            const unsigned repeat = 48000U / stream->source_rate;
+            while (offset < length && stream->data_left != 0U) {
+                const size_t need = frame_bytes - stream->sample_used;
+                size_t available = length - offset;
+                if (available > need) available = need;
+                if (available > (size_t)stream->data_left) available = stream->data_left;
+                memcpy(stream->sample + stream->sample_used, data + offset, available);
+                stream->sample_used += (uint8_t)available;
+                stream->data_left -= (uint32_t)available;
+                offset += available;
+                if (stream->sample_used == frame_bytes) {
+                    const int16_t left = (int16_t)read16(stream->sample);
+                    const int16_t right = stream->channels == 2U
+                        ? (int16_t)read16(stream->sample + 2U) : left;
+                    stream->sample_used = 0U;
+                    for (unsigned r = 0; r < repeat; ++r) {
+                        if (!stream_emit_frame(stream, left, right, sink, context)) {
+                            stream->failed = true;
+                            break;
+                        }
+                    }
+                    if (stream->failed) break;
+                }
+            }
+            if (!stream->failed && stream->data_left == 0U && stream->sample_used == 0U) {
+                stream->state = WAV_STREAM_DONE;
+            }
+            break;
+        }
+        case WAV_STREAM_DONE:
+        default:
+            offset = length;
+            break;
+        }
+    }
+    stream->consumed += (uint32_t)length;
+    return !stream->failed;
+}
+
+bool ykv_wav_stream_finish(ykv_wav_stream_t *stream,
+                           ykv_wav_block_sink_t sink, void *context,
+                           size_t *samples_written)
+{
+    if (samples_written != NULL) *samples_written = 0U;
+    if (stream == NULL || sink == NULL || stream->failed ||
+        stream->state != WAV_STREAM_DONE || stream->data_bytes == 0U ||
+        stream->data_left != 0U || stream->sample_used != 0U ||
+        stream->consumed != stream->total_length || stream->samples_written == 0U) {
+        return false;
+    }
+    if (stream->decode_used != 0U) {
+        if (stream->decode_used % 8U != 0U ||
+            !sink(stream->decode_buffer, stream->decode_used, context)) {
+            return false;
+        }
+        stream->decode_used = 0U;
+    }
+    if (samples_written != NULL) *samples_written = stream->samples_written;
+    return true;
+}

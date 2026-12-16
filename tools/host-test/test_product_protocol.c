@@ -284,10 +284,54 @@ static void test_tts_and_multipart(void)
     CHECK(ykv_json_append_stt_part(joined, 4U, 3U, wav, sizeof(wav), "whisper", "tr") == 0U);
 }
 
+static void test_wav_stream_chunked(void)
+{
+    uint8_t wav[44U + 8U] = {0};
+    ykv_wav_write_header(wav, 8U);
+    wav[44] = 0x34; wav[45] = 0x12;
+    wav[46] = 0x78; wav[47] = 0x56;
+    wav[48] = 0xbc; wav[49] = 0x9a;
+    wav[50] = 0xf0; wav[51] = 0xde;
+    unsigned char expected[256];
+    unsigned char streamed[256];
+    uint8_t spike[64];
+    sink_t expected_sink = {expected, 0U, sizeof(expected)};
+    sink_t streamed_sink = {streamed, 0U, sizeof(streamed)};
+    size_t expected_samples = 0U, streamed_samples = 0U;
+    CHECK(ykv_wav_play_blocks(wav, sizeof(wav), sink, &expected_sink,
+                              spike, sizeof(spike), &expected_samples));
+    CHECK(expected_samples == 12U && expected_sink.used == 96U);
+
+    ykv_wav_stream_t stream;
+    /* 15-byte decode capacity forces sink calls across feed boundaries. */
+    CHECK(ykv_wav_stream_init(&stream, (uint32_t)sizeof(wav), spike, 15U));
+    const size_t steps[] = {1U, 2U, 3U, 5U, 7U, 9U, 11U, 13U};
+    size_t position = 0U, step = 0U;
+    while (position < sizeof(wav)) {
+        size_t take = steps[step++ % (sizeof(steps) / sizeof(steps[0]))];
+        if (take > sizeof(wav) - position) take = sizeof(wav) - position;
+        CHECK(ykv_wav_stream_feed(&stream, wav + position, take, sink, &streamed_sink));
+        position += take;
+    }
+    CHECK(ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
+    CHECK(streamed_samples == expected_samples &&
+          streamed_sink.used == expected_sink.used &&
+          memcmp(expected, streamed, expected_sink.used) == 0);
+
+    unsigned char short_wav[YKV_WAV_HEADER_BYTES + 3U] = {0};
+    ykv_wav_write_header(short_wav, 4U);
+    streamed_sink.used = 0U;
+    CHECK(ykv_wav_stream_init(&stream, (uint32_t)sizeof(short_wav), spike, sizeof(spike)));
+    CHECK(!ykv_wav_stream_feed(&stream, short_wav, sizeof(short_wav), sink, &streamed_sink));
+    CHECK(!ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
+    CHECK(streamed_samples == 0U);
+}
+
 int main(void)
 {
     test_wav_round_trip();
     test_wav_rejection();
+    test_wav_stream_chunked();
     test_json();
     test_tts_and_multipart();
     if (s_failures != 0) {

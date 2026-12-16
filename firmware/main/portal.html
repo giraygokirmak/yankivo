@@ -74,7 +74,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <div><button type="button" id="tts-save">TTS ayarlarını kaydet</button><button type="button" id="tts-clear">Ayarları temizle</button></div>
 <div id="tts-save-status" class="muted" role="status"></div>
 <label for="tts-input">İstek metni</label><textarea id="tts-input" rows="3" maxlength="2048"></textarea>
-<div><button type="button" id="tts-from-llm">LLM yanıtını TTS’e gönder</button><button type="button" id="tts-send">Ses isteği gönder</button></div>
+<div><button type="button" id="tts-from-llm">LLM yanıtını TTS’e gönder</button><button type="button" id="tts-send">Ses isteği gönder</button><button type="button" id="tts-play-hw" disabled>Voice HAT’ten oynat</button></div>
 <div id="tts-request-status" class="muted" role="status"></div>
 <label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
@@ -283,6 +283,7 @@ $('llm-send').addEventListener('click',async()=>{
  finally{button.disabled=false;}
 });
 let ttsAudioUrl='';
+let ttsBlob=null;
 async function loadTtsTest(){
  try{
   const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
@@ -335,7 +336,8 @@ async function wavBlobComplete(blob){
 }
 async function sendTts(input){
  if(!input.trim()){llmStatus('tts-request-status','İstek metni boş olamaz.',true);return;}
- const b1=$('tts-from-llm'),b2=$('tts-send');b1.disabled=true;b2.disabled=true;
+ const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw');b1.disabled=true;b2.disabled=true;hw.disabled=true;
+ ttsBlob=null;
  const audio=$('tts-audio');audio.pause();audio.hidden=true;audio.removeAttribute('src');audio.load();
  if(ttsAudioUrl){URL.revokeObjectURL(ttsAudioUrl);ttsAudioUrl='';}
  llmStatus('tts-request-status','Ses isteği gönderiliyor…');
@@ -353,6 +355,7 @@ async function sendTts(input){
   const blob=await r.blob();
   if(!blob.size)throw Error('Sağlayıcı boş ses yanıtı döndürdü.');
   if(!await wavBlobComplete(blob))throw Error('Sağlayıcı yanıtı eksik veya geçersiz WAV; oynatılamıyor.');
+  ttsBlob=blob;hw.disabled=false;
   ttsAudioUrl=URL.createObjectURL(blob);
   audio.onerror=()=>llmStatus('tts-request-status','Tarayıcı ses yanıtını çözemedi.',true);
   audio.src=ttsAudioUrl;audio.hidden=false;audio.load();
@@ -366,6 +369,26 @@ $('tts-from-llm').addEventListener('click',()=>{
  $('tts-input').value=answer;sendTts(answer);
 });
 $('tts-send').addEventListener('click',()=>sendTts($('tts-input').value));
+$('tts-play-hw').addEventListener('click',async()=>{
+ if(!ttsBlob){llmStatus('tts-request-status','Önce sesli yanıt alın.',true);return;}
+ const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw');
+ b1.disabled=true;b2.disabled=true;hw.disabled=true;
+ llmStatus('tts-request-status','Ses yanıtı Voice HAT üzerinden oynatılıyor…');
+ try{
+  const r=await fetch('/api/tts-test/play',{method:'POST',headers:{'Content-Type':'audio/wav'},body:ttsBlob});
+  let v={};try{v=await r.json();}catch(_){}
+  if(!r.ok){
+   if(v.error==='audio_unavailable')throw Error('Cihaz ses donanımı hazır değil.');
+   if(v.error==='invalid_wav')throw Error('Gönderilen ses yanıtı geçersiz WAV.');
+   if(v.error==='audio_failed')throw Error('Ses donanımına yazılamadı.');
+   if(v.error==='transfer_failed')throw Error('Ses yanıtı cihaza eksik gönderildi.');
+   if(v.error==='too_large')throw Error('Ses yanıtı cihaz için çok büyük.');
+   throw Error(v.error||'HTTP '+r.status);
+  }
+  llmStatus('tts-request-status','Ses yanıtı Voice HAT üzerinden oynatıldı.');
+ }catch(e){llmStatus('tts-request-status','Donanımdan oynatma başarısız: '+e.message,true);}
+ finally{b1.disabled=false;b2.disabled=false;hw.disabled=!ttsBlob;}
+});
 load();
 loadLlmTest();
 loadTtsTest();

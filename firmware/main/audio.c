@@ -217,10 +217,16 @@ esp_err_t audio_init(void)
     s_silence = heap_caps_calloc(1, AUDIO_RAW_BLOCK_BYTES,
                                  MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
-    if (s_capture == NULL || s_capture_timestamps == NULL || s_tx_block == NULL ||
+    /* The 192 KiB capture arena may not fit beside the Wi-Fi/portal heap even
+     * though the I2S playback path needs only the small block buffers. Keep
+     * playback available when only the capture arena cannot be allocated. */
+    if (s_capture_timestamps == NULL || s_tx_block == NULL ||
         s_rx_discard == NULL || s_silence == NULL) {
         request_amplifier(false, false);
         return ESP_ERR_NO_MEM;
+    }
+    if (s_capture == NULL) {
+        uart_bridge_logf("Audio capture arena unavailable; I2S playback remains available");
     }
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     channel.dma_desc_num = AUDIO_DMA_BLOCKS;
@@ -307,7 +313,7 @@ esp_err_t audio_capture_raw(size_t *completed_blocks)
     if (s_tone_worker_shutdown_failed) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!s_ready) {
+    if (!s_ready || s_capture == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -839,7 +845,7 @@ esp_err_t audio_sequence(uint32_t slot, audio_sequence_report_t *report)
         return ESP_ERR_INVALID_ARG;
     }
     memset(report, 0, sizeof *report);
-    if (slot > 1 || !s_ready || s_tone_worker_shutdown_failed) {
+    if (slot > 1 || !s_ready || s_capture == NULL || s_tone_worker_shutdown_failed) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_err_t err = audio_play_tone(AUDIO_SEQUENCE_TONE_SECONDS * 1000, true,

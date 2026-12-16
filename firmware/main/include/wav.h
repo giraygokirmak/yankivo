@@ -24,6 +24,38 @@ typedef struct {
     size_t data_bytes;
 } ykv_wav_info_t;
 
+/* Incremental RIFF/WAVE decoder for streams too large to retain in RAM.
+ * feed() accepts arbitrary byte boundaries and emits the same 48 kHz 32-bit
+ * stereo I2S frames as ykv_wav_play_blocks(). finish() requires a complete
+ * data chunk and at least one emitted frame. */
+typedef struct {
+    uint32_t total_length;
+    uint32_t consumed;
+    uint32_t chunk_size;
+    uint32_t chunk_left;
+    uint32_t source_rate;
+    uint32_t data_bytes;
+    uint32_t data_left;
+    size_t samples_written;
+    uint8_t *decode_buffer;
+    size_t decode_capacity;
+    size_t decode_used;
+    uint8_t state;
+    uint8_t header[12];
+    uint8_t header_used;
+    uint8_t chunk_header[8];
+    uint8_t chunk_header_used;
+    uint8_t fmt[16];
+    uint8_t fmt_used;
+    uint8_t sample[4];
+    uint8_t sample_used;
+    uint16_t channels;
+    bool got_fmt;
+    bool data_started;
+    bool played;
+    bool failed;
+} ykv_wav_stream_t;
+
 /* Serialize a PCM16 mono 16k WAV over I2S without a contiguous multipart
  * allocation. The transport uses hosts/protobuf-neutral little endian. */
 void ykv_wav_write_header(uint8_t out[YKV_WAV_HEADER_BYTES], uint32_t pcm_bytes);
@@ -38,5 +70,13 @@ bool ykv_wav_play_blocks(const uint8_t *input, size_t input_length,
                          ykv_wav_block_sink_t sink, void *context,
                          uint8_t *decode_buffer, size_t decode_capacity,
                          size_t *samples_written);
+
+bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
+                         uint8_t *decode_buffer, size_t decode_capacity);
+bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t length,
+                         ykv_wav_block_sink_t sink, void *context);
+bool ykv_wav_stream_finish(ykv_wav_stream_t *stream,
+                           ykv_wav_block_sink_t sink, void *context,
+                           size_t *samples_written);
 
 #endif

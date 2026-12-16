@@ -389,9 +389,9 @@ incrementally without retaining the raw stream, and 2xx parse failures are repor
 device surfaced HTTP 401 for a deliberate fake token, and a configured authorized endpoint
 returned a real model completion (`ok:true`, HTTP 200). This is command-level LLM test-panel
 evidence only; full product STT/turn/TTS upstream acceptance remains **NOT EXECUTED**. The
-embedded portal asset is gzip-compressed at CMake configure time (~7.3 KiB / 7424 bytes vs 26077
-raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFEEC0 bytes leaves
-0x1140 bytes free in the fixed 1 MiB partition.
+embedded portal asset is gzip-compressed at CMake configure time (~7.5 KiB / 7688 bytes vs 27504
+raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFF7F0 bytes leaves
+0x0810 bytes free in the fixed 1 MiB partition.
 
 TTS test panel increment (2026-12-16): the portal now has a sibling TTS fieldset with base URL,
 model, voice id, timeout, up to 8 custom headers (including `Authorization`), request textarea,
@@ -423,3 +423,18 @@ before creating the blob URL, headless Chrome checks against a local mock WAV an
 provider reached `readyState=4`, positive duration and `play()` success. These are local mock and
 command-level test-panel observations only; full product STT/turn/TTS REAL-UPSTREAM acceptance
 remains **NOT EXECUTED**.
+
+Voice HAT hardware-playback increment (2026-12-16): the TTS fieldset now has a **Voice HAT'ten
+oynat** button that uploads the received WAV blob to `POST /api/tts-test/play` (audio/wav, bounded
+at 8 MiB). The device parses RIFF/fmt/data incrementally with a streaming WAV decoder (arbitrary
+byte boundaries, no full-audio buffer), emits 48 kHz 32-bit stereo I2S frames and plays them via
+`audio_playback_start/write/finish` to the MAX98357 path. `audio_init()` now treats the 192 KiB
+capture arena as optional so playback initializes even when that contiguous block is unavailable;
+capture/turn remain gated on the arena. Host test `test_wav_stream_chunked` verifies chunked
+streaming output matches `ykv_wav_play_blocks` byte-for-byte (7/7 suites PASS, GCC 16.2.0
+unsanitized). On the flashed device a 48044-byte 0.5 s mock WAV upload returned
+`{"ok":true,"bytes":48044,"samples":24000}` in 0.65 s, truncated WAV returned `400 invalid_wav`,
+and wrong Content-Type returned `415 wav_required`; headless Chrome sent the real 92204-byte TTS
+response and reported "Ses yanıtı Voice HAT üzerinden oynatıldı." This is command-level
+test-panel transport/software evidence only; no acoustic SPL measurement or full product
+STT/turn/TTS acceptance is claimed.

@@ -79,8 +79,18 @@ blocked**.
   so the native player stayed at 0:00 / 0:00 with play disabled); the UI also validates the
   RIFF/data lengths against the received blob before creating the audio URL and reports decode
   errors. Headless Chrome checks against both a local mock WAV and the real provider reached
-  `readyState=4`, positive duration and `play()` success. This is command-level test-panel
-  evidence only; full product STT/turn/TTS upstream acceptance remains **NOT EXECUTED**.
+  `readyState=4`, positive duration and `play()` success. A **Voice HAT'ten oynat** button in the
+  same fieldset uploads the received WAV blob to `POST /api/tts-test/play`; the device validates
+  and decodes the WAV incrementally (no full-audio RAM buffer), converts it to the 48 kHz 32-bit
+  stereo I2S stream and plays it through the MAX98357 amplifier path via
+  `audio_playback_start/write/finish`. The 192 KiB capture arena is no longer required for
+  `audio_init()` to succeed, so hardware playback works even when that contiguous allocation is
+  unavailable (capture/turn remain gated). Live checks: a 48044-byte 0.5 s mock WAV uploaded to
+  the flashed device returned `{"ok":true,"bytes":48044,"samples":24000}` in 0.65 s; truncated
+  WAV returned `400 invalid_wav`, wrong Content-Type `415 wav_required`; headless Chrome sent a
+  real 92204-byte TTS response and the button reported completion. This is command-level
+  test-panel evidence only (no acoustic measurement); full product STT/turn/TTS upstream
+  acceptance remains **NOT EXECUTED**.
 - Streaming stall fix (2026-12-16): concurrent outbound upstream reads (`esp_http_client_read`)
   and downstream chunked writes (`httpd_resp_send_chunk`) on the same portal task stalled with
   the default 5760-byte lwIP TCP send window/buffer, eventually dropping the connection and
@@ -93,14 +103,14 @@ blocked**.
   (`esp_wifi_set_ps(WIFI_PS_NONE)`) on this mains-powered device to avoid sleep latency spikes
   during long audio streams.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; source size is **26077 bytes**. To stay inside the fixed 1 MiB app
+  font or external script; source size is **27504 bytes**. To stay inside the fixed 1 MiB app
   partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
-  (`portal.html.gz`, ~7.3 KiB / 7424 bytes served) and serves it with `Content-Encoding: gzip`.
+  (`portal.html.gz`, ~7.5 KiB / 7688 bytes served) and serves it with `Content-Encoding: gzip`.
   The source remains readable/editable; re-run CMake configure (idf.py does automatically via
   the configure dependency) after HTML edits.
 - Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
-  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFEEC0 bytes, leaving
-  0x1140 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFF7F0 bytes, leaving
+  0x0810 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
   are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
   entries); without that, LTO moves them to flash and boot panics with cache disabled. The
   embedded CA bundle uses the common subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
