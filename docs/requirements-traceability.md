@@ -347,15 +347,23 @@ join validation with recovery AP retained on failure, UDP/53 captive DNS + probe
 bounded Wi-Fi scan (`/api/wifi/scan`), secret-free diagnostics (`/api/diagnostics`) and embedded
 portal asset hygiene. Host-unit tests cover the pure helpers and portal markup (GCC 16.2.0,
 unsanitized, 6/6 suites PASS on 2026-12-16). ESP-IDF v5.4.1 `idf.py build` (MinSizeRel, LTO)
-completed on 2026-12-16 with `yankivo.bin` = 0xFDAA0 bytes, fitting the fixed 0x100000-byte
-factory partition with 0x2560 bytes free after switching the embedded CA bundle to the common
+completed on 2026-12-16 with `yankivo.bin` = 0xFDE40 bytes, fitting the fixed 0x100000-byte
+factory partition with 0x21C0 bytes free after switching the embedded CA bundle to the common
 subset and keeping linker-fragment `(noflash)` objects non-LTO so cache-disabled code stays in
 IRAM. A boot smoke on the flashed device reached `app_main`, logged setup AP startup at
-`http://192.168.4.1`, and the open `yankivo-setup` SSID appeared in a Windows WLAN scan. This
-proves compilation/link/partition fit and boot/AP visibility only; device network HIL remains
-unexecuted. `audio_init()` still returns `ESP_ERR_NO_MEM` (257) because its 192044-byte
+`http://192.168.4.1`, and the open `yankivo-setup` SSID appeared in a Windows WLAN scan.
+Captive portal fixes on 2026-12-16: the HTTP wildcard handler needed
+`configuration.uri_match_fn = httpd_uri_match_wildcard` (otherwise probe paths received 404
+JSON instead of a redirect), setup DHCP now advertises option 114 `http://192.168.4.1/` with
+DNS `192.168.4.1`, and DNS replies with NOERROR/NODATA for non-A IN types. A Windows PC joined
+the AP and received `192.168.4.2` with gateway/DNS `192.168.4.1`; DNS A returned
+`192.168.4.1`, AAAA returned NODATA, Windows/Android/Apple probe HTTP paths returned
+`302 Found` to `http://192.168.4.1/`, `/` returned the 13635-byte portal (200) and unknown
+`/api/*` returned JSON 404. This proves compilation/link/partition fit, boot/AP visibility and
+command-level DHCP/DNS/HTTP probe responses only; it does not confirm an OS auto-opened its
+captive-portal UI. `audio_init()` still returns `ESP_ERR_NO_MEM` (257) because its 192044-byte
 contiguous arena is larger than the largest internal free block, so turn/wake are not started;
 portal startup is independent of audio initialization. Matrix rows for PRV/UI/NET/CFG stay
-**NOT EXECUTED** because no Android/iOS/Windows captive prompt, real join, NVS reboot, BOOT30
-or mDNS device run has been performed. This note does not turn host-unit, build or boot-smoke
-results into H2a PASS.
+**NOT EXECUTED** because no Android/iOS/Windows captive prompt UI, real scan/join, NVS reboot,
+BOOT30 or mDNS device run has been performed. This note does not turn host-unit, build,
+boot-smoke or probe results into H2a PASS.
