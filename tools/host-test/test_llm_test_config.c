@@ -26,6 +26,7 @@ static void test_defaults_and_apply_public_json(void)
     ykv_llm_test_config_t current;
     ykv_llm_test_config_t candidate;
     ykv_llm_test_defaults(&current);
+    TEST_ASSERT_EQUAL_UINT16(120U, current.timeout_s);
     TEST_ASSERT_FALSE(ykv_llm_test_config_valid(&current, false));
 
     const char *body =
@@ -105,6 +106,13 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_NULL(strstr(tts_public, "tts-canary-7"));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"voice_id\":\"alloy\""));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"Authorization\""));
+
+    /* The maximum test-panel timeout is 600 s (long TTS synthesis). */
+    ykv_llm_test_config_t long_tts;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        apply_ok(&tts, "{\"timeout_s\":600}", false, &long_tts));
+    TEST_ASSERT_EQUAL_UINT16(600U, long_tts.timeout_s);
+    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&long_tts, false));
 }
 
 static void test_rejections(void)
@@ -119,7 +127,7 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v2\",\"model_id\":\"m\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":0}",
-        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":121}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":601}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extra\":1}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
         "\"headers\":[{\"name\":\"Content-Type\",\"value\":\"x\"}]}",

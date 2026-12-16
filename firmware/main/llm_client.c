@@ -11,6 +11,7 @@
 
 #define JSON_PART_BUFFER 2048U
 #define HTTP_STATUS_ERROR (ESP_ERR_HTTP_BASE + 0x40)
+#define TTS_STREAM_CHUNK 4096U
 
 /* Never log provider bodies, URLs or authorization values. */
 static esp_err_t init_client(esp_http_client_handle_t *out,
@@ -439,43 +440,63 @@ esp_err_t ykv_tts_test_stream(
         if (status < 200 || status >= 300) result = HTTP_STATUS_ERROR;
     }
     if (result == ESP_OK) {
-        uint8_t chunk[512];
-        uint8_t prefix[12];
-        size_t prefix_used = 0U;
-        size_t total = 0U;
-        bool started = false;
-        for (;;) {
-            const int got = esp_http_client_read(client, (char *)chunk,
-                                                 (int)sizeof(chunk));
-            if (got < 0) { result = ESP_FAIL; break; }
-            if (got == 0) break;
-            total += (size_t)got;
-            size_t offset = 0U;
-            if (!started) {
-                while (offset < (size_t)got && prefix_used < sizeof(prefix)) {
-                    prefix[prefix_used++] = chunk[offset++];
-                }
-                if (prefix_used == sizeof(prefix)) {
-                    if (memcmp(prefix, "RIFF", 4U) != 0 ||
-                        memcmp(prefix + 8U, "WAVE", 4U) != 0) {
-                        result = HTTP_STATUS_ERROR;
-                        break;
+        uint8_t *out = (uint8_t *)malloc(TTS_STREAM_CHUNK);
+        if (out == NULL) {
+            result = ESP_ERR_NO_MEM;
+        } else {
+            uint8_t chunk[512];
+            uint8_t prefix[12];
+            size_t prefix_used = 0U;
+            size_t buffered = 0U;
+            size_t total = 0U;
+            bool started = false;
+            for (;;) {
+                const int got = esp_http_client_read(client, (char *)chunk,
+                                                     (int)sizeof(chunk));
+                if (got < 0) { result = ESP_FAIL; break; }
+                if (got == 0) break;
+                total += (size_t)got;
+                size_t offset = 0U;
+                if (!started) {
+                    while (offset < (size_t)got && prefix_used < sizeof(prefix)) {
+                        prefix[prefix_used++] = chunk[offset++];
                     }
-                    result = start(ctx);
-                    if (result != ESP_OK) break;
-                    started = true;
-                    result = write(ctx, prefix, sizeof(prefix));
-                    if (result != ESP_OK) break;
+                    if (prefix_used == sizeof(prefix)) {
+                        if (memcmp(prefix, "RIFF", 4U) != 0 ||
+                            memcmp(prefix + 8U, "WAVE", 4U) != 0) {
+                            result = HTTP_STATUS_ERROR;
+                            break;
+                        }
+                        result = start(ctx);
+                        if (result != ESP_OK) break;
+                        started = true;
+                        memcpy(out, prefix, sizeof(prefix));
+                        buffered = sizeof(prefix);
+                    }
                 }
-            }
-            if (offset < (size_t)got) {
-                result = write(ctx, chunk + offset, (size_t)got - offset);
+                while (started && offset < (size_t)got) {
+                    size_t space = TTS_STREAM_CHUNK - buffered;
+                    size_t remaining = (size_t)got - offset;
+                    const size_t take = remaining < space ? remaining : space;
+                    memcpy(out + buffered, chunk + offset, take);
+                    buffered += take;
+                    offset += take;
+                    if (buffered == TTS_STREAM_CHUNK) {
+                        result = write(ctx, out, buffered);
+                        if (result != ESP_OK) break;
+                        buffered = 0U;
+                    }
+                }
                 if (result != ESP_OK) break;
             }
-        }
-        if (result == ESP_OK) {
-            if (total == 0U || !started) result = HTTP_STATUS_ERROR;
-            else if (!esp_http_client_is_complete_data_received(client)) result = ESP_FAIL;
+            if (result == ESP_OK && started && buffered > 0U) {
+                result = write(ctx, out, buffered);
+            }
+            if (result == ESP_OK) {
+                if (total == 0U || !started) result = HTTP_STATUS_ERROR;
+                else if (!esp_http_client_is_complete_data_received(client)) result = ESP_FAIL;
+            }
+            free(out);
         }
     }
     if (client != NULL) {

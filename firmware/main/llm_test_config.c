@@ -18,7 +18,7 @@ void ykv_llm_test_defaults(ykv_llm_test_config_t *config)
     if (config == NULL) return;
     memset(config, 0, sizeof(*config));
     config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
-    config->timeout_s = 60U;
+    config->timeout_s = 120U;
 }
 
 void ykv_llm_test_wipe(ykv_llm_test_config_t *config)
@@ -105,7 +105,8 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         !ykv_config_valid_base_url(config->base_url, allow_insecure_http) ||
         !visible_text(config->model_id, strlen(config->model_id)) ||
         strlen(config->model_id) > YKV_LLM_TEST_MODEL_MAX ||
-        config->timeout_s < 1U || config->timeout_s > 120U ||
+        config->timeout_s < 1U ||
+        config->timeout_s > YKV_LLM_TEST_TIMEOUT_MAX ||
         config->header_count > YKV_LLM_TEST_MAX_HEADERS) {
         return false;
     }
@@ -320,7 +321,7 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
             if (seen_timeout) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "timeout_s", &result); break; }
             seen_timeout = true;
             if (!cJSON_IsNumber(child) || child->valuedouble < 1.0 ||
-                child->valuedouble > 120.0 ||
+                child->valuedouble > (double)YKV_LLM_TEST_TIMEOUT_MAX ||
                 child->valuedouble != (double)(int)child->valuedouble) {
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "timeout_s", &result); break;
             }

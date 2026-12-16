@@ -7,6 +7,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -631,6 +632,11 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
         free(prompt); free(config);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
+    const int tts_fd = httpd_req_to_sockfd(request);
+    if (tts_fd >= 0) {
+        const int one = 1;
+        (void)setsockopt(tts_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    }
     tts_stream_context_t context = {.request = request, .started = false};
     int upstream_status = 0;
     const esp_err_t result = ykv_tts_test_stream(
@@ -698,6 +704,9 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     s_generation = initial_generation;
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
     configuration.max_uri_handlers = 24U;
+    /* Reserve lwIP sockets for the LLM/TTS outbound HTTP clients; the default
+     * 7 server sessions can exhaust CONFIG_LWIP_MAX_SOCKETS=10. */
+    configuration.max_open_sockets = 4U;
     /* The LLM/TTS test-panel proxies perform HTTPS from the HTTP worker task. */
     configuration.stack_size = 12288U;
     /* Required for the wildcard captive-probe fallback route to match; the

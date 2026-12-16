@@ -28,9 +28,15 @@ CONFIG_I2S_ENABLE_DEBUG_LOG=n
 
 # Wi-Fi stack: one STA + one recovery AP concurrently; upstream uses TLS by default.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_SOFTAP_BEACON_MAX_LEN=752
 CONFIG_LWIP_MAX_SOCKETS=10
+# Larger TCP windows/send buffers keep concurrent portal streaming (browser
+# download + outbound TTS response read) from stalling on the default 5760-byte
+# lwIP buffers; the test-panel endpoints still fit the ~180 KiB free heap.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+CONFIG_LWIP_TCP_WND_DEFAULT=16384
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
 CONFIG_LWIP_SO_REUSE=y
 
 # mDNS component (host yankivo.local). The managed component supplies libmdns.

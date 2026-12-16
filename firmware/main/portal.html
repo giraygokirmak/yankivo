@@ -51,7 +51,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <p class="muted">İstek cihaz üzerinden gönderilir; STA bağlantısı gerekir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
 <label for="llm-url">Temel URL (/v1 ile bitmeli)</label><input id="llm-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
 <label for="llm-model">Model</label><input id="llm-model" maxlength="64" autocomplete="off">
-<label for="llm-timeout">Zaman aşımı (1…120 s)</label><input id="llm-timeout" class="small" type="number" min="1" max="120" value="60">
+<label for="llm-timeout">Zaman aşımı (1…600 s)</label><input id="llm-timeout" class="small" type="number" min="1" max="600" value="120">
 <div><strong>Özel başlıklar</strong> <button type="button" id="llm-add-header">Başlık ekle</button></div>
 <div id="llm-headers"></div>
 <span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
@@ -67,7 +67,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="tts-url">Temel URL (/v1 ile bitmeli)</label><input id="tts-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
 <label for="tts-model">Model</label><input id="tts-model" maxlength="64" autocomplete="off">
 <label for="tts-voice">Ses kimliği</label><input id="tts-voice" maxlength="64" placeholder="alloy" autocomplete="off">
-<label for="tts-timeout">Zaman aşımı (1…120 s)</label><input id="tts-timeout" class="small" type="number" min="1" max="120" value="60">
+<label for="tts-timeout">Zaman aşımı (1…600 s)</label><input id="tts-timeout" class="small" type="number" min="1" max="600" value="120">
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
 <div id="tts-headers"></div>
 <span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
@@ -233,7 +233,7 @@ async function loadLlmTest(){
   const r=await fetch('/api/llm-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
   $('llm-url').value=text(c.base_url);$('llm-model').value=text(c.model_id);
-  $('llm-timeout').value=Number(c.timeout_s||60);
+  $('llm-timeout').value=Number(c.timeout_s||120);
   fillHeaderRows('llm-headers',c.headers);
  }catch(e){$('llm-save-status').textContent='LLM ayarları okunamadı: '+e.message;}
 }
@@ -288,7 +288,7 @@ async function loadTtsTest(){
   const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
   $('tts-url').value=text(c.base_url);$('tts-model').value=text(c.model_id);
-  $('tts-voice').value=text(c.voice_id);$('tts-timeout').value=Number(c.timeout_s||60);
+  $('tts-voice').value=text(c.voice_id);$('tts-timeout').value=Number(c.timeout_s||120);
   fillHeaderRows('tts-headers',c.headers);
  }catch(e){$('tts-save-status').textContent='TTS ayarları okunamadı: '+e.message;}
 }
@@ -330,6 +330,7 @@ async function sendTts(input){
    if(v.error==='not_configured')throw Error('Önce TTS endpoint ayarlarını kaydedin.');
    if(v.error==='upstream_status')throw Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
    if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı WAV akışı olarak ayrıştırılamadı.');
+   if(v.error==='request_failed')throw Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
    throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
   }
   const blob=await r.blob();
