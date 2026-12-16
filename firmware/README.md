@@ -40,10 +40,20 @@ blocked**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
   font or external script; recorded size **13635 bytes** (recheck host test output after edits).
 - Build check (2026-12-16): host tests 6/6 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
-  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xF9AB0 bytes, leaving
-  0x6550 bytes free in the fixed 1 MiB factory partition. The embedded CA bundle uses the common
-  subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`) and `esp_crt_bundle_attach` remains
-  the validation path. Build success is compilation/link/partition evidence only.
+  `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFDAA0 bytes, leaving
+  0x2560 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
+  are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
+  entries); without that, LTO moves them to flash and boot panics with cache disabled. The
+  embedded CA bundle uses the common subset (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
+  and `esp_crt_bundle_attach` remains the validation path. Build success is compilation/link/
+  partition evidence only.
+- Device boot smoke (2026-12-16, COM7): after flash/reset, boot reaches `app_main`, logs
+  `No committed schema-3 configuration; opening setup AP` and `Setup AP ready at
+  http://192.168.4.1`; a Windows WLAN scan lists open SSID `yankivo-setup`. This is boot/AP
+  visibility smoke only, not portal or join NETWORK-HIL. `audio_init()` currently returns
+  `ESP_ERR_NO_MEM` (257) because its 192044-byte contiguous arena exceeds the largest internal
+  free block (131072 bytes), so the portal starts without turn/wake; the portal is no longer
+  gated on audio initialization. Audio memory feasibility remains a separate open issue.
 - Not yet device-verified: Android/iOS/Windows captive prompts, real scan/join/recovery timing,
   BOOT30 reset and LED indication, mDNS collision suffix. Host-unit tests for provisioning
   helpers and portal asset hygiene are not NETWORK-HIL or device acceptance evidence.
