@@ -461,3 +461,22 @@ upload without playback sustains 250-450 kB/s, so this is a zero-window stall ra
 capacity. Reducing the upload rate (client-side 24 kHz downmix, or mu-law) was evaluated and
 deferred. No acoustic measurement exists; full product STT/turn/TTS REAL-UPSTREAM acceptance
 remains **NOT EXECUTED**.
+
+STT test-panel increment (2026-12-17): the portal adds a separate `STT test paneli` fieldset
+(base URL, model, language, timeout 1-600 s, up to 8 custom headers) stored under the `appcfg`
+key `stttest`; GET exposes header names only and empty POST values retain stored secrets. The
+shared test-panel record carries `language` (default `tr`). Browser microphone capture uses
+`MediaRecorder` + Web Audio decode, converts to 16 kHz mono 16-bit WAV (max 30 s), and POSTs it
+as `audio/wav` (44 bytes to 1 MiB) to `/api/stt-test/request`; the device validates RIFF/WAVE
+and streams the WAV in chunks into multipart/form-data to `{base_url}/audio/transcriptions`
+(`model`, `language`, `response_format=json`, `temperature=0`, `turn.wav`) without buffering
+the recording, returning `{"ok":true,"status":200,"text":"..."}` for display in `#stt-response`
+(error mapping: `sta_down`, `not_configured`, `upstream_status`, `invalid_response`,
+`request_failed`, `invalid_wav`, `too_large`). Host tests: 7/7 PASS (GCC 16.2.0 unsanitized),
+including language validation, secret-free public JSON, and multipart prefix construction.
+Firmware `idf.py build` succeeds (`yankivo.bin` = `0x101120`, 43% app slot free). This increment
+was not flashed or run on the device: COM7 was unavailable and the device was unreachable, so
+there is no live STT request, browser microphone recording, or upstream-provider evidence for
+it. Browser microphone capture additionally requires a secure context (HTTPS or localhost) and
+is unavailable from the plain-HTTP LAN portal. These are HOST-UNIT/build results only; full
+product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.

@@ -91,6 +91,28 @@ blocked**.
   real 92204-byte TTS response and the button reported completion. This is command-level
   test-panel evidence only (no acoustic measurement); full product STT/turn/TTS upstream
   acceptance remains **NOT EXECUTED**.
+- STT test panel (2026-12-17): a sibling `STT test paneli` fieldset provides an OpenAI-compatible
+  `/v1` endpoint (base URL, model, language, timeout 1-600 s, up to 8 custom headers such as
+  `Authorization`) stored as plaintext JSON under the `appcfg` namespace key `stttest` (erased by
+  factory reset; GET returns header names only, never values; an empty header value on POST
+  retains the stored secret). The shared test-panel record now also carries `language` (default
+  `tr`). The browser records from the microphone with `MediaRecorder`, decodes the clip with
+  Web Audio and converts it to 16 kHz mono 16-bit WAV (max 30 s) in the page, then POSTs the raw
+  `audio/wav` body (44 bytes to 1 MiB) to `POST /api/stt-test/request`. The device validates the
+  RIFF/WAVE prefix and streams the WAV in 2048-byte chunks into a `multipart/form-data` request
+  to `{base_url}/audio/transcriptions` (`model`, `language`, `response_format=json`,
+  `temperature=0`, file `turn.wav`) without buffering the full recording in RAM; the JSON `text`
+  field is returned as `{"ok":true,"status":200,"text":"..."}` and shown in the panel's
+  `#stt-response` div. Error mapping matches the other panels (`sta_down`, `not_configured`,
+  `upstream_status`, `invalid_response`, `request_failed`, plus `invalid_wav`, `too_large`).
+  Browser microphone capture (`getUserMedia`) is only available in a secure context (HTTPS or
+  localhost); on the plain-HTTP LAN portal the page reports that limitation instead of
+  recording. Host tests remain 7/7 PASS (config/secret, multipart prefix, language validation)
+  and the firmware built cleanly (`yankivo.bin` = `0x101120`, 43% app slot free). This increment
+  was NOT flashed or exercised on the device: COM7 was unavailable and the device was
+  unreachable at test time, so no live STT request or browser recording evidence exists yet.
+  Evidence is HOST-UNIT/build only; full product STT/turn/TTS REAL-UPSTREAM acceptance remains
+  **NOT EXECUTED**.
 - Streaming stall fix (2026-12-16): concurrent outbound upstream reads (`esp_http_client_read`)
   and downstream chunked writes (`httpd_resp_send_chunk`) on the same portal task stalled with
   the default 5760-byte lwIP TCP send window/buffer, eventually dropping the connection and
@@ -130,9 +152,9 @@ blocked**.
   was evaluated and deliberately deferred; no acoustic measurement exists and full product
   STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; source size is **27504 bytes**. To stay inside the fixed 1 MiB app
+  font or external script; source size is **35912 bytes**. To stay inside the fixed 1 MiB app
   partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
-  (`portal.html.gz`, ~7.5 KiB / 7688 bytes served) and serves it with `Content-Encoding: gzip`.
+  (`portal.html.gz`, ~9.3 KiB / 9530 bytes served) and serves it with `Content-Encoding: gzip`.
   The source remains readable/editable; re-run CMake configure (idf.py does automatically via
   the configure dependency) after HTML edits.
 - Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1

@@ -277,6 +277,22 @@ static void test_tts_and_multipart(void)
     CHECK(contains(joined, total, "\r\n\r\n"));
     CHECK(contains(joined, total, "\xa5\xa5\xa5\xa5"));
     CHECK(contains(joined, total, "filename=\"turn.wav\""));
+    /* The proxy streams the WAV separately: the fixed prefix (parts 0..2) and
+     * trailer are all that is buffered while the audio is forwarded. */
+    unsigned char prefix[1024];
+    size_t prefix_total = 0U;
+    for (size_t i = 0; i < 3U; ++i) {
+        const size_t n = ykv_json_append_stt_part(prefix + prefix_total,
+                                                  sizeof(prefix) - prefix_total,
+                                                  i, NULL, 0U, "whisper", "tr");
+        CHECK(n != 0U);
+        prefix_total += n;
+    }
+    CHECK(contains(prefix, prefix_total, "name=\"model\"\r\n\r\nwhisper"));
+    CHECK(contains(prefix, prefix_total, "name=\"language\"\r\n\r\ntr"));
+    CHECK(contains(prefix, prefix_total, "filename=\"turn.wav\""));
+    CHECK(prefix_total >= 4U &&
+          memcmp(prefix + prefix_total - 4U, "\r\n\r\n", 4U) == 0);
     char ending[64];
     (void)snprintf(ending, sizeof(ending), "\r\n--%s--\r\n", ykv_stt_multipart_boundary);
     CHECK(total >= strlen(ending) && memcmp(joined + total - strlen(ending),

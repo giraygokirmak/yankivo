@@ -17,6 +17,7 @@ extern "C" {
 #define YKV_LLM_TEST_SCHEMA_VERSION 1U
 #define YKV_LLM_TEST_STORE_KEY "llmtest"
 #define YKV_TTS_TEST_STORE_KEY "ttstest"
+#define YKV_STT_TEST_STORE_KEY "stttest"
 #define YKV_LLM_TEST_URL_MAX APP_CONFIG_BASE_URL_MAX
 #define YKV_LLM_TEST_MODEL_MAX APP_CONFIG_MODEL_ID_MAX
 #define YKV_LLM_TEST_MAX_HEADERS 8U
@@ -38,6 +39,7 @@ typedef struct {
     char base_url[YKV_LLM_TEST_URL_MAX + 1U];
     char model_id[YKV_LLM_TEST_MODEL_MAX + 1U];
     char voice_id[APP_CONFIG_VOICE_ID_MAX + 1U];
+    char language[APP_CONFIG_LANGUAGE_MAX + 1U];
     uint16_t timeout_s;
     size_t header_count;
     ykv_llm_test_header_t headers[YKV_LLM_TEST_MAX_HEADERS];
@@ -49,6 +51,8 @@ void ykv_llm_test_wipe(ykv_llm_test_config_t *config);
 bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http);
 bool ykv_tts_test_config_valid(const ykv_llm_test_config_t *config,
+                               bool allow_insecure_http);
+bool ykv_stt_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http);
 
 /* Merge/validate a portal POST. Missing fields retain the current value; an

@@ -1,5 +1,6 @@
 #include "portal_server.h"
 #include "audio.h"
+#include "json_protocol.h"
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "llm_test_store.h"
@@ -469,6 +470,21 @@ static esp_err_t tts_test_config_delete(httpd_req_t *request)
     return test_config_delete(request, YKV_TTS_TEST_STORE_KEY);
 }
 
+static esp_err_t stt_test_config_get(httpd_req_t *request)
+{
+    return test_config_get(request, YKV_STT_TEST_STORE_KEY);
+}
+
+static esp_err_t stt_test_config_post(httpd_req_t *request)
+{
+    return test_config_post(request, YKV_STT_TEST_STORE_KEY, false);
+}
+
+static esp_err_t stt_test_config_delete(httpd_req_t *request)
+{
+    return test_config_delete(request, YKV_STT_TEST_STORE_KEY);
+}
+
 static esp_err_t send_upstream_error(httpd_req_t *request, int upstream_status)
 {
     if (upstream_status >= 100 &&
@@ -658,6 +674,133 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     }
     if (!context.started) return ESP_FAIL;
     return httpd_resp_send_chunk(request, NULL, 0);
+}
+
+typedef struct {
+    httpd_req_t *request;
+    unsigned timeouts;
+    bool prefix_checked;
+    size_t prefix_used;
+    uint8_t prefix[12];
+    bool invalid_wav;
+} stt_request_read_t;
+
+static bool stt_request_read(void *opaque, uint8_t *buffer, size_t capacity,
+                             size_t *received)
+{
+    stt_request_read_t *ctx = (stt_request_read_t *)opaque;
+    for (;;) {
+        const int got = httpd_req_recv(ctx->request, (char *)buffer, capacity);
+        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++ctx->timeouts > 3U) return false;
+            continue;
+        }
+        if (got <= 0) return false;
+        ctx->timeouts = 0U;
+        if (!ctx->prefix_checked) {
+            const size_t remaining = sizeof(ctx->prefix) - ctx->prefix_used;
+            const size_t take = (size_t)got < remaining ? (size_t)got : remaining;
+            memcpy(ctx->prefix + ctx->prefix_used, buffer, take);
+            ctx->prefix_used += take;
+            if (ctx->prefix_used == sizeof(ctx->prefix)) {
+                ctx->prefix_checked = true;
+                if (memcmp(ctx->prefix, "RIFF", 4U) != 0 ||
+                    memcmp(ctx->prefix + 8U, "WAVE", 4U) != 0) {
+                    ctx->invalid_wav = true;
+                    return false;
+                }
+            }
+        }
+        *received = (size_t)got;
+        return true;
+    }
+}
+
+static esp_err_t stt_test_request_post(httpd_req_t *request)
+{
+    if (request->content_len <= 0) {
+        return request_error(request, "411 Length Required", "body_required", "body");
+    }
+    if ((uint64_t)request->content_len < 44U) {
+        return request_error(request, "400 Bad Request", "invalid_wav", "body");
+    }
+    if ((uint64_t)request->content_len > YKV_STT_TEST_MAX_WAV_BYTES) {
+        return request_error(request, "413 Content Too Large", "too_large", "body");
+    }
+    char content_type[64];
+    if (httpd_req_get_hdr_value_str(request, "Content-Type", content_type,
+                                    sizeof(content_type)) != ESP_OK ||
+        !((strncmp(content_type, "audio/wav", 9U) == 0 &&
+           (content_type[9] == '\0' || content_type[9] == ';' || content_type[9] == ' ')) ||
+          (strncmp(content_type, "audio/x-wav", 11U) == 0 &&
+           (content_type[11] == '\0' || content_type[11] == ';' || content_type[11] == ' ')))) {
+        return request_error(request, "415 Unsupported Media Type", "wav_required", "Content-Type");
+    }
+    if (!wifi_mgmt_sta_connected()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
+    }
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    if (config == NULL || text == NULL) {
+        free(config);
+        free(text);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    ykv_llm_test_defaults(config);
+    const ykv_llm_test_store_status_t loaded =
+        ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, config, NULL);
+    const bool allow = current_allow_insecure();
+    if (loaded != YKV_LLM_TEST_STORE_OK ||
+        !ykv_stt_test_config_valid(config, allow)) {
+        ykv_llm_test_wipe(config);
+        free(config);
+        free(text);
+        return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
+    }
+    stt_request_read_t ctx = {.request = request};
+    int upstream_status = 0;
+    const esp_err_t result = ykv_stt_test_transcribe(
+        config, allow, (size_t)request->content_len, stt_request_read, &ctx,
+        text, APP_CONFIG_TEXT_MAX + 1U, &upstream_status);
+    ykv_llm_test_wipe(config);
+    free(config);
+    if (result != ESP_OK) {
+        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(text);
+        if (ctx.invalid_wav) {
+            return request_error(request, "400 Bad Request", "invalid_wav", "body");
+        }
+        return send_upstream_error(request, upstream_status);
+    }
+    const size_t text_length = strlen(text);
+    const size_t escaped_size = text_length * 6U + 1U;
+    char *escaped = (char *)malloc(escaped_size);
+    char *response = (char *)malloc(escaped_size + 96U);
+    if (escaped == NULL || response == NULL) {
+        free(escaped);
+        free(response);
+        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(text);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size);
+    memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+    free(text);
+    if (!escaped_ok) {
+        free(escaped);
+        free(response);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
+    }
+    (void)snprintf(response, escaped_size + 96U,
+                   "{\"ok\":true,\"status\":%d,\"text\":\"%s\"}",
+                   upstream_status, escaped);
+    const esp_err_t sent = send_json(request, "200 OK", response);
+    memset(escaped, 0, escaped_size);
+    memset(response, 0, escaped_size + 96U);
+    free(escaped);
+    free(response);
+    return sent;
 }
 
 #define TTS_PLAY_MAX_BYTES (8U * 1024U * 1024U)
@@ -925,6 +1068,10 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         {.uri = "/api/tts-test/config", .method = HTTP_DELETE, .handler = tts_test_config_delete},
         {.uri = "/api/tts-test/request", .method = HTTP_POST, .handler = tts_test_request_post},
         {.uri = "/api/tts-test/play", .method = HTTP_POST, .handler = tts_test_play_post},
+        {.uri = "/api/stt-test/config", .method = HTTP_GET, .handler = stt_test_config_get},
+        {.uri = "/api/stt-test/config", .method = HTTP_POST, .handler = stt_test_config_post},
+        {.uri = "/api/stt-test/config", .method = HTTP_DELETE, .handler = stt_test_config_delete},
+        {.uri = "/api/stt-test/request", .method = HTTP_POST, .handler = stt_test_request_post},
         {.uri = "/*", .method = HTTP_GET, .handler = fallback_get},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {

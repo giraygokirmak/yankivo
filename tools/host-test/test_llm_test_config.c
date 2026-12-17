@@ -27,6 +27,7 @@ static void test_defaults_and_apply_public_json(void)
     ykv_llm_test_config_t candidate;
     ykv_llm_test_defaults(&current);
     TEST_ASSERT_EQUAL_UINT16(120U, current.timeout_s);
+    TEST_ASSERT_EQUAL_STRING("tr", current.language);
     TEST_ASSERT_FALSE(ykv_llm_test_config_valid(&current, false));
 
     const char *body =
@@ -107,6 +108,37 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"voice_id\":\"alloy\""));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"Authorization\""));
 
+    /* STT reuses the record with a visible language and hides secrets too. */
+    const char *stt_body =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"whisper-1\","
+        "\"language\":\"en\",\"timeout_s\":90,\"headers\":["
+        "{\"name\":\"Authorization\",\"value\":\"Bearer stt-canary-3\"}]}";
+    ykv_llm_test_config_t stt;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&current, stt_body, false, &stt));
+    TEST_ASSERT_TRUE(ykv_stt_test_config_valid(&stt, false));
+    TEST_ASSERT_EQUAL_STRING("en", stt.language);
+    char stt_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&stt, stt_public,
+                                              sizeof(stt_public)));
+    TEST_ASSERT_NULL(strstr(stt_public, "stt-canary-3"));
+    TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"language\":\"en\""));
+    TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"Authorization\""));
+    char stt_stored[YKV_LLM_TEST_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&stt, stt_stored,
+                                              sizeof(stt_stored)));
+    TEST_ASSERT_NOT_NULL(strstr(stt_stored, "stt-canary-3"));
+    TEST_ASSERT_NOT_NULL(strstr(stt_stored, "\"language\":\"en\""));
+    ykv_llm_test_config_t stt_restored;
+    ykv_llm_test_defaults(&stt_restored);
+    ykv_config_input_error_t restore_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&stt_restored, stt_stored, strlen(stt_stored),
+                                true, &stt_restored, &restore_error));
+    TEST_ASSERT_EQUAL_STRING("en", stt_restored.language);
+    TEST_ASSERT_EQUAL_STRING("Bearer stt-canary-3",
+                             stt_restored.headers[0].value);
+
     /* The maximum test-panel timeout is 600 s (long TTS synthesis). */
     ykv_llm_test_config_t long_tts;
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
@@ -128,6 +160,9 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":0}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":601}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"t r\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"toolong99\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extra\":1}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
         "\"headers\":[{\"name\":\"Content-Type\",\"value\":\"x\"}]}",

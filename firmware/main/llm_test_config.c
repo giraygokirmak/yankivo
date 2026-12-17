@@ -19,6 +19,7 @@ void ykv_llm_test_defaults(ykv_llm_test_config_t *config)
     memset(config, 0, sizeof(*config));
     config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
     config->timeout_s = 120U;
+    (void)memcpy(config->language, "tr", 3U);
 }
 
 void ykv_llm_test_wipe(ykv_llm_test_config_t *config)
@@ -105,6 +106,8 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         !ykv_config_valid_base_url(config->base_url, allow_insecure_http) ||
         !visible_text(config->model_id, strlen(config->model_id)) ||
         strlen(config->model_id) > YKV_LLM_TEST_MODEL_MAX ||
+        !visible_text(config->language, strlen(config->language)) ||
+        strlen(config->language) > APP_CONFIG_LANGUAGE_MAX ||
         config->timeout_s < 1U ||
         config->timeout_s > YKV_LLM_TEST_TIMEOUT_MAX ||
         config->header_count > YKV_LLM_TEST_MAX_HEADERS) {
@@ -134,6 +137,13 @@ bool ykv_tts_test_config_valid(const ykv_llm_test_config_t *config,
 {
     return ykv_llm_test_config_valid(config, allow_insecure_http) &&
            visible_text(config->voice_id, strlen(config->voice_id));
+}
+
+bool ykv_stt_test_config_valid(const ykv_llm_test_config_t *config,
+                               bool allow_insecure_http)
+{
+    return ykv_llm_test_config_valid(config, allow_insecure_http) &&
+           visible_text(config->language, strlen(config->language));
 }
 
 static bool fail(ykv_config_input_error_t *error, ykv_config_input_status_t status,
@@ -266,7 +276,7 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
         fail(error, YKV_CONFIG_INPUT_JSON, NULL, &result);
     }
     bool seen_url = false, seen_model = false, seen_voice = false;
-    bool seen_timeout = false, seen_headers = false;
+    bool seen_language = false, seen_timeout = false, seen_headers = false;
     const cJSON *child = NULL;
     cJSON_ArrayForEach(child, root) {
         if (child->string == NULL) {
@@ -316,6 +326,18 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
                 !copy_string(candidate->voice_id, sizeof(candidate->voice_id),
                              child->valuestring, length)) {
                 fail(error, YKV_CONFIG_INPUT_LENGTH, "voice_id", &result); break;
+            }
+        } else if (strcmp(child->string, "language") == 0) {
+            if (seen_language) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "language", &result); break; }
+            seen_language = true;
+            if (!cJSON_IsString(child) || child->valuestring == NULL) {
+                fail(error, YKV_CONFIG_INPUT_TYPE, "language", &result); break;
+            }
+            const size_t length = strlen(child->valuestring);
+            if (!visible_text(child->valuestring, length) ||
+                !copy_string(candidate->language, sizeof(candidate->language),
+                             child->valuestring, length)) {
+                fail(error, YKV_CONFIG_INPUT_LENGTH, "language", &result); break;
             }
         } else if (strcmp(child->string, "timeout_s") == 0) {
             if (seen_timeout) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "timeout_s", &result); break; }
@@ -375,6 +397,7 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
     if (config->voice_id[0] != '\0') {
         (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
     }
+    (void)cJSON_AddStringToObject(root, "language", config->language);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
         cJSON *header = cJSON_CreateObject();
@@ -408,6 +431,7 @@ bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
     (void)cJSON_AddStringToObject(root, "base_url", config->base_url);
     (void)cJSON_AddStringToObject(root, "model_id", config->model_id);
     (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
+    (void)cJSON_AddStringToObject(root, "language", config->language);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
         (void)cJSON_AddItemToArray(headers,

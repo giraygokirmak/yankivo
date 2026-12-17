@@ -15,6 +15,7 @@
 #define YKV_HTTP_RESPONSE_MAX (16U * 1024U)
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U
+#define YKV_STT_TEST_MAX_WAV_BYTES (1024U * 1024U)
 
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                const uint8_t *wav, size_t wav_length,
@@ -38,6 +39,18 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
  * chunked WAV body to start()/write() without retaining the full audio in RAM.
  * start() is invoked after a 2xx status and RIFF/WAVE prefix are verified, so
  * pre-start failures can still be reported as JSON. */
+/* STT test-panel streaming call: POST a multipart/form-data body to
+ * {base_url}/audio/transcriptions while reading the WAV bytes incrementally
+ * from read_audio(), so the recording is never buffered on the device. The
+ * callback returns up to capacity bytes in *received and false on transport
+ * failure. status_out receives the upstream HTTP status once headers arrive. */
+esp_err_t ykv_stt_test_transcribe(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t wav_length,
+    bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
+                       size_t *received),
+    void *read_ctx, char *text, size_t text_size, int *status_out);
+
 esp_err_t ykv_tts_test_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
     const char *input, int *status_out,
