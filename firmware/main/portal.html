@@ -79,7 +79,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
 <fieldset id="stt-test"><legend>STT test paneli (OpenAI uyumlu /v1)</legend>
-<p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonundan en fazla 3 saniyelik bir kayıt alır; düğmeye tekrar basmak kaydı erken durdurup gönderir.</p>
+<p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonu 16 kHz mono olarak kaydedilir ve kayıt cihazda biriktirilmeden, alınırken sağlayıcıya akıtılır. Konuşma başladıktan sonra yaklaşık 1 saniye sessizlik kaydı kendiliğinden bitirir; konuşma hiç başlamazsa 6 saniye sonra vazgeçilir, üst sınır 30 saniyedir. Düğmeye tekrar basmak kaydı hemen durdurup gönderir.</p>
 <label for="stt-url">Temel URL (/v1 ile bitmeli)</label><input id="stt-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
 <label for="stt-model">Model</label><input id="stt-model" maxlength="64" autocomplete="off">
 <label for="stt-language">Dil</label><input id="stt-language" class="small" maxlength="8" value="tr" autocomplete="off">
@@ -479,7 +479,8 @@ function sttError(v,r){
  if(v.error==='request_failed')return Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
  if(v.error==='invalid_wav')return Error('Kayıt geçerli WAV olarak algılanmadı.');
  if(v.error==='too_large')return Error('Kayıt cihaz için çok büyük.');
- if(v.error==='too_short')return Error('Kayıt çok kısa; düğmeye bastıktan sonra en az yarım saniye bekleyin.');
+ if(v.error==='too_short')return Error('Kayıt çok kısa; düğmeye bastıktan sonra konuşun.');
+ if(v.error==='no_speech')return Error('Konuşma algılanmadı; kayıt sessizlik nedeniyle gönderilmedi.');
  if(v.error==='busy')return Error('Cihazda zaten bir kayıt sürüyor.');
  if(v.error==='not_recording')return Error('Kayıt zaten durmuş.');
  if(v.error==='memory')return Error('Cihazda yeterli bellek yok.');
@@ -498,13 +499,16 @@ async function sttDevPoll(){
   const state=v.state||'idle';
   if(state==='capturing'){
    sttDevState='capturing';sttDevButton('Kaydı durdur ve gönder',false);
-   sttStatus('Kaydediliyor… (durdurmak için düğmeye bas)');
+   const seconds=(Number(v.elapsed_ms||0)/1000).toFixed(1).replace('.',',');
+   sttStatus(v.speech
+    ? 'Kaydediliyor… '+seconds+' s (konuşma algılandı; susunca kendiliğinden durur)'
+    : 'Kaydediliyor… '+seconds+' s (konuşma bekleniyor)');
   }else if(state==='transcribing'){
    sttDevState='transcribing';sttDevButton('STT’ye gönderiliyor…',true);
    sttStatus('Kayıt STT’ye gönderiliyor…');
   }else if(state==='done'){
    $('stt-response').textContent=text(v.text);
-   const seconds=(Number(v.ms||0)/1000).toFixed(2);
+   const seconds=(Number(v.ms||0)/1000).toFixed(2).replace('.',',');
    sttStatus('Transkripsiyon alındı (HTTP '+v.status+', '+seconds+' s kayıt).');
    sttDevIdle();return;
   }else if(state==='error'){
@@ -530,14 +534,14 @@ $('stt-device-record').addEventListener('click',async()=>{
  }
  if(sttDevState!=='idle')return;
  button.disabled=true;$('stt-response').textContent='';
- sttStatus('Voice HAT slot 0 mikrofonundan kayıt alınıyor…');
+ sttStatus('Voice HAT slot 0 mikrofonundan dinleniyor… konuşmayı bıraktıktan yaklaşık 1 s sonra kendiliğinden durur.');
  try{
   const r=await fetch('/api/stt-test/record/start',{method:'POST'});
   let v={};try{v=await r.json();}catch(_){}
   if(!r.ok||!v.ok)throw sttError(v,r);
   sttDevState='capturing';
   sttDevButton('Kaydı durdur ve gönder',false);
-  sttStatus('Kaydediliyor… (durdurmak için düğmeye bas)');
+  sttStatus('Kaydediliyor… konuşma bekleniyor');
   sttDevTimer=setTimeout(sttDevPoll,250);
  }catch(e){sttStatus('STT isteği başarısız: '+e.message,true);sttDevIdle();}
 });

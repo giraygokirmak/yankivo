@@ -59,6 +59,10 @@ typedef struct {
 /* Serialize a PCM16 mono 16k WAV over I2S without a contiguous multipart
  * allocation. The transport uses hosts/protobuf-neutral little endian. */
 void ykv_wav_write_header(uint8_t out[YKV_WAV_HEADER_BYTES], uint32_t pcm_bytes);
+/* Header for a body whose final PCM length is known only after streaming is
+ * over. RIFF and data sizes use the conventional 0xFFFFFFFF "unknown length"
+ * marker so decoders read the data chunk up to EOF. */
+void ykv_wav_write_streaming_header(uint8_t out[YKV_WAV_HEADER_BYTES]);
 bool ykv_wav_parse(const uint8_t *input, size_t length, ykv_wav_info_t *info);
 
 /* Decoder consumes whole TTS WAV blocks and validates RIFF/fmt/data layout

@@ -602,3 +602,54 @@ could not be stopped early.
   was ~48 KiB free (96 KiB arena plus 12 KiB task stack).
 - Host suites remain 8/8 PASS. These are command-level results only; no acoustic measurement
   exists and full product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
+
+Streaming device capture with a silence-based end (2026-12-17): the 3 s device recording was bounded
+by a contiguous 96 KiB capture arena, so the recording length was a RAM limit rather than a speech
+limit. The panel now streams the Voice HAT slot 0 capture to the provider while it records.
+
+- `ykv_wav_write_streaming_header()` writes a 44-byte header whose RIFF and `data` sizes are
+  `0xFFFFFFFF` (the conventional "read to EOF" marker). `ykv_stt_test_transcribe_stream()` sends the
+  same three text parts and closing boundary as the buffered call, but opens with
+  `esp_http_client_open(client, -1)` (chunked) and frames every write itself as
+  `%x\r\n<payload>\r\n` plus a final `0\r\n\r\n`, because in ESP-IDF v5.4.1
+  `esp_http_client_write()` does not frame chunked request bodies. The buffered
+  `ykv_stt_test_transcribe()` stays in use for the browser path, which has a real WAV header.
+- `portal_server.c` runs two workers per recording, both with 12288-byte stacks. The capture task
+  pushes each 10 ms block into a 40 KiB byte ring (one producer, one consumer, a short mutex around
+  the copies, because the I2S RX DMA holds only ~40 ms) and a network task one priority step lower
+  drains it in 2 KiB pulls into the chunked upload. A full ring drops the block and counts it in
+  `dropped`; the recording still uploads.
+- End of recording: the VAD compares the mean absolute level of every 10 ms block against an
+  adaptive noise floor. Speech starts after five consecutive blocks above `max(130, 2*noise)` (or a
+  peak above 1500), ends after 900 ms without an active block, and a capture with fewer than 200 ms
+  of voiced blocks is reported as `no_speech` instead of being sent. Without any speech the capture
+  is abandoned at 6 s (`no_speech`), the hard cap is 30 s, and the page button still ends and sends
+  immediately. Recordings under 100 ms of PCM fail as `too_short` without opening a request.
+- `capturing` status reports `elapsed_ms`, `speech` and `dropped`; the error state reports
+  `no_speech`. The page shows the elapsed seconds with a "konuşma algılandı / bekleniyor" note and
+  keeps the stop button working.
+
+Device evidence (`firmware_version` `b406f21-dirty`, real upstream `http://192.168.2.10:5151/v1`):
+
+- Silent room, untouched: `start` returned 202 in 0.15 s; `capturing` reported `elapsed_ms=670`,
+  `speech=false`, `dropped=0`; the run ended `no_speech` at 6.35 s with `"ms":6000`; serial logged
+  `STT-REC: ms=6000 captured=192000 peak=68 level_max=57 noise=1 speech=0 dropped=0 ended=2
+  result=0`, i.e. 192,000 PCM bytes were streamed and drained with no ring loss.
+- Manual stop at 1.5 s in the same room: stop returned 202 in 0.08 s, `transcribing ms=1570
+  captured=50240`, then `done status=200`; serial logged `captured=50240 ... dropped=0`. The
+  provider accepted the chunked body and the `0xFFFFFFFF` header and answered 200; the text it
+  returned for the silent clip (`" Altyazı M.K."`) is a provider hallucination, not a transcript.
+- `/api/diagnostics` answered in 0.10-0.12 s and status polls in 0.06-0.09 s while a capture and
+  its upload were in flight; free heap was ~80 KiB during the run and returned to ~164 KiB after.
+- The first build of this increment did not skip the input turn-on transient: in a silent room the
+  opening blocks logged `peak=594 level_max=391`, the transient was taken for speech, and a 1030 ms
+  silent clip was uploaded and "transcribed". The 150 ms warm-up, five-block onset and 200 ms
+  voiced minimum above are the fix; the same room now reports `peak=68 level_max=57`.
+- Host suites remain 8/8 PASS. `test_llm_client_transport` now decodes the chunked body (hex length
+  with CRLF framing and a zero terminating chunk) and asserts the multipart text parts, the
+  `0xFFFFFFFF` size bytes in the streaming header and the closing boundary.
+- Limits: speech onset and the silence end have only been exercised against room silence by this
+  agent; no deliberate voice stimulus was available, so a real-speech auto-end is the operator's
+  browser test and not an executed acceptance result. A 30 s body was not sent. These are
+  command-level observations only; no acoustic measurement exists and full product STT/turn/TTS
+  REAL-UPSTREAM acceptance remains **NOT EXECUTED**.

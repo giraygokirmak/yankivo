@@ -26,11 +26,12 @@ static void write32(uint8_t *p, uint32_t value)
     }
 }
 
-void ykv_wav_write_header(uint8_t out[YKV_WAV_HEADER_BYTES], uint32_t pcm_bytes)
+static void write_header(uint8_t out[YKV_WAV_HEADER_BYTES], uint32_t riff_bytes,
+                         uint32_t pcm_bytes)
 {
     memset(out, 0, YKV_WAV_HEADER_BYTES);
     memcpy(out, "RIFF", 4U);
-    write32(out + 4U, pcm_bytes + 36U);
+    write32(out + 4U, riff_bytes);
     memcpy(out + 8U, "WAVEfmt ", 8U);
     write32(out + 16U, 16U);
     write16(out + 20U, 1U);
@@ -41,6 +42,16 @@ void ykv_wav_write_header(uint8_t out[YKV_WAV_HEADER_BYTES], uint32_t pcm_bytes)
     write16(out + 34U, 16U);
     memcpy(out + 36U, "data", 4U);
     write32(out + 40U, pcm_bytes);
+}
+
+void ykv_wav_write_header(uint8_t out[YKV_WAV_HEADER_BYTES], uint32_t pcm_bytes)
+{
+    write_header(out, pcm_bytes + 36U, pcm_bytes);
+}
+
+void ykv_wav_write_streaming_header(uint8_t out[YKV_WAV_HEADER_BYTES])
+{
+    write_header(out, UINT32_MAX, UINT32_MAX);
 }
 
 bool ykv_wav_parse(const uint8_t *input, size_t length, ykv_wav_info_t *info)

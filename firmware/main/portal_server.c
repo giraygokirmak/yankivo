@@ -804,23 +804,40 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
     return sent;
 }
 
-/* Voice HAT STT capture: slot 0 only, 16 kHz PCM16 mono. The 192 KiB boot arena
- * is unavailable on this board, so a short recording is allocated per request.
- * Capture and transcription run in a worker task: the HTTP server task is
- * single-threaded, and blocking it for the recording plus the provider round
- * trip froze every other portal request (including the stop button). Start
- * returns immediately, stop ends the recording early, and the page polls the
- * status route until the transcript or an error is available. */
-#define STT_RECORD_DEFAULT_MS 3000U
-#define STT_RECORD_MIN_MS 1000U
-#define STT_RECORD_STEP_MS 500U
+/* Voice HAT STT capture: slot 0 only, 16 kHz PCM16 mono. The capture writes
+ * 10 ms blocks into a small ring while a second worker task uploads them with
+ * chunked multipart, so the recording length is bounded by time (30 s), not by
+ * a contiguous RAM arena. A short silence after speech ends the capture; the
+ * user can also end it early. Neither task is the HTTP server task, which stays
+ * free for the status polls, diagnostics and the stop button. */
+#define STT_RECORD_MAX_MS 30000U
 #define STT_RECORD_BYTES_PER_MS 32U
 #define STT_RECORD_MIN_SEND_BYTES 3200U
+#define STT_RECORD_RING_BYTES 40960U
+#define STT_RECORD_RING_WAIT_MS 20U
+/* Talk detection: a block is active above a fixed floor or twice the measured
+ * noise floor; speech ends after 900 ms without an active block and the
+ * capture is abandoned after 6 s without any speech. */
+#define STT_RECORD_LEVEL_FLOOR 130
+#define STT_RECORD_PEAK_LEVEL 1500
+#define STT_RECORD_END_LEVEL 90
+#define STT_RECORD_NOISE_START 60
+#define STT_RECORD_SPEECH_BLOCKS 5U
+#define STT_RECORD_SILENCE_MS 900U
+#define STT_RECORD_NO_SPEECH_MS 6000U
+/* The first blocks after the input is enabled carry a turn-on transient: a
+ * 2026-12-17 device run logged level_max=391 and peak=594 in a silent room,
+ * which used to pass for speech and ended a 1.03 s clip. Talk detection starts
+ * only after this warm-up, and a clip needs at least 200 ms of voiced blocks
+ * above the release level to be accepted, so a lone click cannot reach the
+ * provider. */
+#define STT_RECORD_WARMUP_MS 150U
+#define STT_RECORD_VOICED_MS 200U
 #define STT_RECORD_SLOT 0U
-/* audio_product_capture_pcm() keeps a ~4.3 KiB raw block on its stack, so this
- * task needs at least as much headroom as the HTTP server task (12288) it
- * replaces for this flow; a smaller stack overflows into the adjacent heap. */
+/* audio_product_capture_pcm() keeps a ~4.3 KiB raw block on its stack; the
+ * network worker runs the HTTP client on its own equally sized stack. */
 #define STT_RECORD_TASK_STACK 12288U
+#define STT_RECORD_NET_STACK 12288U
 
 typedef enum {
     STT_RECORD_IDLE = 0,
@@ -830,47 +847,113 @@ typedef enum {
     STT_RECORD_FAILED,
 } stt_record_state_t;
 
+typedef enum {
+    STT_RECORD_END_NONE = 0,
+    STT_RECORD_END_SILENCE,
+    STT_RECORD_END_NO_SPEECH,
+} stt_record_end_t;
+
 typedef struct {
     stt_record_state_t state;
-    unsigned duration_ms;
-    unsigned captured;
+    volatile unsigned captured;
+    volatile unsigned elapsed_ms;
+    volatile unsigned dropped;
+    volatile bool speech;
     int upstream_status;
     const char *error;
     char text[APP_CONFIG_TEXT_MAX + 1U];
 } stt_record_status_t;
 
+/* Single-producer/single-consumer byte ring. The capture callback is the only
+ * writer and the upload worker the only reader; a short mutex protects both
+ * indices while the upload worker copies out at most 2 KiB at a time. */
 typedef struct {
-    uint8_t *arena;
-    unsigned duration_ms;
-    bool allow_insecure;
-    ykv_llm_test_config_t *config;
-} stt_record_job_t;
+    uint8_t *data;
+    size_t capacity;
+    size_t head;
+    size_t tail;
+    size_t used;
+    SemaphoreHandle_t lock;
+} stt_ring_t;
+
+static bool stt_ring_init(stt_ring_t *ring, size_t capacity)
+{
+    memset(ring, 0, sizeof(*ring));
+    ring->data = (uint8_t *)malloc(capacity);
+    ring->lock = xSemaphoreCreateMutex();
+    if (ring->data == NULL || ring->lock == NULL) {
+        free(ring->data);
+        ring->data = NULL;
+        if (ring->lock != NULL) vSemaphoreDelete(ring->lock);
+        ring->lock = NULL;
+        return false;
+    }
+    ring->capacity = capacity;
+    return true;
+}
+
+static void stt_ring_free(stt_ring_t *ring)
+{
+    if (ring->lock != NULL) vSemaphoreDelete(ring->lock);
+    free(ring->data);
+    memset(ring, 0, sizeof(*ring));
+}
+
+static bool stt_ring_push(stt_ring_t *ring, const uint8_t *source, size_t length)
+{
+    (void)xSemaphoreTake(ring->lock, portMAX_DELAY);
+    if (length > ring->capacity - ring->used) {
+        (void)xSemaphoreGive(ring->lock);
+        return false;
+    }
+    const size_t first = ring->capacity - ring->head;
+    const size_t take = length < first ? length : first;
+    memcpy(ring->data + ring->head, source, take);
+    if (length > take) memcpy(ring->data, source + take, length - take);
+    ring->head = (ring->head + length) % ring->capacity;
+    ring->used += length;
+    (void)xSemaphoreGive(ring->lock);
+    return true;
+}
+
+static size_t stt_ring_pop(stt_ring_t *ring, uint8_t *destination,
+                           size_t capacity)
+{
+    (void)xSemaphoreTake(ring->lock, portMAX_DELAY);
+    const size_t take = capacity < ring->used ? capacity : ring->used;
+    const size_t first = ring->capacity - ring->tail;
+    const size_t part = take < first ? take : first;
+    if (take != 0U) memcpy(destination, ring->data + ring->tail, part);
+    if (take > part) memcpy(destination + part, ring->data, take - part);
+    ring->tail = (ring->tail + take) % ring->capacity;
+    ring->used -= take;
+    (void)xSemaphoreGive(ring->lock);
+    return take;
+}
 
 typedef struct {
-    const uint8_t *data;
-    size_t length;
-    size_t offset;
-} stt_buffer_read_t;
+    ykv_llm_test_config_t *config;
+    bool allow_insecure;
+    stt_ring_t ring;
+    SemaphoreHandle_t capture_done;
+    volatile bool done;
+    volatile bool abort;
+    volatile bool capture_failed;
+    volatile unsigned captured;
+    volatile unsigned dropped;
+    unsigned active_ms;
+    unsigned silence_ms;
+    unsigned active_blocks;
+    int noise;
+    int max_level;
+    int peak;
+    bool speech;
+    stt_record_end_t ended;
+} stt_capture_t;
 
 static stt_record_status_t s_record;
 static SemaphoreHandle_t s_record_lock;
 static volatile bool s_record_stop;
-
-static bool stt_buffer_read(void *opaque, uint8_t *buffer, size_t capacity,
-                            size_t *received)
-{
-    stt_buffer_read_t *ctx = (stt_buffer_read_t *)opaque;
-    if (ctx == NULL || buffer == NULL || received == NULL ||
-        ctx->offset >= ctx->length) {
-        return false;
-    }
-    size_t take = ctx->length - ctx->offset;
-    if (take > capacity) take = capacity;
-    memcpy(buffer, ctx->data + ctx->offset, take);
-    ctx->offset += take;
-    *received = take;
-    return true;
-}
 
 /* Mirrors send_upstream_error() so the status JSON uses the same names. */
 static const char *stt_upstream_error_name(int upstream_status)
@@ -885,89 +968,246 @@ static const char *stt_upstream_error_name(int upstream_status)
     return "request_failed";
 }
 
-static void stt_record_worker(void *argument)
+/* Capture callback: runs once per 10 ms block inside audio_product_capture_pcm.
+ * The I2S RX DMA holds roughly 40 ms, so this must not wait: the block is
+ * copied into the ring without blocking and the network worker drains it. */
+static bool stt_record_block(const int16_t *samples, void *opaque)
 {
-    stt_record_job_t *job = (stt_record_job_t *)argument;
-    uint8_t *arena = job->arena;
-    ykv_llm_test_config_t *config = job->config;
-    const unsigned duration_ms = job->duration_ms;
-    const bool allow = job->allow_insecure;
-    const size_t pcm_bytes = (size_t)duration_ms * STT_RECORD_BYTES_PER_MS;
-    free(job);
-
-    size_t captured = 0U;
-    const esp_err_t capture = audio_product_capture_pcm(
-        arena + YKV_WAV_HEADER_BYTES, &captured, pcm_bytes, duration_ms,
-        STT_RECORD_SLOT, &s_record_stop, NULL, NULL, NULL);
-    /* Level telemetry only: peak and mean absolute sample amplitude show
-     * whether the selected microphone slot carried signal at all. */
-    const int16_t *pcm = (const int16_t *)(arena + YKV_WAV_HEADER_BYTES);
-    int peak = 0;
-    uint64_t magnitude = 0U;
-    const size_t samples = captured / 2U;
-    for (size_t i = 0U; i < samples; ++i) {
-        const int value = pcm[i];
+    stt_capture_t *ctx = (stt_capture_t *)opaque;
+    unsigned sum = 0U;
+    int block_peak = 0;
+    for (unsigned i = 0U; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
+        const int value = samples[i];
         const int absolute = value < 0 ? -value : value;
-        if (absolute > peak) peak = absolute;
-        magnitude += (uint64_t)absolute;
+        sum += (unsigned)absolute;
+        if (absolute > block_peak) block_peak = absolute;
     }
-    const char *error = NULL;
-    if (capture != ESP_OK) {
-        error = capture == ESP_ERR_INVALID_STATE ? "audio_unavailable"
-                                                 : "capture_failed";
-    } else if (captured < STT_RECORD_MIN_SEND_BYTES) {
-        error = "too_short";
+    const int level = (int)(sum / AUDIO_PRODUCT_BLOCK_SAMPLES);
+    if (!stt_ring_push(&ctx->ring, (const uint8_t *)samples,
+                       AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t))) {
+        ++ctx->dropped;
     }
-    uart_bridge_logf("STT-REC: ms=%u captured=%u peak=%d mean=%lu result=%d",
-                     duration_ms, (unsigned)captured, peak,
-                     (unsigned long)(samples ? magnitude / samples : 0U),
-                     (int)capture);
+    ctx->captured += AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t);
+    const unsigned elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
+    s_record.captured = ctx->captured;
+    s_record.elapsed_ms = elapsed_ms;
+    s_record.dropped = ctx->dropped;
+    s_record.speech = ctx->speech;
+    if (elapsed_ms < STT_RECORD_WARMUP_MS) {
+        if (level > 0 && level < ctx->noise * 2) {
+            ctx->noise = (ctx->noise * 7 + level) / 8;
+        }
+        return true;
+    }
+    if (level > ctx->max_level) ctx->max_level = level;
+    if (block_peak > ctx->peak) ctx->peak = block_peak;
 
+    const int start_threshold = ctx->noise * 2 > STT_RECORD_LEVEL_FLOOR
+        ? ctx->noise * 2 : STT_RECORD_LEVEL_FLOOR;
+    const int end_threshold = ctx->noise * 3 / 2 > STT_RECORD_END_LEVEL
+        ? ctx->noise * 3 / 2 : STT_RECORD_END_LEVEL;
+    const bool active = level > start_threshold ||
+                        block_peak > STT_RECORD_PEAK_LEVEL;
+    if (!ctx->speech) {
+        if (level < ctx->noise * 2 && level > 0) {
+            ctx->noise = (ctx->noise * 31 + level) / 32;
+        }
+        if (active) {
+            ++ctx->active_blocks;
+            ctx->active_ms += 10U;
+            if (ctx->active_blocks >= STT_RECORD_SPEECH_BLOCKS) {
+                ctx->speech = true;
+                ctx->silence_ms = 0U;
+                s_record.speech = true;
+            }
+        } else {
+            ctx->active_blocks = 0U;
+        }
+        if (!ctx->speech && elapsed_ms >= STT_RECORD_NO_SPEECH_MS) {
+            ctx->ended = STT_RECORD_END_NO_SPEECH;
+            return false;
+        }
+        return true;
+    }
+    if (level > end_threshold || block_peak > STT_RECORD_PEAK_LEVEL) {
+        ctx->silence_ms = 0U;
+        ctx->active_ms += 10U;
+    } else {
+        ctx->silence_ms += 10U;
+    }
+    if (ctx->silence_ms >= STT_RECORD_SILENCE_MS) {
+        /* Speech was announced on a burst that never became a voiced span
+         * (a click or a door slam); report it as no speech instead of sending
+         * it upstream to be hallucinated into text. */
+        ctx->ended = ctx->active_ms >= STT_RECORD_VOICED_MS
+            ? STT_RECORD_END_SILENCE : STT_RECORD_END_NO_SPEECH;
+        return false;
+    }
+    return true;
+}
+
+/* Pull callback for the chunked upload: blocks until a captured block is
+ * available and returns false once the capture is complete and drained. */
+static bool stt_record_read(void *opaque, uint8_t *buffer, size_t capacity,
+                            size_t *received)
+{
+    stt_capture_t *ctx = (stt_capture_t *)opaque;
+    for (;;) {
+        if (ctx->abort) return false;
+        const size_t taken = stt_ring_pop(&ctx->ring, buffer, capacity);
+        if (taken != 0U) {
+            *received = taken;
+            return true;
+        }
+        if (ctx->done) return false;
+        vTaskDelay(pdMS_TO_TICKS(STT_RECORD_RING_WAIT_MS));
+    }
+}
+
+/* Upload worker: waits for the first 100 ms (or for an early end), streams the
+ * ring to the provider, publishes the transcript and frees the shared state
+ * only after the capture task has left the ring. */
+static void stt_record_net(void *argument)
+{
+    stt_capture_t *ctx = (stt_capture_t *)argument;
+    while (!ctx->done && ctx->captured < STT_RECORD_MIN_SEND_BYTES) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    char *text = NULL;
     int upstream_status = 0;
-    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
-    if (error == NULL && text == NULL) error = "memory";
-    if (error == NULL) {
-        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-        s_record.captured = (unsigned)captured;
-        s_record.state = STT_RECORD_TRANSCRIBING;
-        (void)xSemaphoreGive(s_record_lock);
-        ykv_wav_write_header(arena, (uint32_t)captured);
-        stt_buffer_read_t reader = {
-            .data = arena,
-            .length = captured + YKV_WAV_HEADER_BYTES,
-            .offset = 0U,
-        };
-        const esp_err_t result = ykv_stt_test_transcribe(
-            config, allow, reader.length, stt_buffer_read, &reader, text,
-            APP_CONFIG_TEXT_MAX + 1U, &upstream_status);
-        if (result != ESP_OK) {
-            error = stt_upstream_error_name(upstream_status);
-            uart_bridge_logf("STT-REC: upstream failed err=%d status=%d",
-                             (int)result, upstream_status);
+    size_t pcm_bytes = 0U;
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    if (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES) {
+        text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+        if (text == NULL) {
+            result = ESP_ERR_NO_MEM;
+        } else {
+            result = ykv_stt_test_transcribe_stream(
+                ctx->config, ctx->allow_insecure, stt_record_read, ctx, text,
+                APP_CONFIG_TEXT_MAX + 1U, &upstream_status, &pcm_bytes);
         }
     }
-    memset(arena, 0, YKV_WAV_HEADER_BYTES + pcm_bytes);
-    free(arena);
-    ykv_llm_test_wipe(config);
-    free(config);
-
-    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    s_record.captured = (unsigned)captured;
-    s_record.upstream_status = upstream_status;
-    s_record.error = error;
-    if (error == NULL) {
-        const size_t length = strlen(text);
-        memcpy(s_record.text, text, length + 1U);
-        s_record.state = STT_RECORD_DONE;
-    } else {
-        s_record.text[0] = '\0';
-        s_record.state = STT_RECORD_FAILED;
+    const bool failed = result != ESP_OK;
+    if (failed) {
+        /* Stop the capture before publishing: the capture task checks abort
+         * under the same lock, so it cannot overwrite the error state. */
+        ctx->abort = true;
+        s_record_stop = true;
+        uart_bridge_logf("STT-REC: upstream failed err=%d status=%d pcm=%u",
+                         (int)result, upstream_status, (unsigned)pcm_bytes);
     }
-    (void)xSemaphoreGive(s_record_lock);
+    if (text != NULL || result == ESP_ERR_NO_MEM) {
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        /* Checked under the lock: the capture task sets this flag before it
+         * publishes `no_speech`/`too_short`, and that error must win over a
+         * transcript the provider produced for a clip we are discarding. */
+        if (!ctx->capture_failed) {
+            s_record.captured = (unsigned)pcm_bytes;
+            s_record.elapsed_ms = (unsigned)pcm_bytes / STT_RECORD_BYTES_PER_MS;
+            s_record.upstream_status = upstream_status;
+            if (!failed) {
+                const size_t length = strlen(text);
+                memcpy(s_record.text, text, length + 1U);
+                s_record.error = NULL;
+                s_record.state = STT_RECORD_DONE;
+            } else {
+                s_record.text[0] = '\0';
+                s_record.error = result == ESP_ERR_NO_MEM
+                    ? "memory" : stt_upstream_error_name(upstream_status);
+                s_record.state = STT_RECORD_FAILED;
+            }
+        }
+        (void)xSemaphoreGive(s_record_lock);
+    }
+    (void)xSemaphoreTake(ctx->capture_done, portMAX_DELAY);
     if (text != NULL) {
         memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
         free(text);
     }
+    stt_ring_free(&ctx->ring);
+    ykv_llm_test_wipe(ctx->config);
+    free(ctx->config);
+    vSemaphoreDelete(ctx->capture_done);
+    free(ctx);
+    vTaskDelete(NULL);
+}
+
+static void stt_record_fail(const char *error)
+{
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_record.error = error;
+    s_record.text[0] = '\0';
+    s_record.state = STT_RECORD_FAILED;
+    (void)xSemaphoreGive(s_record_lock);
+}
+
+static void stt_record_worker(void *argument)
+{
+    stt_capture_t *ctx = (stt_capture_t *)argument;
+    if (!stt_ring_init(&ctx->ring, STT_RECORD_RING_BYTES)) {
+        stt_record_fail("memory");
+        ykv_llm_test_wipe(ctx->config);
+        free(ctx->config);
+        free(ctx);
+        vTaskDelete(NULL);
+        return;
+    }
+    ctx->capture_done = xSemaphoreCreateBinary();
+    if (ctx->capture_done == NULL ||
+        /* One step below the capture task so a block is always taken before
+         * the uploader resumes; the uploader blocks on the socket, not on CPU. */
+        xTaskCreate(stt_record_net, "stt_net", STT_RECORD_NET_STACK, ctx, 4,
+                    NULL) != pdPASS) {
+        if (ctx->capture_done != NULL) vSemaphoreDelete(ctx->capture_done);
+        stt_ring_free(&ctx->ring);
+        stt_record_fail("memory");
+        ykv_llm_test_wipe(ctx->config);
+        free(ctx->config);
+        free(ctx);
+        vTaskDelete(NULL);
+        return;
+    }
+    uint8_t destination[AUDIO_PRODUCT_PCM_BYTES];
+    size_t length = 0U;
+    const esp_err_t capture = audio_product_capture_pcm(
+        destination, &length, sizeof(destination), STT_RECORD_MAX_MS,
+        STT_RECORD_SLOT, &s_record_stop, stt_record_block, NULL, ctx);
+    const char *error = NULL;
+    if (capture != ESP_OK) {
+        error = capture == ESP_ERR_INVALID_STATE ? "audio_unavailable"
+                                                 : "capture_failed";
+    } else if (ctx->ended == STT_RECORD_END_NO_SPEECH) {
+        error = "no_speech";
+    } else if (ctx->captured < STT_RECORD_MIN_SEND_BYTES) {
+        error = "too_short";
+    }
+    uart_bridge_logf(
+        "STT-REC: ms=%u captured=%u peak=%d level_max=%d noise=%d speech=%u "
+        "dropped=%u ended=%d result=%d",
+        (unsigned)(ctx->captured / STT_RECORD_BYTES_PER_MS),
+        (unsigned)ctx->captured, ctx->peak, ctx->max_level, ctx->noise,
+        ctx->speech ? 1U : 0U, (unsigned)ctx->dropped, (int)ctx->ended,
+        (int)capture);
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_record.captured = ctx->captured;
+    s_record.elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
+    s_record.dropped = ctx->dropped;
+    s_record.speech = ctx->speech;
+    if (error != NULL) {
+        ctx->capture_failed = true;
+        s_record.error = error;
+        s_record.text[0] = '\0';
+        s_record.state = STT_RECORD_FAILED;
+    } else if (!ctx->abort) {
+        s_record.state = STT_RECORD_TRANSCRIBING;
+    }
+    (void)xSemaphoreGive(s_record_lock);
+    ctx->done = true;
+    if (error != NULL) {
+        ctx->abort = true;
+        s_record_stop = true;
+    }
+    (void)xSemaphoreGive(ctx->capture_done);
     vTaskDelete(NULL);
 }
 
@@ -997,47 +1237,31 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
         free(config);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
-    /* Largest block on this board is ~110 KiB; shorten the recording instead of
-     * failing when a 3 s buffer does not fit. */
-    unsigned duration_ms = STT_RECORD_DEFAULT_MS;
-    uint8_t *arena = NULL;
-    while (duration_ms >= STT_RECORD_MIN_MS) {
-        const size_t pcm = (size_t)duration_ms * STT_RECORD_BYTES_PER_MS;
-        arena = (uint8_t *)malloc(YKV_WAV_HEADER_BYTES + pcm);
-        if (arena != NULL) break;
-        duration_ms -= STT_RECORD_STEP_MS;
-    }
-    if (arena == NULL) {
+    stt_capture_t *ctx = (stt_capture_t *)calloc(1U, sizeof(*ctx));
+    if (ctx == NULL) {
         ykv_llm_test_wipe(config);
         free(config);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
-    stt_record_job_t *job = (stt_record_job_t *)malloc(sizeof(*job));
-    if (job == NULL) {
-        free(arena);
-        ykv_llm_test_wipe(config);
-        free(config);
-        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
-    }
-    job->arena = arena;
-    job->duration_ms = duration_ms;
-    job->allow_insecure = allow;
-    job->config = config;
+    ctx->config = config;
+    ctx->allow_insecure = allow;
+    ctx->noise = STT_RECORD_NOISE_START;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_record.state = STT_RECORD_CAPTURING;
-    s_record.duration_ms = duration_ms;
     s_record.captured = 0U;
+    s_record.elapsed_ms = 0U;
+    s_record.dropped = 0U;
+    s_record.speech = false;
     s_record.upstream_status = 0;
     s_record.error = NULL;
     s_record.text[0] = '\0';
     s_record_stop = false;
     (void)xSemaphoreGive(s_record_lock);
-    if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, job, 5,
+    if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, ctx, 5,
                     NULL) != pdPASS) {
-        free(job);
-        free(arena);
         ykv_llm_test_wipe(config);
         free(config);
+        free(ctx);
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         s_record.state = STT_RECORD_IDLE;
         (void)xSemaphoreGive(s_record_lock);
@@ -1045,7 +1269,8 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     }
     char json[96];
     (void)snprintf(json, sizeof(json),
-                   "{\"ok\":true,\"state\":\"capturing\",\"ms\":%u}", duration_ms);
+                   "{\"ok\":true,\"state\":\"capturing\",\"max_ms\":%u}",
+                   STT_RECORD_MAX_MS);
     return send_json(request, "202 Accepted", json);
 }
 
@@ -1069,8 +1294,10 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const stt_record_state_t state = s_record.state;
-    const unsigned duration_ms = s_record.duration_ms;
     const unsigned captured = s_record.captured;
+    const unsigned elapsed_ms = s_record.elapsed_ms;
+    const unsigned dropped = s_record.dropped;
+    const bool speech = s_record.speech;
     const int upstream_status = s_record.upstream_status;
     const char *error = s_record.error;
     if (state == STT_RECORD_DONE) {
@@ -1113,18 +1340,25 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     }
     memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
     free(text);
-    char json[160];
+    char json[192];
     if (state == STT_RECORD_FAILED) {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\",\"status\":%d,\"ms\":%u}",
                        error != NULL ? error : "request_failed", upstream_status,
-                       duration_ms);
+                       captured / STT_RECORD_BYTES_PER_MS);
+    } else if (state == STT_RECORD_CAPTURING) {
+        (void)snprintf(json, sizeof(json),
+                       "{\"state\":\"capturing\",\"ok\":true,\"max_ms\":%u,"
+                       "\"elapsed_ms\":%u,\"speech\":%s,\"dropped\":%u}",
+                       STT_RECORD_MAX_MS, elapsed_ms,
+                       speech ? "true" : "false", dropped);
+    } else if (state == STT_RECORD_TRANSCRIBING) {
+        (void)snprintf(json, sizeof(json),
+                       "{\"state\":\"transcribing\",\"ok\":true,\"ms\":%u,\"captured\":%u}",
+                       captured / STT_RECORD_BYTES_PER_MS, captured);
     } else {
         (void)snprintf(json, sizeof(json),
-                       "{\"state\":\"%s\",\"ok\":true,\"ms\":%u,\"captured\":%u}",
-                       state == STT_RECORD_CAPTURING ? "capturing" :
-                       state == STT_RECORD_TRANSCRIBING ? "transcribing" : "idle",
-                       duration_ms, captured);
+                       "{\"state\":\"idle\",\"ok\":true,\"ms\":0,\"captured\":0}");
     }
     return send_json(request, "200 OK", json);
 }

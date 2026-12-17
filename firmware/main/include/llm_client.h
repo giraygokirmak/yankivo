@@ -51,6 +51,18 @@ esp_err_t ykv_stt_test_transcribe(
                        size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out);
 
+/* Streaming variant for a capture whose final length is unknown when the
+ * request starts: the multipart body is chunked and the WAV header declares
+ * 0xFFFFFFFF sizes. read_pcm() blocks for the next PCM block and returns false
+ * when the capture has ended. pcm_bytes_out receives the streamed PCM length
+ * even when the upstream call fails. */
+esp_err_t ykv_stt_test_transcribe_stream(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
+                     size_t *received),
+    void *read_ctx, char *text, size_t text_size, int *status_out,
+    size_t *pcm_bytes_out);
+
 esp_err_t ykv_tts_test_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
     const char *input, int *status_out,

@@ -517,6 +517,154 @@ esp_err_t ykv_stt_test_transcribe(
     return result;
 }
 
+#define YKV_STT_STREAM_CHUNK 2048U
+
+/* One HTTP/1.1 chunk: hex length, payload, CRLF. esp_http_client_open(client,
+ * -1) selects Transfer-Encoding: chunked but does not frame writes, so the
+ * framing is emitted here. */
+static esp_err_t write_chunk(esp_http_client_handle_t client,
+                             const uint8_t *data, size_t length)
+{
+    char prefix[16];
+    const int n = snprintf(prefix, sizeof(prefix), "%x\r\n", (unsigned)length);
+    if (n <= 0 || (size_t)n >= sizeof(prefix)) return ESP_ERR_INVALID_SIZE;
+    esp_err_t result = write_all(client, (const uint8_t *)prefix, (size_t)n);
+    if (result == ESP_OK && length != 0U) {
+        result = write_all(client, data, length);
+    }
+    if (result == ESP_OK) {
+        result = write_all(client, (const uint8_t *)"\r\n", 2U);
+    }
+    return result;
+}
+
+/* Same multipart request as ykv_stt_test_transcribe(), but the PCM length is
+ * not known before the capture ends: the body is uploaded with chunked
+ * transfer encoding and a WAV header whose size fields are the conventional
+ * 0xFFFFFFFF "read to EOF" marker. read_pcm() blocks until the next block is
+ * captured and returns false once the capture is complete. */
+esp_err_t ykv_stt_test_transcribe_stream(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
+                     size_t *received),
+    void *read_ctx, char *text, size_t text_size, int *status_out,
+    size_t *pcm_bytes_out)
+{
+    if (status_out != NULL) *status_out = 0;
+    if (pcm_bytes_out != NULL) *pcm_bytes_out = 0U;
+    if (text != NULL && text_size > 0U) text[0] = '\0';
+    if (config == NULL || read_pcm == NULL || text == NULL || text_size < 2U ||
+        !ykv_stt_test_config_valid(config, allow_insecure_http)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char head[1024];
+    size_t head_length = 0U;
+    for (size_t i = 0U; i < 3U; ++i) {
+        const size_t n = ykv_json_append_stt_part(
+            head + head_length, sizeof(head) - head_length, i, NULL, 0U,
+            config->model_id, config->language);
+        if (n == 0U) return ESP_ERR_INVALID_SIZE;
+        head_length += n;
+    }
+    /* The file part continues with the 44-byte WAV header; part 3 in the
+     * buffered call carries the header and PCM together. */
+    if (sizeof(head) - head_length < YKV_WAV_HEADER_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ykv_wav_write_streaming_header((uint8_t *)head + head_length);
+    head_length += YKV_WAV_HEADER_BYTES;
+    char tail[128];
+    const size_t tail_length = ykv_json_append_stt_part(
+        tail, sizeof(tail), YKV_STT_MULTIPART_PARTS - 1U, NULL, 0U,
+        config->model_id, config->language);
+    if (tail_length == 0U) return ESP_ERR_INVALID_SIZE;
+    char content_type[72];
+    (void)snprintf(content_type, sizeof(content_type),
+                   "multipart/form-data; boundary=%s",
+                   ykv_stt_multipart_boundary);
+    esp_http_client_handle_t client = NULL;
+    esp_err_t result = init_test_client(config, "/audio/transcriptions",
+                                        content_type, "application/json",
+                                        &client);
+    if (result == ESP_OK) result = esp_http_client_open(client, -1);
+    if (result == ESP_OK) {
+        result = write_chunk(client, (const uint8_t *)head, head_length);
+    }
+    uint8_t *buffer = NULL;
+    size_t pcm_bytes = 0U;
+    if (result == ESP_OK) {
+        buffer = (uint8_t *)malloc(YKV_STT_STREAM_CHUNK);
+        if (buffer == NULL) {
+            result = ESP_ERR_NO_MEM;
+        } else {
+            for (;;) {
+                size_t received = 0U;
+                if (!read_pcm(read_ctx, buffer, YKV_STT_STREAM_CHUNK,
+                              &received)) {
+                    break;
+                }
+                if (received == 0U) break;
+                if (received > YKV_STT_STREAM_CHUNK ||
+                    pcm_bytes > YKV_STT_TEST_MAX_WAV_BYTES -
+                                     YKV_WAV_HEADER_BYTES - received) {
+                    result = ESP_ERR_INVALID_SIZE;
+                    break;
+                }
+                result = write_chunk(client, buffer, received);
+                if (result != ESP_OK) break;
+                pcm_bytes += received;
+            }
+        }
+    }
+    if (buffer != NULL) {
+        memset(buffer, 0, YKV_STT_STREAM_CHUNK);
+        free(buffer);
+    }
+    if (result == ESP_OK) {
+        result = write_chunk(client, (const uint8_t *)tail, tail_length);
+    }
+    if (result == ESP_OK) {
+        static const char final_chunk[] = "0\r\n\r\n";
+        result = write_all(client, (const uint8_t *)final_chunk,
+                           sizeof(final_chunk) - 1U);
+    }
+    if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        result = ESP_ERR_HTTP_FETCH_HEADER;
+    }
+    uint8_t *response = NULL;
+    size_t response_length = 0U;
+    if (result == ESP_OK) {
+        const int status = esp_http_client_get_status_code(client);
+        if (status_out != NULL) *status_out = status;
+        if (status < 200 || status >= 300) result = HTTP_STATUS_ERROR;
+    }
+    if (result == ESP_OK) {
+        response = (uint8_t *)malloc(YKV_STT_RESPONSE_MAX + 1U);
+        if (response == NULL) {
+            result = ESP_ERR_NO_MEM;
+        } else {
+            result = read_response(client, response, YKV_STT_RESPONSE_MAX,
+                                   &response_length);
+        }
+    }
+    if (client != NULL) {
+        (void)esp_http_client_close(client);
+        (void)esp_http_client_cleanup(client);
+    }
+    if (pcm_bytes_out != NULL) *pcm_bytes_out = pcm_bytes;
+    if (result == ESP_OK &&
+        !ykv_json_extract_stt_text((const char *)response, response_length,
+                                   text, text_size)) {
+        result = HTTP_STATUS_ERROR;
+    }
+    if (result != ESP_OK) text[0] = '\0';
+    if (response != NULL) {
+        memset(response, 0, YKV_STT_RESPONSE_MAX + 1U);
+        free(response);
+    }
+    return result;
+}
+
 esp_err_t ykv_tts_test_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
     const char *input, int *status_out,

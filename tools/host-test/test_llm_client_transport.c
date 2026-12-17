@@ -6,6 +6,7 @@
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "json_protocol.h"
+#include "wav.h"
 #include "esp_http_client.h"
 
 #include <stdbool.h>
@@ -230,6 +231,51 @@ static const uint8_t *find_bytes(const uint8_t *haystack, size_t haystack_length
     return NULL;
 }
 
+/* Decode an HTTP/1.1 chunked body. Returns the decoded length, 0 on a framing
+ * error; terminated is set when the zero-length final chunk is present. */
+static size_t decode_chunked(const uint8_t *body, size_t length,
+                             uint8_t *output, size_t capacity, bool *terminated)
+{
+    size_t input = 0U;
+    size_t used = 0U;
+    *terminated = false;
+    while (input < length) {
+        size_t size = 0U;
+        bool digits = false;
+        for (;;) {
+            if (input >= length) return 0U;
+            const char c = (char)body[input++];
+            if (c == '\r') {
+                if (input >= length || body[input] != '\n') return 0U;
+                ++input;
+                break;
+            }
+            unsigned digit = 0U;
+            if (c >= '0' && c <= '9') digit = (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') digit = (unsigned)(c - 'A' + 10);
+            else return 0U;
+            size = size * 16U + digit;
+            digits = true;
+        }
+        if (!digits) return 0U;
+        if (size == 0U) {
+            *terminated = true;
+            return used;
+        }
+        if (size > length - input || size > capacity - used) return 0U;
+        memcpy(output + used, body + input, size);
+        used += size;
+        input += size;
+        if (input + 2U > length || body[input] != '\r' ||
+            body[input + 1U] != '\n') {
+            return 0U;
+        }
+        input += 2U;
+    }
+    return 0U;
+}
+
 void setUp(void) { reset_client(); }
 void tearDown(void) {}
 
@@ -331,6 +377,103 @@ static void test_stt_stops_after_audio_read_failure(void)
     TEST_ASSERT_EQUAL_STRING("", text);
 }
 
+/* The streamed capture has no final length when the request starts: the body
+ * must use chunked transfer encoding and a WAV header with unknown sizes, yet
+ * still carry the same multipart fields and closing boundary. */
+static void test_stt_stream_chunked_unknown_length(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    wav_reader_t reader = {s_wav, sizeof(s_wav), 0U, 0U, 0U};
+    s_client.response = "{\"text\":\"stream\"}";
+    s_client.response_length = strlen(s_client.response);
+    char text[64];
+    int status = 0;
+    size_t pcm_bytes = 0U;
+
+    const esp_err_t result = ykv_stt_test_transcribe_stream(
+        &config, true, read_wav, &reader, text, sizeof(text), &status,
+        &pcm_bytes);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_STRING("stream", text);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(sizeof(s_wav), reader.position);
+    TEST_ASSERT_EQUAL_UINT(sizeof(s_wav), pcm_bytes);
+    TEST_ASSERT_TRUE(s_client.opened);
+    TEST_ASSERT_TRUE(s_client.closed);
+    TEST_ASSERT_EQUAL_INT(-1, s_client.open_length);
+    TEST_ASSERT_EQUAL_STRING("http://192.168.2.10:5151/v1/audio/transcriptions",
+                             s_client.url);
+    TEST_ASSERT_EQUAL_STRING("/stt-test-token", find_header("Authorization"));
+    char expected_type[72];
+    (void)snprintf(expected_type, sizeof(expected_type),
+                   "multipart/form-data; boundary=%s", ykv_stt_multipart_boundary);
+    TEST_ASSERT_EQUAL_STRING(expected_type, find_header("Content-Type"));
+
+    uint8_t payload[2048];
+    bool terminated = false;
+    const size_t payload_length = decode_chunked(
+        s_client.body, s_client.body_written, payload, sizeof(payload),
+        &terminated);
+    TEST_ASSERT_TRUE(terminated);
+    TEST_ASSERT_TRUE(payload_length > 0U);
+
+    char head[1024];
+    size_t head_length = 0U;
+    for (size_t i = 0U; i < 3U; ++i) {
+        head_length += ykv_json_append_stt_part(
+            head + head_length, sizeof(head) - head_length, i, NULL, 0U,
+            "openai/whisper-large-v3", "tr");
+    }
+    uint8_t streaming[YKV_WAV_HEADER_BYTES];
+    ykv_wav_write_streaming_header(streaming);
+    TEST_ASSERT_EQUAL_MEMORY(streaming, payload + head_length,
+                             YKV_WAV_HEADER_BYTES);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, payload[head_length + 4U]);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, payload[head_length + 7U]);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, payload[head_length + 40U]);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, payload[head_length + 43U]);
+    TEST_ASSERT_EQUAL_MEMORY(s_wav, payload + head_length + YKV_WAV_HEADER_BYTES,
+                             sizeof(s_wav));
+    char tail[128];
+    const size_t tail_length = ykv_json_append_stt_part(
+        tail, sizeof(tail), YKV_STT_MULTIPART_PARTS - 1U, NULL, 0U,
+        "openai/whisper-large-v3", "tr");
+    TEST_ASSERT_EQUAL_UINT(head_length + YKV_WAV_HEADER_BYTES + sizeof(s_wav) +
+                               tail_length,
+                           payload_length);
+    TEST_ASSERT_EQUAL_MEMORY(tail, payload + payload_length - tail_length,
+                             tail_length);
+}
+
+static void test_stt_stream_reports_upstream_status(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    wav_reader_t reader = {s_wav, sizeof(s_wav), 0U, 0U, 0U};
+    s_client.response = "{\"text\":\"\"}";
+    s_client.response_length = strlen(s_client.response);
+    s_client.status = 502;
+    char text[64] = "previous";
+    int status = 0;
+    size_t pcm_bytes = 0U;
+
+    const esp_err_t result = ykv_stt_test_transcribe_stream(
+        &config, true, read_wav, &reader, text, sizeof(text), &status,
+        &pcm_bytes);
+
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(502, status);
+    TEST_ASSERT_EQUAL_STRING("", text);
+    TEST_ASSERT_EQUAL_UINT(sizeof(s_wav), pcm_bytes);
+    bool terminated = false;
+    uint8_t payload[2048];
+    (void)decode_chunked(s_client.body, s_client.body_written, payload,
+                         sizeof(payload), &terminated);
+    TEST_ASSERT_TRUE(terminated);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -338,5 +481,7 @@ int main(void)
     RUN_TEST(test_stt_upstream_status_is_reported);
     RUN_TEST(test_stt_rejects_bad_wav_length);
     RUN_TEST(test_stt_stops_after_audio_read_failure);
+    RUN_TEST(test_stt_stream_chunked_unknown_length);
+    RUN_TEST(test_stt_stream_reports_upstream_status);
     return UNITY_END();
 }
