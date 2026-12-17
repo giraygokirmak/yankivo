@@ -79,7 +79,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
 <fieldset id="stt-test"><legend>STT test paneli (OpenAI uyumlu /v1)</legend>
-<p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir.</p>
+<p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonundan 1–3 saniyelik bir kayıt alıp aynı endpoint’e gönderir.</p>
 <label for="stt-url">Temel URL (/v1 ile bitmeli)</label><input id="stt-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
 <label for="stt-model">Model</label><input id="stt-model" maxlength="64" autocomplete="off">
 <label for="stt-language">Dil</label><input id="stt-language" class="small" maxlength="8" value="tr" autocomplete="off">
@@ -89,7 +89,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
 <div><button type="button" id="stt-save">STT ayarlarını kaydet</button><button type="button" id="stt-clear">Ayarları temizle</button></div>
 <div id="stt-save-status" class="muted" role="status"></div>
-<div><button type="button" id="stt-record">Kaydı başlat</button></div>
+<div><button type="button" id="stt-record">Kaydı başlat</button><button type="button" id="stt-device-record">Voice HAT mikrofonundan kaydet (slot 0)</button></div>
 <div id="stt-request-status" class="muted" role="status"></div>
 <label for="stt-response">Transkripsiyon</label><div id="stt-response" class="muted" role="log"></div>
 </fieldset>
@@ -469,6 +469,34 @@ async function recordedToWav(blob){
   return encodeWav16(out,rate);
  }finally{try{await ctx.close();}catch(_){}}
 }
+function sttError(v,r){
+ if(v.error==='sta_down')return Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
+ if(v.error==='not_configured')return Error('Önce STT endpoint ayarlarını kaydedin.');
+ if(v.error==='audio_unavailable')return Error('Cihaz ses yakalama arabelleği ayrılamadı; mikrofon kullanılamıyor.');
+ if(v.error==='capture_failed')return Error('Cihaz mikrofonundan kayıt alınamadı.');
+ if(v.error==='upstream_status')return Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
+ if(v.error==='invalid_response')return Error('Sağlayıcı yanıtı transkripsiyon olarak ayrıştırılamadı.');
+ if(v.error==='request_failed')return Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
+ if(v.error==='invalid_wav')return Error('Kayıt geçerli WAV olarak algılanmadı.');
+ if(v.error==='too_large')return Error('Kayıt cihaz için çok büyük.');
+ return Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+}
+$('stt-device-record').addEventListener('click',async()=>{
+ const button=$('stt-device-record');
+ if(!button){return;}
+ button.disabled=true;
+ $('stt-response').textContent='';
+ sttStatus('Voice HAT slot 0 mikrofonundan kayıt alınıyor ve STT’ye gönderiliyor…');
+ try{
+  const r=await fetch('/api/stt-test/record',{method:'POST'});
+  let v={};try{v=await r.json();}catch(_){}
+  if(!r.ok||!v.ok)throw sttError(v,r);
+  $('stt-response').textContent=text(v.text);
+  const seconds=(Number(v.ms||0)/1000).toFixed(2);
+  sttStatus('Transkripsiyon alındı (HTTP '+v.status+', '+seconds+' s kayıt).');
+ }catch(e){sttStatus('STT isteği başarısız: '+e.message,true);}
+ finally{button.disabled=false;}
+});
 $('stt-record').addEventListener('click',async()=>{
  const button=$('stt-record');
  if(sttRecorder){try{sttRecorder.stop();}catch(_){}return;}
@@ -499,16 +527,7 @@ $('stt-record').addEventListener('click',async()=>{
     $('stt-response').textContent='';
     const r=await fetch('/api/stt-test/request',{method:'POST',headers:{'Content-Type':'audio/wav'},body:wav});
     let v={};try{v=await r.json();}catch(_){}
-    if(!r.ok||!v.ok){
-     if(v.error==='sta_down')throw Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
-     if(v.error==='not_configured')throw Error('Önce STT endpoint ayarlarını kaydedin.');
-     if(v.error==='upstream_status')throw Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
-     if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı transkripsiyon olarak ayrıştırılamadı.');
-     if(v.error==='request_failed')throw Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
-     if(v.error==='invalid_wav')throw Error('Kayıt geçerli WAV olarak algılanmadı.');
-     if(v.error==='too_large')throw Error('Kayıt cihaz için çok büyük.');
-     throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
-    }
+    if(!r.ok||!v.ok)throw sttError(v,r);
     $('stt-response').textContent=text(v.text);
     sttStatus('Transkripsiyon alındı (HTTP '+v.status+').');
    }catch(e){sttStatus('STT isteği başarısız: '+e.message,true);}

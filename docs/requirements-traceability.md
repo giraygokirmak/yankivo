@@ -538,3 +538,35 @@ STT transport evidence on the flashed device (2026-12-17):
   context (HTTPS or `http://localhost`), so the plain-HTTP LAN portal cannot record. These are
   command-level device transport/upstream observations. No acoustic measurement exists, and full
   product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
+
+Device-microphone STT increment (2026-12-17): the STT test panel gained a second action,
+`Voice HAT mikrofonundan kaydet (slot 0)`, next to the browser recorder. It needs no secure
+context and therefore also works from the plain-HTTP LAN portal.
+
+- New endpoint `POST /api/stt-test/record` (no request body) loads the stored `stttest` record,
+  refuses with `sta_down`/`not_configured` exactly like `/api/stt-test/request`, and then captures
+  mono PCM16 at the driver's 16 kHz output rate through `audio_product_capture_pcm()` with
+  slot `0`. Because the 192 KiB boot arena does not fit, each request allocates its own
+  WAV buffer: 3 s (96,000 PCM bytes) first, retried at 500 ms steps down to 1 s while malloc
+  fails. The buffer is zeroed and freed before the JSON response is sent, and a single serial
+  line reports duration, captured bytes, peak and mean absolute amplitude plus the capture result
+  so a silent or dead microphone path is distinguishable from a transport failure.
+- The recording is wrapped with `ykv_wav_write_header()` and handed to the same
+  `ykv_stt_test_transcribe()` path as the browser upload through a memory reader, so model,
+  language, timeout, stored `Authorization` value and the `upstream_status`/`invalid_response`/
+  `request_failed` error mapping are shared. Success returns
+  `{"ok":true,"status":200,"ms":<record_ms>,"text":"..."}`.
+- Only one capture can run at a time: the audio session mutex serialises this endpoint with
+  playback, so a second press waits instead of interleaving I2S traffic.
+- Evidence on the flashed device (`firmware_version` `7502972-dirty`, real upstream
+  `http://192.168.2.10:5151/v1`, `openai/whisper-large-v3`, `tr`): capture always reported
+  `captured=96000 result=0`, and five of six `curl`-triggered requests returned
+  `{"ok":true,"status":200,"ms":3000,...}` in 5.5-6.7 s with short Turkish transcriptions
+  (`" Evet."` three times, `" Tamam."`, `" ne gerekli? E-kitabı"`); the one failure was a 502
+  `request_failed` after 6.2 s on the same flaky Wi-Fi path described above. Numeric levels were
+  `peak=1961 mean=89` and `peak=2077 mean=59` on a quiet room, i.e. a weak but non-zero signal.
+- Limits: a 3 s capture adds ~3 s to the request and holds one of the four `httpd` sockets for the
+  whole capture-plus-upstream window; the level telemetry has not yet been paired with a
+  deliberate voice stimulus, so microphone gain, slot mapping and intelligibility remain open H1
+  questions. These are command-level observations only; no acoustic measurement exists and full
+  product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
