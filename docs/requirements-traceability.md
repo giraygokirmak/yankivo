@@ -520,8 +520,11 @@ STT transport evidence on the flashed device (2026-12-17):
 - Real upstream (`http://192.168.2.10:5151/v1`, `openai/whisper-large-v3`, `language=tr`,
   stored `Authorization` header preserved by posting an empty value): two `curl` uploads of a
   1.29 s 16 kHz mono `sentence.wav` (41,402 bytes) returned `{"ok":true,"status":200,"text":"
-  Merhaba."}` in 9.82 s (first, cold) and 2.68 s (repeat). No transcript, URL or header value is
-  logged by the firmware.
+  Merhaba."}` in 9.82 s (first, cold) and 2.68 s (repeat). On the committed build
+  (`firmware_version` `bac6f20`) a 3.7 s Windows SAPI WAV (161,846 bytes) returned
+  `{"ok":true,"status":200,"text":" Merhaba, bu laden bir SES testidir."}` in 3.35 s; the
+  misrecognised words are synthetic-voice quality, not a transport error. No transcript, URL or
+  header value is logged by the firmware.
 - Earlier 40 KB uploads stalled at ~10,240 bytes with `ESP_ERR_HTTP_WRITE_DATA` on the device and
   TCP connect attempts sometimes expired after 10 s. Repeated runs showed this was a Wi-Fi path
   problem, not a buffer-size problem: with the laptop moved from the 5 GHz `bride` BSSID to the
