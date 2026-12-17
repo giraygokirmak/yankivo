@@ -570,3 +570,35 @@ context and therefore also works from the plain-HTTP LAN portal.
   deliberate voice stimulus, so microphone gain, slot mapping and intelligibility remain open H1
   questions. These are command-level observations only; no acoustic measurement exists and full
   product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
+
+Stoppable device recording and portal freeze fix (2026-12-17): the device button blocked in the
+single-threaded HTTP server task for the whole capture plus provider round trip (up to `timeout_s`),
+so the page could not be used while a recording or transcription was in flight and the recording
+could not be stopped early.
+
+- New routes `POST /api/stt-test/record/start` (202, config validated up front, arena allocated and
+  a 12288-byte-stack worker task created), `POST /api/stt-test/record/stop` (202, sets the stop
+  flag; 409 `not_recording` when nothing is capturing) and `GET /api/stt-test/record/status`
+  (`capturing`/`transcribing`/`done`/`error`/`idle`). `POST /api/stt-test/record` is gone.
+- `audio_product_capture_pcm()` takes a `volatile const bool *stop`; the loop checks it before each
+  10 ms block, so a stop ends the capture at the last stolen block. Recordings shorter than
+  100 ms of PCM fail with `too_short`; otherwise the actual captured length is what gets uploaded
+  and reported as `ms`.
+- The panel button toggles: the first press starts and changes the label to
+  `Kaydı durdur ve gönder`, the second press stops early; the page polls the status route every
+  400 ms, fills `#stt-response` exactly like the browser flow, and treats an `error` state with
+  the same messages. A page reload reattaches to a recording in progress.
+- Heap corruption fixed in `ykv_stt_test_transcribe()`: the response buffer was moved to a
+  dedicated `YKV_STT_RESPONSE_MAX` (8 KiB, because the 16 KiB LLM cap did not fit beside the
+  capture arena and failed with `ESP_ERR_NO_MEM`) while the wipe still used the 16 KiB size,
+  writing 8 KiB past the buffer. Sporadic reboots during earlier STT runs (including a 117 KiB
+  browser upload) matched this overflow; after the fix a 117,536-byte upload returns
+  `{"ok":true,"status":200,"text":" Merhaba, Kisa Test."}` in 4.2 s and the device stays up.
+- Device evidence (`firmware_version` `6a42285-dirty`, real upstream): `start` returned 202 in
+  0.10-0.20 s; `/api/diagnostics` answered in 0.09-0.19 s while capturing (previously blocked for
+  the whole request); stop at ~1.3 s produced `{"state":"done","ok":true,"status":200,"ms":1330,
+  "text":" ..."}`; a second stop returned 409 `not_recording`; an untouched capture auto-stopped at
+  3000 ms with `"ms":3000`; three consecutive auto-stop runs all ended `done`. Heap during capture
+  was ~48 KiB free (96 KiB arena plus 12 KiB task stack).
+- Host suites remain 8/8 PASS. These are command-level results only; no acoustic measurement
+  exists and full product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.

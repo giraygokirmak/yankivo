@@ -90,7 +90,9 @@ esp_err_t audio_init(void);
 typedef bool (*audio_product_block_fn)(const int16_t *samples160, void *ctx);
 esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     size_t capacity, unsigned duration_ms,
-                                    unsigned slot, audio_product_block_fn callback,
+                                    unsigned slot,
+                                    volatile const bool *stop,
+                                    audio_product_block_fn callback,
                                     void (*raw_block)(const uint8_t *, size_t, void *),
                                     void *ctx);
 esp_err_t audio_playback_start(void);

@@ -805,19 +805,56 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 }
 
 /* Voice HAT STT capture: slot 0 only, 16 kHz PCM16 mono. The 192 KiB boot arena
- * is unavailable on this board, so a short recording is allocated per request,
- * streamed to the provider and wiped before the response is sent. */
+ * is unavailable on this board, so a short recording is allocated per request.
+ * Capture and transcription run in a worker task: the HTTP server task is
+ * single-threaded, and blocking it for the recording plus the provider round
+ * trip froze every other portal request (including the stop button). Start
+ * returns immediately, stop ends the recording early, and the page polls the
+ * status route until the transcript or an error is available. */
 #define STT_RECORD_DEFAULT_MS 3000U
 #define STT_RECORD_MIN_MS 1000U
 #define STT_RECORD_STEP_MS 500U
 #define STT_RECORD_BYTES_PER_MS 32U
+#define STT_RECORD_MIN_SEND_BYTES 3200U
 #define STT_RECORD_SLOT 0U
+/* audio_product_capture_pcm() keeps a ~4.3 KiB raw block on its stack, so this
+ * task needs at least as much headroom as the HTTP server task (12288) it
+ * replaces for this flow; a smaller stack overflows into the adjacent heap. */
+#define STT_RECORD_TASK_STACK 12288U
+
+typedef enum {
+    STT_RECORD_IDLE = 0,
+    STT_RECORD_CAPTURING,
+    STT_RECORD_TRANSCRIBING,
+    STT_RECORD_DONE,
+    STT_RECORD_FAILED,
+} stt_record_state_t;
+
+typedef struct {
+    stt_record_state_t state;
+    unsigned duration_ms;
+    unsigned captured;
+    int upstream_status;
+    const char *error;
+    char text[APP_CONFIG_TEXT_MAX + 1U];
+} stt_record_status_t;
+
+typedef struct {
+    uint8_t *arena;
+    unsigned duration_ms;
+    bool allow_insecure;
+    ykv_llm_test_config_t *config;
+} stt_record_job_t;
 
 typedef struct {
     const uint8_t *data;
     size_t length;
     size_t offset;
 } stt_buffer_read_t;
+
+static stt_record_status_t s_record;
+static SemaphoreHandle_t s_record_lock;
+static volatile bool s_record_stop;
 
 static bool stt_buffer_read(void *opaque, uint8_t *buffer, size_t capacity,
                             size_t *received)
@@ -835,17 +872,119 @@ static bool stt_buffer_read(void *opaque, uint8_t *buffer, size_t capacity,
     return true;
 }
 
-static esp_err_t stt_test_record_post(httpd_req_t *request)
+/* Mirrors send_upstream_error() so the status JSON uses the same names. */
+static const char *stt_upstream_error_name(int upstream_status)
+{
+    if (upstream_status >= 100 &&
+        (upstream_status < 200 || upstream_status >= 300)) {
+        return "upstream_status";
+    }
+    if (upstream_status >= 200 && upstream_status < 300) {
+        return "invalid_response";
+    }
+    return "request_failed";
+}
+
+static void stt_record_worker(void *argument)
+{
+    stt_record_job_t *job = (stt_record_job_t *)argument;
+    uint8_t *arena = job->arena;
+    ykv_llm_test_config_t *config = job->config;
+    const unsigned duration_ms = job->duration_ms;
+    const bool allow = job->allow_insecure;
+    const size_t pcm_bytes = (size_t)duration_ms * STT_RECORD_BYTES_PER_MS;
+    free(job);
+
+    size_t captured = 0U;
+    const esp_err_t capture = audio_product_capture_pcm(
+        arena + YKV_WAV_HEADER_BYTES, &captured, pcm_bytes, duration_ms,
+        STT_RECORD_SLOT, &s_record_stop, NULL, NULL, NULL);
+    /* Level telemetry only: peak and mean absolute sample amplitude show
+     * whether the selected microphone slot carried signal at all. */
+    const int16_t *pcm = (const int16_t *)(arena + YKV_WAV_HEADER_BYTES);
+    int peak = 0;
+    uint64_t magnitude = 0U;
+    const size_t samples = captured / 2U;
+    for (size_t i = 0U; i < samples; ++i) {
+        const int value = pcm[i];
+        const int absolute = value < 0 ? -value : value;
+        if (absolute > peak) peak = absolute;
+        magnitude += (uint64_t)absolute;
+    }
+    const char *error = NULL;
+    if (capture != ESP_OK) {
+        error = capture == ESP_ERR_INVALID_STATE ? "audio_unavailable"
+                                                 : "capture_failed";
+    } else if (captured < STT_RECORD_MIN_SEND_BYTES) {
+        error = "too_short";
+    }
+    uart_bridge_logf("STT-REC: ms=%u captured=%u peak=%d mean=%lu result=%d",
+                     duration_ms, (unsigned)captured, peak,
+                     (unsigned long)(samples ? magnitude / samples : 0U),
+                     (int)capture);
+
+    int upstream_status = 0;
+    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    if (error == NULL && text == NULL) error = "memory";
+    if (error == NULL) {
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        s_record.captured = (unsigned)captured;
+        s_record.state = STT_RECORD_TRANSCRIBING;
+        (void)xSemaphoreGive(s_record_lock);
+        ykv_wav_write_header(arena, (uint32_t)captured);
+        stt_buffer_read_t reader = {
+            .data = arena,
+            .length = captured + YKV_WAV_HEADER_BYTES,
+            .offset = 0U,
+        };
+        const esp_err_t result = ykv_stt_test_transcribe(
+            config, allow, reader.length, stt_buffer_read, &reader, text,
+            APP_CONFIG_TEXT_MAX + 1U, &upstream_status);
+        if (result != ESP_OK) {
+            error = stt_upstream_error_name(upstream_status);
+            uart_bridge_logf("STT-REC: upstream failed err=%d status=%d",
+                             (int)result, upstream_status);
+        }
+    }
+    memset(arena, 0, YKV_WAV_HEADER_BYTES + pcm_bytes);
+    free(arena);
+    ykv_llm_test_wipe(config);
+    free(config);
+
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_record.captured = (unsigned)captured;
+    s_record.upstream_status = upstream_status;
+    s_record.error = error;
+    if (error == NULL) {
+        const size_t length = strlen(text);
+        memcpy(s_record.text, text, length + 1U);
+        s_record.state = STT_RECORD_DONE;
+    } else {
+        s_record.text[0] = '\0';
+        s_record.state = STT_RECORD_FAILED;
+    }
+    (void)xSemaphoreGive(s_record_lock);
+    if (text != NULL) {
+        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(text);
+    }
+    vTaskDelete(NULL);
+}
+
+static esp_err_t stt_test_record_start_post(httpd_req_t *request)
 {
     if (!wifi_mgmt_sta_connected()) {
         return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
     }
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const stt_record_state_t state = s_record.state;
+    (void)xSemaphoreGive(s_record_lock);
+    if (state == STT_RECORD_CAPTURING || state == STT_RECORD_TRANSCRIBING) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
-    if (config == NULL || text == NULL) {
-        free(config);
-        free(text);
+    if (config == NULL) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     ykv_llm_test_defaults(config);
@@ -856,7 +995,6 @@ static esp_err_t stt_test_record_post(httpd_req_t *request)
         !ykv_stt_test_config_valid(config, allow)) {
         ykv_llm_test_wipe(config);
         free(config);
-        free(text);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
     /* Largest block on this board is ~110 KiB; shorten the recording instead of
@@ -872,91 +1010,123 @@ static esp_err_t stt_test_record_post(httpd_req_t *request)
     if (arena == NULL) {
         ykv_llm_test_wipe(config);
         free(config);
-        free(text);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
-    const size_t pcm_bytes = (size_t)duration_ms * STT_RECORD_BYTES_PER_MS;
-    size_t captured = 0U;
-    const esp_err_t capture = audio_product_capture_pcm(
-        arena + YKV_WAV_HEADER_BYTES, &captured, pcm_bytes, duration_ms,
-        STT_RECORD_SLOT, NULL, NULL, NULL);
-    /* Level telemetry only: peak and mean absolute sample amplitude show
-     * whether the selected microphone slot carried signal at all. */
-    int peak = 0;
-    uint64_t magnitude = 0U;
-    const size_t samples = captured / 2U;
-    for (size_t i = 0U; i < samples; ++i) {
-        const int value = ((const int16_t *)(arena + YKV_WAV_HEADER_BYTES))[i];
-        const int absolute = value < 0 ? -value : value;
-        if (absolute > peak) peak = absolute;
-        magnitude += (uint64_t)absolute;
-    }
-    uart_bridge_logf("STT-REC: ms=%u captured=%u peak=%d mean=%lu result=%d",
-                     (unsigned)duration_ms, (unsigned)captured, peak,
-                     (unsigned long)(samples ? magnitude / samples : 0U),
-                     (int)capture);
-    if (capture != ESP_OK || captured != pcm_bytes) {
-        memset(arena, 0, YKV_WAV_HEADER_BYTES + pcm_bytes);
+    stt_record_job_t *job = (stt_record_job_t *)malloc(sizeof(*job));
+    if (job == NULL) {
         free(arena);
         ykv_llm_test_wipe(config);
         free(config);
-        free(text);
-        if (capture == ESP_ERR_INVALID_STATE) {
-            return send_json(request, "503 Service Unavailable",
-                             "{\"error\":\"audio_unavailable\"}");
-        }
-        return send_json(request, "500 Internal Server Error",
-                         "{\"error\":\"capture_failed\"}");
-    }
-    ykv_wav_write_header(arena, (uint32_t)captured);
-    stt_buffer_read_t reader = {
-        .data = arena,
-        .length = captured + YKV_WAV_HEADER_BYTES,
-        .offset = 0U,
-    };
-    int upstream_status = 0;
-    const esp_err_t result = ykv_stt_test_transcribe(
-        config, allow, reader.length, stt_buffer_read, &reader, text,
-        APP_CONFIG_TEXT_MAX + 1U, &upstream_status);
-    memset(arena, 0, YKV_WAV_HEADER_BYTES + pcm_bytes);
-    free(arena);
-    ykv_llm_test_wipe(config);
-    free(config);
-    if (result != ESP_OK) {
-        uart_bridge_logf("STT-REC: upstream failed err=%d status=%d",
-                         (int)result, upstream_status);
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-        free(text);
-        return send_upstream_error(request, upstream_status);
-    }
-    const size_t text_length = strlen(text);
-    const size_t escaped_size = text_length * 6U + 1U;
-    char *escaped = (char *)malloc(escaped_size);
-    char *response = (char *)malloc(escaped_size + 112U);
-    if (escaped == NULL || response == NULL) {
-        free(escaped);
-        free(response);
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-        free(text);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
-    const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size);
-    memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-    free(text);
-    if (!escaped_ok) {
+    job->arena = arena;
+    job->duration_ms = duration_ms;
+    job->allow_insecure = allow;
+    job->config = config;
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_record.state = STT_RECORD_CAPTURING;
+    s_record.duration_ms = duration_ms;
+    s_record.captured = 0U;
+    s_record.upstream_status = 0;
+    s_record.error = NULL;
+    s_record.text[0] = '\0';
+    s_record_stop = false;
+    (void)xSemaphoreGive(s_record_lock);
+    if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, job, 5,
+                    NULL) != pdPASS) {
+        free(job);
+        free(arena);
+        ykv_llm_test_wipe(config);
+        free(config);
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        s_record.state = STT_RECORD_IDLE;
+        (void)xSemaphoreGive(s_record_lock);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    char json[96];
+    (void)snprintf(json, sizeof(json),
+                   "{\"ok\":true,\"state\":\"capturing\",\"ms\":%u}", duration_ms);
+    return send_json(request, "202 Accepted", json);
+}
+
+static esp_err_t stt_test_record_stop_post(httpd_req_t *request)
+{
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const stt_record_state_t state = s_record.state;
+    if (state == STT_RECORD_CAPTURING) s_record_stop = true;
+    (void)xSemaphoreGive(s_record_lock);
+    if (state != STT_RECORD_CAPTURING) {
+        return send_json(request, "409 Conflict", "{\"error\":\"not_recording\"}");
+    }
+    return send_json(request, "202 Accepted", "{\"ok\":true,\"state\":\"stopping\"}");
+}
+
+static esp_err_t stt_test_record_status_get(httpd_req_t *request)
+{
+    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    if (text == NULL) {
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const stt_record_state_t state = s_record.state;
+    const unsigned duration_ms = s_record.duration_ms;
+    const unsigned captured = s_record.captured;
+    const int upstream_status = s_record.upstream_status;
+    const char *error = s_record.error;
+    if (state == STT_RECORD_DONE) {
+        const size_t length = strlen(s_record.text);
+        memcpy(text, s_record.text, length + 1U);
+    } else {
+        text[0] = '\0';
+    }
+    (void)xSemaphoreGive(s_record_lock);
+    if (state == STT_RECORD_DONE) {
+        const size_t text_length = strlen(text);
+        const size_t escaped_size = text_length * 6U + 1U;
+        char *escaped = (char *)malloc(escaped_size);
+        char *response = (char *)malloc(escaped_size + 160U);
+        if (escaped == NULL || response == NULL) {
+            free(escaped);
+            free(response);
+            memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+            free(text);
+            return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+        }
+        const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size);
+        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(text);
+        if (!escaped_ok) {
+            free(escaped);
+            free(response);
+            return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
+        }
+        (void)snprintf(response, escaped_size + 160U,
+                       "{\"state\":\"done\",\"ok\":true,\"status\":%d,\"ms\":%u,\"text\":\"%s\"}",
+                       upstream_status,
+                       captured / STT_RECORD_BYTES_PER_MS, escaped);
+        const esp_err_t sent = send_json(request, "200 OK", response);
+        memset(escaped, 0, escaped_size);
+        memset(response, 0, escaped_size + 160U);
         free(escaped);
         free(response);
-        return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
+        return sent;
     }
-    (void)snprintf(response, escaped_size + 112U,
-                   "{\"ok\":true,\"status\":%d,\"ms\":%u,\"text\":\"%s\"}",
-                   upstream_status, (unsigned)duration_ms, escaped);
-    const esp_err_t sent = send_json(request, "200 OK", response);
-    memset(escaped, 0, escaped_size);
-    memset(response, 0, escaped_size + 112U);
-    free(escaped);
-    free(response);
-    return sent;
+    memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+    free(text);
+    char json[160];
+    if (state == STT_RECORD_FAILED) {
+        (void)snprintf(json, sizeof(json),
+                       "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\",\"status\":%d,\"ms\":%u}",
+                       error != NULL ? error : "request_failed", upstream_status,
+                       duration_ms);
+    } else {
+        (void)snprintf(json, sizeof(json),
+                       "{\"state\":\"%s\",\"ok\":true,\"ms\":%u,\"captured\":%u}",
+                       state == STT_RECORD_CAPTURING ? "capturing" :
+                       state == STT_RECORD_TRANSCRIBING ? "transcribing" : "idle",
+                       duration_ms, captured);
+    }
+    return send_json(request, "200 OK", json);
 }
 
 #define TTS_PLAY_MAX_BYTES (8U * 1024U * 1024U)
@@ -1183,17 +1353,20 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     if (s_server != NULL || initial == NULL || callbacks == NULL) return ESP_ERR_INVALID_ARG;
     s_config = (ykv_app_config_t *)malloc(sizeof(*s_config));
     s_lock = xSemaphoreCreateMutex();
-    if (s_config == NULL || s_lock == NULL) {
+    s_record_lock = xSemaphoreCreateMutex();
+    if (s_config == NULL || s_lock == NULL || s_record_lock == NULL) {
         free(s_config); s_config = NULL;
         if (s_lock != NULL) vSemaphoreDelete(s_lock);
         s_lock = NULL;
+        if (s_record_lock != NULL) vSemaphoreDelete(s_record_lock);
+        s_record_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
     memcpy(s_config, initial, sizeof(*s_config));
     s_callbacks = *callbacks;
     s_generation = initial_generation;
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
-    configuration.max_uri_handlers = 24U;
+    configuration.max_uri_handlers = 28U;
     /* Reserve lwIP sockets for the LLM/TTS outbound HTTP clients; the default
      * 7 server sessions can exhaust CONFIG_LWIP_MAX_SOCKETS=10. */
     configuration.max_open_sockets = 4U;
@@ -1228,7 +1401,12 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         {.uri = "/api/stt-test/config", .method = HTTP_POST, .handler = stt_test_config_post},
         {.uri = "/api/stt-test/config", .method = HTTP_DELETE, .handler = stt_test_config_delete},
         {.uri = "/api/stt-test/request", .method = HTTP_POST, .handler = stt_test_request_post},
-    {.uri = "/api/stt-test/record", .method = HTTP_POST, .handler = stt_test_record_post},
+        {.uri = "/api/stt-test/record/start", .method = HTTP_POST,
+         .handler = stt_test_record_start_post},
+        {.uri = "/api/stt-test/record/stop", .method = HTTP_POST,
+         .handler = stt_test_record_stop_post},
+        {.uri = "/api/stt-test/record/status", .method = HTTP_GET,
+         .handler = stt_test_record_status_get},
         {.uri = "/*", .method = HTTP_GET, .handler = fallback_get},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
@@ -1243,6 +1421,7 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
 fail:
     if (s_server != NULL) { (void)httpd_stop(s_server); s_server = NULL; }
     if (s_lock != NULL) { vSemaphoreDelete(s_lock); s_lock = NULL; }
+    if (s_record_lock != NULL) { vSemaphoreDelete(s_record_lock); s_record_lock = NULL; }
     if (s_config != NULL) { memset(s_config, 0, sizeof(*s_config)); free(s_config); s_config = NULL; }
     return ESP_FAIL;
 }

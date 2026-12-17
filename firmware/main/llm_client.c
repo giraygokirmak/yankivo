@@ -407,6 +407,11 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
     return result;
 }
 
+/* The STT reply is a small {"text":"..."} object. The 16 KiB LLM response cap
+ * does not fit beside the per-request capture arena on this board, so STT uses
+ * its own smaller cap. */
+#define YKV_STT_RESPONSE_MAX (8U * 1024U)
+
 esp_err_t ykv_stt_test_transcribe(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
     size_t wav_length,
@@ -487,11 +492,11 @@ esp_err_t ykv_stt_test_transcribe(
         if (status < 200 || status >= 300) result = HTTP_STATUS_ERROR;
     }
     if (result == ESP_OK) {
-        response = (uint8_t *)malloc(YKV_HTTP_RESPONSE_MAX + 1U);
+        response = (uint8_t *)malloc(YKV_STT_RESPONSE_MAX + 1U);
         if (response == NULL) {
             result = ESP_ERR_NO_MEM;
         } else {
-            result = read_response(client, response, YKV_HTTP_RESPONSE_MAX,
+            result = read_response(client, response, YKV_STT_RESPONSE_MAX,
                                    &response_length);
         }
     }
@@ -506,7 +511,7 @@ esp_err_t ykv_stt_test_transcribe(
     }
     if (result != ESP_OK) text[0] = '\0';
     if (response != NULL) {
-        memset(response, 0, YKV_HTTP_RESPONSE_MAX + 1U);
+        memset(response, 0, YKV_STT_RESPONSE_MAX + 1U);
         free(response);
     }
     return result;

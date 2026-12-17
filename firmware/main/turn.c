@@ -60,7 +60,7 @@ static esp_err_t execute(void)
     size_t bytes = 0U;
     esp_err_t result = audio_product_capture_pcm(
         s_pcm + YKV_WAV_HEADER_BYTES, &bytes, TURN_PCM_BYTES, s_record_ms,
-        0U, NULL, NULL, NULL);
+        0U, NULL, NULL, NULL, NULL);
     if (result == ESP_OK && bytes + YKV_WAV_HEADER_BYTES > s_config->stt_max_upload_bytes) {
         return ESP_ERR_INVALID_SIZE;
     }

@@ -121,7 +121,7 @@ static void wake_task(void *argument)
         size_t discarded = 0U;
         const esp_err_t result = audio_product_capture_pcm(
             (uint8_t *)context->feed, &discarded, sizeof(context->feed),
-            3600000U, 0U, wake_block, NULL, context);
+            3600000U, 0U, NULL, wake_block, NULL, context);
         taskENTER_CRITICAL(&s_state_mux);
         s_audio_active = false;
         taskEXIT_CRITICAL(&s_state_mux);

@@ -15,7 +15,9 @@ static uint32_t s_play_ovf_start;
 
 esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     size_t capacity, unsigned duration_ms,
-                                    unsigned slot, audio_product_block_fn callback,
+                                    unsigned slot,
+                                    volatile const bool *stop,
+                                    audio_product_block_fn callback,
                                     void (*raw_block)(const uint8_t *, size_t, void *),
                                     void *ctx)
 {
@@ -40,6 +42,9 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
     size_t written = 0U;
     const unsigned total_blocks = duration_ms / 10U;
     for (unsigned block = 0; block < total_blocks && result == ESP_OK; ++block) {
+        /* A stop request ends the recording at the last complete stolen block;
+         * partial captures stay valid and the caller judges the minimum length. */
+        if (stop != NULL && *stop) break;
         uint8_t raw[AUDIO_RAW_BLOCK_BYTES];
         result = read_long_block(raw);
         if (result != ESP_OK) break;

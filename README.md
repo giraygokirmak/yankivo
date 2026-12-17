@@ -15,9 +15,10 @@
 > 2026-12-16. For H1 development the operator working convention **slot 0 = right microphone,
 > slot 1 = left microphone** is accepted without a further mapping trial. DSP, wake-word and
 > end-to-end turn testing remain unverified or blocked. The 192 KiB boot capture arena still does
-> not fit, but a per-request buffer lets the STT panel record 1-3 s from Voice HAT slot 0 and the
-> configured real endpoint returns transcriptions; that is a command-level device capture, not an
-> accepted acoustic result. No product STT/turn/TTS loop has been executed.
+> not fit, but a per-request buffer lets the STT panel record from Voice HAT slot 0 (up to 3 s,
+> stoppable from the page) and the configured real endpoint returns transcriptions; that is a
+> command-level device capture, not an accepted acoustic result. No product STT/turn/TTS loop has
+> been executed.
 > See the [current H1 evidence summary](docs/h1-evidence-summary.md).
 
 The target is one offline-configured ESP32-WROOM/NodeMCU-32S with a Google AIY Voice HAT V1.
