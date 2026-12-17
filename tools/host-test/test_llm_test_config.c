@@ -27,6 +27,8 @@ static void test_defaults_and_apply_public_json(void)
     ykv_llm_test_config_t candidate;
     ykv_llm_test_defaults(&current);
     TEST_ASSERT_EQUAL_UINT16(120U, current.timeout_s);
+    TEST_ASSERT_EQUAL_UINT16(600U, current.silence_ms);
+    TEST_ASSERT_EQUAL_UINT16(600U, ykv_llm_test_silence_ms(&current));
     TEST_ASSERT_EQUAL_STRING("tr", current.language);
     TEST_ASSERT_FALSE(ykv_llm_test_config_valid(&current, false));
 
@@ -111,18 +113,21 @@ static void test_defaults_and_apply_public_json(void)
     /* STT reuses the record with a visible language and hides secrets too. */
     const char *stt_body =
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"whisper-1\","
-        "\"language\":\"en\",\"timeout_s\":90,\"headers\":["
+        "\"language\":\"en\",\"timeout_s\":90,\"silence_ms\":450,\"headers\":["
         "{\"name\":\"Authorization\",\"value\":\"Bearer stt-canary-3\"}]}";
     ykv_llm_test_config_t stt;
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&current, stt_body, false, &stt));
     TEST_ASSERT_TRUE(ykv_stt_test_config_valid(&stt, false));
     TEST_ASSERT_EQUAL_STRING("en", stt.language);
+    TEST_ASSERT_EQUAL_UINT16(450U, stt.silence_ms);
+    TEST_ASSERT_EQUAL_UINT16(450U, ykv_llm_test_silence_ms(&stt));
     char stt_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&stt, stt_public,
                                               sizeof(stt_public)));
     TEST_ASSERT_NULL(strstr(stt_public, "stt-canary-3"));
     TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"language\":\"en\""));
+    TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"silence_ms\":450"));
     TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"Authorization\""));
     char stt_stored[YKV_LLM_TEST_JSON_MAX];
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&stt, stt_stored,
@@ -138,6 +143,69 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_STRING("en", stt_restored.language);
     TEST_ASSERT_EQUAL_STRING("Bearer stt-canary-3",
                              stt_restored.headers[0].value);
+    TEST_ASSERT_EQUAL_UINT16(450U, stt_restored.silence_ms);
+
+    /* Stored silence values outside the range fall back to the shipped
+     * default instead of ending the capture on the first block. */
+    ykv_llm_test_config_t clamped;
+    ykv_llm_test_defaults(&clamped);
+    clamped.silence_ms = 0U;
+    TEST_ASSERT_EQUAL_UINT16(600U, ykv_llm_test_silence_ms(&clamped));
+    clamped.silence_ms = YKV_LLM_TEST_SILENCE_MAX_MS + 1U;
+    TEST_ASSERT_EQUAL_UINT16(600U, ykv_llm_test_silence_ms(&clamped));
+    clamped.silence_ms = YKV_LLM_TEST_SILENCE_MIN_MS;
+    TEST_ASSERT_EQUAL_UINT16(YKV_LLM_TEST_SILENCE_MIN_MS,
+                             ykv_llm_test_silence_ms(&clamped));
+    clamped.silence_ms = YKV_LLM_TEST_SILENCE_MAX_MS;
+    TEST_ASSERT_EQUAL_UINT16(YKV_LLM_TEST_SILENCE_MAX_MS,
+                             ykv_llm_test_silence_ms(&clamped));
+
+    /* Extra request-body fields keep their type and round-trip through NVS
+     * JSON; omitting the array retains it and an empty array clears it. */
+    const char *extra_body =
+        "{\"extras\":["
+        "{\"name\":\"user\",\"type\":\"string\",\"value\":\"yankivo/esp32/main\"},"
+        "{\"name\":\"max_completion_tokens\",\"type\":\"number\",\"value\":\"900\"},"
+        "{\"name\":\"store\",\"type\":\"boolean\",\"value\":\"false\"},"
+        "{\"name\":\"stream_options\",\"type\":\"json\",\"value\":\"{}\"}"
+        "]}";
+    ykv_llm_test_config_t with_extras;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&stt, extra_body, false, &with_extras));
+    TEST_ASSERT_EQUAL_UINT32(4U, (uint32_t)with_extras.extra_count);
+    TEST_ASSERT_EQUAL_STRING("user", with_extras.extras[0].name);
+    TEST_ASSERT_EQUAL_UINT8(YKV_LLM_TEST_EXTRA_STRING, with_extras.extras[0].type);
+    TEST_ASSERT_EQUAL_STRING("yankivo/esp32/main", with_extras.extras[0].value);
+    TEST_ASSERT_EQUAL_UINT8(YKV_LLM_TEST_EXTRA_NUMBER, with_extras.extras[1].type);
+    TEST_ASSERT_EQUAL_UINT8(YKV_LLM_TEST_EXTRA_BOOLEAN, with_extras.extras[2].type);
+    TEST_ASSERT_EQUAL_UINT8(YKV_LLM_TEST_EXTRA_JSON, with_extras.extras[3].type);
+    TEST_ASSERT_TRUE(ykv_llm_test_extras_valid(&with_extras));
+    TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&with_extras, false));
+    char extras_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&with_extras, extras_public,
+                                              sizeof(extras_public)));
+    TEST_ASSERT_NOT_NULL(strstr(extras_public, "\"name\":\"user\""));
+    TEST_ASSERT_NOT_NULL(strstr(extras_public, "\"type\":\"number\""));
+    TEST_ASSERT_NOT_NULL(strstr(extras_public, "\"value\":\"900\""));
+    char extras_stored[YKV_LLM_TEST_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&with_extras, extras_stored,
+                                              sizeof(extras_stored)));
+    ykv_llm_test_config_t extras_restored;
+    ykv_llm_test_defaults(&extras_restored);
+    ykv_config_input_error_t extras_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&extras_restored, extras_stored,
+                                strlen(extras_stored), true, &extras_restored,
+                                &extras_error));
+    TEST_ASSERT_EQUAL_UINT32(4U, (uint32_t)extras_restored.extra_count);
+    TEST_ASSERT_EQUAL_STRING("stream_options", extras_restored.extras[3].name);
+    TEST_ASSERT_EQUAL_STRING("{}", extras_restored.extras[3].value);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&with_extras, "{}", false, &extras_restored));
+    TEST_ASSERT_EQUAL_UINT32(4U, (uint32_t)extras_restored.extra_count);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        apply_ok(&with_extras, "{\"extras\":[]}", false, &extras_restored));
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)extras_restored.extra_count);
 
     /* The maximum test-panel timeout is 600 s (long TTS synthesis). */
     ykv_llm_test_config_t long_tts;
@@ -160,6 +228,41 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":0}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":601}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":299}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":2001}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":600.5}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":\"600\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"stream\",\"type\":\"string\",\"value\":\"x\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"user\",\"type\":\"string\",\"value\":\"a\"},"
+        "{\"name\":\"USER\",\"type\":\"string\",\"value\":\"b\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"user name\",\"type\":\"string\",\"value\":\"a\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"number\",\"value\":\"9e\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"boolean\",\"value\":\"yes\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"json\",\"value\":\"{oops}\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"string\",\"value\":\"a\\nb\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"string\",\"value\":\"\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"array\",\"value\":\"[]\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x\",\"type\":\"string\",\"value\":\"1\",\"extra\":1}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"x1\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x2\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x3\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x4\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x5\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x6\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x7\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x8\",\"type\":\"string\",\"value\":\"1\"},"
+        "{\"name\":\"x9\",\"type\":\"string\",\"value\":\"1\"}]}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"t r\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"toolong99\"}",

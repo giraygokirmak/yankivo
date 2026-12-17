@@ -1,5 +1,6 @@
 #include "app_config.h"
 #include "json_protocol.h"
+#include "text_speech.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -59,10 +60,29 @@ static bool valid_utf8(const char *text, unsigned max_scalars)
     return meaningful && scalars != 0U;
 }
 
+static bool extra_add(cJSON *root, const ykv_llm_test_extra_t *extra)
+{
+    if (root == NULL || extra == NULL) return false;
+    switch (extra->type) {
+    case YKV_LLM_TEST_EXTRA_STRING:
+        return cJSON_AddStringToObject(root, extra->name, extra->value) != NULL;
+    case YKV_LLM_TEST_EXTRA_NUMBER:
+    case YKV_LLM_TEST_EXTRA_BOOLEAN:
+    case YKV_LLM_TEST_EXTRA_JSON:
+        return cJSON_AddRawToObject(root, extra->name, extra->value) != NULL;
+    default:
+        return false;
+    }
+}
+
 size_t ykv_json_write_llm_request(const char *model, const char *transcript,
+                                  const ykv_llm_test_extra_t *extras,
+                                  size_t extra_count,
                                   char *output, size_t capacity)
 {
     if (model == NULL || output == NULL || capacity == 0U ||
+        (extras == NULL && extra_count != 0U) ||
+        extra_count > YKV_LLM_TEST_MAX_EXTRAS ||
         !valid_utf8(transcript, 1330U)) return 0U;
     cJSON *root = cJSON_CreateObject();
     cJSON *messages = cJSON_CreateArray();
@@ -79,9 +99,15 @@ size_t ykv_json_write_llm_request(const char *model, const char *transcript,
     cJSON_AddItemToArray(messages, message);
     cJSON_AddItemToObject(root, "messages", messages);
     cJSON_AddFalseToObject(root, "stream");
+    for (size_t i = 0U; i < extra_count; ++i) {
+        if (!extra_add(root, &extras[i])) {
+            cJSON_Delete(root);
+            return 0U;
+        }
+    }
     const bool ok = cJSON_PrintPreallocated(root, output, (int)capacity, false);
     cJSON_Delete(root);
-    return ok && strlen(output) <= 7680U ? strlen(output) : 0U;
+    return ok ? strlen(output) : 0U;
 }
 
 bool ykv_json_extract_stt_text(const char *input, size_t length,
@@ -95,13 +121,12 @@ bool ykv_json_extract_stt_text(const char *input, size_t length,
         return false;
     }
     const cJSON *text = cJSON_GetObjectItemCaseSensitive(root, "text");
+    /* The transcript is stored and shown as one JSON-safe line: control
+     * characters, zero-width marks and invalid UTF-8 bytes are removed before
+     * the text can reach the panel or the LLM request. */
     const bool ok = cJSON_IsString(text) && text->valuestring != NULL &&
-                    strlen(text->valuestring) < capacity &&
-                    valid_utf8(text->valuestring, 1330U);
-    if (ok) {
-        const size_t length_text = strlen(text->valuestring);
-        memcpy(output, text->valuestring, length_text + 1U);
-    } else {
+                    ykv_text_json_safe(text->valuestring, output, capacity);
+    if (!ok) {
         output[0] = '\0';
     }
     cJSON_Delete(root);
@@ -283,11 +308,16 @@ bool ykv_json_extract_llm_answer_auto(const char *input, size_t length,
 
 size_t ykv_json_write_tts_request(const char *model, const char *voice,
                                   const char *text, unsigned speed_x100,
-                                  unsigned max_chars, char *output, size_t capacity)
+                                  unsigned max_chars,
+                                  const ykv_llm_test_extra_t *extras,
+                                  size_t extra_count,
+                                  char *output, size_t capacity)
 {
     if (model == NULL || voice == NULL || output == NULL || max_chars == 0U ||
-        max_chars > APP_CONFIG_TEXT_MAX || !valid_utf8(text, max_chars) ||
-        speed_x100 < 50U || speed_x100 > 200U) return 0U;
+        !valid_utf8(text, max_chars) ||
+        speed_x100 < 50U || speed_x100 > 200U ||
+        (extras == NULL && extra_count != 0U) ||
+        extra_count > YKV_LLM_TEST_MAX_EXTRAS) return 0U;
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) return 0U;
     cJSON_AddStringToObject(root, "model", model);
@@ -295,6 +325,12 @@ size_t ykv_json_write_tts_request(const char *model, const char *voice,
     cJSON_AddStringToObject(root, "input", text);
     cJSON_AddStringToObject(root, "response_format", "wav");
     cJSON_AddNumberToObject(root, "speed", (double)speed_x100 / 100.0);
+    for (size_t i = 0U; i < extra_count; ++i) {
+        if (!extra_add(root, &extras[i])) {
+            cJSON_Delete(root);
+            return 0U;
+        }
+    }
     const bool ok = cJSON_PrintPreallocated(root, output, (int)capacity, false);
     cJSON_Delete(root);
     return ok ? strlen(output) : 0U;
@@ -310,12 +346,24 @@ static size_t part(void *output, size_t capacity, const char *prefix,
     return n + length;
 }
 
-size_t ykv_json_append_stt_part(void *output, size_t capacity, size_t index,
-                                const void *wav, size_t wav_length,
-                                const char *model, const char *language)
+size_t ykv_json_stt_part_count(size_t extra_count)
 {
-    if (model == NULL || language == NULL || index >= YKV_STT_MULTIPART_PARTS) return 0U;
-    char text[1024];
+    if (extra_count > YKV_LLM_TEST_MAX_EXTRAS) return 0U;
+    return YKV_STT_MULTIPART_PARTS + extra_count;
+}
+
+size_t ykv_json_append_stt_part_ex(void *output, size_t capacity, size_t index,
+                                   const void *wav, size_t wav_length,
+                                   const char *model, const char *language,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count)
+{
+    if (model == NULL || language == NULL ||
+        (extras == NULL && extra_count != 0U) ||
+        extra_count > YKV_LLM_TEST_MAX_EXTRAS) return 0U;
+    const size_t parts = YKV_STT_MULTIPART_PARTS + extra_count;
+    if (index >= parts) return 0U;
+    char text[768];
     if (index == 0U) {
         const int n = snprintf(text, sizeof(text),
                                "--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n%s",
@@ -331,15 +379,30 @@ size_t ykv_json_append_stt_part(void *output, size_t capacity, size_t index,
                                ykv_stt_multipart_boundary, ykv_stt_multipart_boundary);
         return n < 0 || (size_t)n >= sizeof(text) ? 0U : part(output, capacity, text, NULL, 0U);
     }
-    if (index == 2U) {
+    if (index < 2U + extra_count) {
+        const ykv_llm_test_extra_t *extra = &extras[index - 2U];
+        const int n = snprintf(text, sizeof(text),
+                               "\r\n--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s",
+                               ykv_stt_multipart_boundary, extra->name, extra->value);
+        return n < 0 || (size_t)n >= sizeof(text) ? 0U : part(output, capacity, text, NULL, 0U);
+    }
+    if (index == 2U + extra_count) {
         const int n = snprintf(text, sizeof(text),
                                "\r\n--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"turn.wav\"\r\n"
                                "Content-Type: audio/wav\r\n\r\n", ykv_stt_multipart_boundary);
         return n < 0 || (size_t)n >= sizeof(text) ? 0U : part(output, capacity, text, NULL, 0U);
     }
-    if (index == 3U) {
+    if (index == 3U + extra_count) {
         return part(output, capacity, "", wav, wav_length);
     }
     const int n = snprintf(text, sizeof(text), "\r\n--%s--\r\n", ykv_stt_multipart_boundary);
     return n < 0 || (size_t)n >= sizeof(text) ? 0U : part(output, capacity, text, NULL, 0U);
+}
+
+size_t ykv_json_append_stt_part(void *output, size_t capacity, size_t index,
+                                const void *wav, size_t wav_length,
+                                const char *model, const char *language)
+{
+    return ykv_json_append_stt_part_ex(output, capacity, index, wav, wav_length,
+                                       model, language, NULL, 0U);
 }

@@ -653,3 +653,53 @@ Device evidence (`firmware_version` `b406f21-dirty`, real upstream `http://192.1
   browser test and not an executed acceptance result. A 30 s body was not sent. These are
   command-level observations only; no acoustic measurement exists and full product STT/turn/TTS
   REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
+
+## Increment 2026-12-17: configurable silence end, extra request fields, text preparation
+
+These notes are **HOST-UNIT** and **NETWORK-HIL** development evidence. They do not close any
+requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/TTS loop remains
+**NOT EXECUTED**.
+
+- **Silence end is a setting.** The STT panel ends a capture after `silence_ms` without an active
+  block instead of a hard-coded 900 ms. The value lives with the STT test config in NVS, defaults to
+  600 ms and is accepted only in 300-2000 ms; a stored value outside that window falls back to the
+  default. 600 ms sits inside the published endpointing defaults (OpenAI Realtime ~500 ms, Azure
+  ~500 ms, LiveKit 0.5-3.0 s, Deepgram 1000 ms). Device round-trip through `GET/POST
+  /api/stt-test/config` returned the stored value unchanged (500 -> 500, 600 -> 600).
+- **Extra request fields for LLM, STT and TTS.** Each test config carries up to eight
+  `{name,type,value}` records (`string`, `number`, `boolean`, `json`; name <= 48 and value <= 256
+  bytes). They are appended to the JSON body with the right cJSON type, or as text parts before the
+  file in the STT multipart body. Reserved keys that would change the request contract are rejected:
+  `model`, `messages`, `stream`, `input`, `voice`, `file`, `language`, `response_format`, `speed`,
+  `temperature`. Because reserved keys are refused and the public config copy never includes header
+  values, no secret reaches the panel, a GET response or a log. Device round-trip: two STT extras
+  were stored, returned identically, and cleared again.
+- **Text preparation follows the VoxCPM2 documentation.** The usage guide defines punctuation as the
+  only prosody cue (period/question mark: sentence end, comma: short pause, ellipsis: hesitation),
+  makes a leading parenthesized group a voice/style instruction, treats braces as phoneme input, and
+  expands numbers only with `normalize=True`. The new `text_speech` module therefore strips, from
+  both the STT transcript and the TTS text: invalid UTF-8 bytes, C0/C1 controls, invisible format
+  characters (zero width, bidi, BOM, variation/tag selectors), the control delimiters `( ) [ ] { }
+  < >`, Markdown markers, arrows/technical symbols, box drawing, geometric shapes, dingbats, musical
+  notes, emoji/pictographs and currency signs. A space left by a removed delimiter is folded into a
+  following `, . ; : ! ?`. The TTS text additionally loses Markdown structure (headings, bullets,
+  quotes, code, link targets, HTML tags), maps dashes and ellipses to the documented comma pause and
+  writes numbers as Turkish words (`917` -> "dokuz yüz on yedi", `2.500,75` -> "iki bin beş yüz
+  virgül yetmiş beş", `%50` -> "yüzde elli", `1.000` -> "bin"); identifiers such as `v1.2.3`,
+  `VoxCPM2` and `whisper-large-v3` keep their digits. The transcript keeps digits because it is a
+  transcript, not speech.
+- **Long TTS text is spoken in pieces.** Measured against the configured provider on 2026-12-17:
+  120-250 characters return complete audio (120 -> 6.1 s, 200 -> 14.1 s, 250 -> 15.2 s), 300 and
+  above stall or return only a tail (917 characters -> 4.64 s, 445,484 bytes, i.e. the end of the
+  text). The TTS test path now sends ~180-character sentence pieces and concatenates their PCM behind
+  one streaming WAV header. Same text, same device after the change: 917 characters -> 63.36 s,
+  6,082,604 bytes; a 159-character text with Markdown, a parenthesized prefix, braces, emoji, `%`,
+  `₺`, thousands separators and an ellipsis -> 12.16 s. The panel fills the two placeholder size
+  fields once the blob is complete, so the browser element and the device player both accept it.
+- Host suites are **9/9 PASS**; the new `text_speech` suite covers the sanitizer, the Turkish number
+  forms, Markdown, the VoxCPM2 control syntax and the output bound. The firmware image builds and
+  flashes to COM7 without errors.
+- Limits: the silence threshold has not been exercised with real speech by this agent, and no audio
+  was listened to, so the character policy is verified as text transformation only. The product TTS
+  path still buffers a single provider answer (192 KiB ~ 2 s of 48 kHz audio) and has not been moved
+  to the piecewise stream yet; that is the next change, not an accepted result.

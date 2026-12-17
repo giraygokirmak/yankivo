@@ -11,7 +11,9 @@
 
 #define YKV_STT_TEXT_MAX APP_CONFIG_TEXT_MAX
 #define YKV_LLM_TEXT_MAX APP_CONFIG_TEXT_MAX
-#define YKV_HTTP_REQUEST_MAX 7680U
+/* 10 KiB covers a maximum test-panel record (model, headers and eight extra
+ * request-body fields) beside a maximum-length LLM/TTS input. */
+#define YKV_HTTP_REQUEST_MAX 10240U
 #define YKV_HTTP_RESPONSE_MAX (16U * 1024U)
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U

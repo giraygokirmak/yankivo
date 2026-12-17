@@ -193,15 +193,35 @@ static void test_json(void)
 {
     char output[4096];
     const char llm[] = "{\"model\":\"model\",\"messages\":[{\"role\":\"user\",\"content\":\"Merhaba d\u00fcnya\"}],\"stream\":false}";
-    const size_t n = ykv_json_write_llm_request("model", "Merhaba d\u00fcnya", output, sizeof(output));
+    const size_t n = ykv_json_write_llm_request("model", "Merhaba d\u00fcnya", NULL, 0U,
+                                                output, sizeof(output));
     CHECK(n == strlen(llm));
     CHECK(n != 0U && memcmp(output, llm, n + 1U) == 0);
-    CHECK(ykv_json_write_llm_request("model", "Merhaba", output, 8U) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "", output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "!!!", output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "\xc0\x80", output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "\xed\xa0\x80", output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "\xe2\x82", output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "Merhaba", NULL, 0U, output, 8U) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "!!!", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "\xc0\x80", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "\xed\xa0\x80", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "\xe2\x82", NULL, 0U, output, sizeof(output)) == 0U);
+    /* Extra request-body fields keep their JSON type: strings are escaped,
+     * numbers/booleans/raw JSON are inserted verbatim. */
+    const ykv_llm_test_extra_t extras[] = {
+        {.name = "user", .value = "yankivo/esp32/main",
+         .type = YKV_LLM_TEST_EXTRA_STRING},
+        {.name = "max_completion_tokens", .value = "900",
+         .type = YKV_LLM_TEST_EXTRA_NUMBER},
+        {.name = "stream_options", .value = "{\"include_usage\":false}",
+         .type = YKV_LLM_TEST_EXTRA_JSON},
+    };
+    const size_t extra_n = ykv_json_write_llm_request(
+        "model", "Merhaba", extras, 3U, output, sizeof(output));
+    CHECK(extra_n != 0U);
+    CHECK(strstr(output, "\"user\":\"yankivo/esp32/main\"") != NULL);
+    CHECK(strstr(output, "\"max_completion_tokens\":900") != NULL);
+    CHECK(strstr(output, "\"stream_options\":{\"include_usage\":false}") != NULL);
+    CHECK(strstr(output, "\"stream\":false") != NULL);
+    CHECK(ykv_json_write_llm_request("model", "Merhaba", NULL, 1U, output,
+                                     sizeof(output)) == 0U);
     const char good[] = "{\"text\":\"Ses kayd\u0131\"}";
     CHECK(ykv_json_extract_stt_text(good, sizeof(good) - 1U, output, sizeof(output)));
     CHECK(strcmp(output, "Ses kayd\u0131") == 0);
@@ -255,15 +275,23 @@ static void test_tts_and_multipart(void)
 {
     char text[4096];
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1000U,
-                                     text, sizeof(text)) > 0U);
+                                     NULL, 0U, text, sizeof(text)) > 0U);
     CHECK(strstr(text, "\"response_format\":\"wav\"") != NULL);
     CHECK(strstr(text, "\"speed\":1") != NULL);
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 49, 1000U,
-                                     text, sizeof(text)) == 0U);
+                                     NULL, 0U, text, sizeof(text)) == 0U);
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 201, 1000U,
-                                     text, sizeof(text)) == 0U);
+                                     NULL, 0U, text, sizeof(text)) == 0U);
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1U,
-                                     text, sizeof(text)) == 0U);
+                                     NULL, 0U, text, sizeof(text)) == 0U);
+    const ykv_llm_test_extra_t tts_extras[] = {
+        {.name = "instructions", .value = "F\u0131s\u0131lda", .type = YKV_LLM_TEST_EXTRA_STRING},
+        {.name = "seed", .value = "7", .type = YKV_LLM_TEST_EXTRA_NUMBER},
+    };
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1000U,
+                                     tts_extras, 2U, text, sizeof(text)) > 0U);
+    CHECK(strstr(text, "\"instructions\":\"F\u0131s\u0131lda\"") != NULL);
+    CHECK(strstr(text, "\"seed\":7") != NULL);
     unsigned char wav[32];
     memset(wav, 0xa5, sizeof(wav));
     unsigned char joined[1024];
@@ -297,6 +325,31 @@ static void test_tts_and_multipart(void)
     (void)snprintf(ending, sizeof(ending), "\r\n--%s--\r\n", ykv_stt_multipart_boundary);
     CHECK(total >= strlen(ending) && memcmp(joined + total - strlen(ending),
                                             ending, strlen(ending)) == 0);
+    /* Extra text form fields are inserted before the file part. */
+    const ykv_llm_test_extra_t stt_extras[] = {
+        {.name = "prompt", .value = "Yankivo testi", .type = YKV_LLM_TEST_EXTRA_STRING},
+        {.name = "timestamp_granularities[]", .value = "word",
+         .type = YKV_LLM_TEST_EXTRA_STRING},
+    };
+    const size_t extra_parts = ykv_json_stt_part_count(2U);
+    CHECK(extra_parts == YKV_STT_MULTIPART_PARTS + 2U);
+    unsigned char extra_joined[2048];
+    size_t extra_total = 0U;
+    for (size_t i = 0U; i < extra_parts; ++i) {
+        const size_t n = ykv_json_append_stt_part_ex(
+            extra_joined + extra_total, sizeof(extra_joined) - extra_total, i,
+            wav, sizeof(wav), "whisper", "tr", stt_extras, 2U);
+        CHECK(n != 0U);
+        extra_total += n;
+    }
+    CHECK(contains(extra_joined, extra_total, "name=\"prompt\"\r\n\r\nYankivo testi"));
+    CHECK(contains(extra_joined, extra_total,
+                   "name=\"timestamp_granularities[]\"\r\n\r\nword"));
+    CHECK(extra_total > total);
+    CHECK(contains(extra_joined, extra_total, "filename=\"turn.wav\""));
+    CHECK(extra_total >= strlen(ending) &&
+          memcmp(extra_joined + extra_total - strlen(ending), ending,
+                 strlen(ending)) == 0);
     CHECK(ykv_json_append_stt_part(joined, 4U, 3U, wav, sizeof(wav), "whisper", "tr") == 0U);
 }
 

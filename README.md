@@ -18,7 +18,8 @@
 > not fit, so the STT panel streams Voice HAT slot 0 to the provider while it records (chunked
 > multipart, no capture buffer bound), ends on ~1 s of silence or on the page button, and the
 > configured real endpoint accepts the stream; that is a command-level device capture, not an
-> accepted acoustic result. No product STT/turn/TTS loop has been executed.
+> accepted acoustic result. No product STT/turn/TTS loop has been executed. The STT panel's
+> silence end is now the configured `silence_ms` (default 600 ms, 300-2000 ms, stored in NVS).
 > See the [current H1 evidence summary](docs/h1-evidence-summary.md).
 
 The target is one offline-configured ESP32-WROOM/NodeMCU-32S with a Google AIY Voice HAT V1.
@@ -54,6 +55,15 @@ not part of the deployed system.
   mDNS console/browse code are disabled, Wi-Fi/lwIP buffers and task stacks are reduced, and the
   setup AP DNS record is IPv4-only. The TTS test-panel streaming path still needs the larger
   16384-byte lwIP TCP window/send buffer and 16 dynamic RX buffers.
+- Text that reaches the model is prepared on the device. The VoxCPM2 usage guide is the reference:
+  only punctuation is a prosody cue, a parenthesized prefix is a voice/style instruction and braces
+  select phonemes, so control delimiters, invisible format characters, Markdown markers, symbols,
+  pictographs and emoji are removed from both the STT transcript and the TTS text. TTS text
+  additionally loses Markdown structure and writes numbers as Turkish words
+  (`1.234,56` → "bin iki yüz otuz dört virgül elli altı").
+- The TTS test panel speaks long text in ~180-character sentence pieces and concatenates the PCM
+  behind one streaming WAV header. Measured on device: a 917-character text now returns 63.4 s of
+  audio, where the same text used to come back as the last 4.6 s only.
 - `tools/h1_bridge.py` collects a bounded 100 ms raw microphone capture over 1.5 Mbaud UART;
   capture completes before transfer. It does not carry continuous raw I2S.
 - `TONE 3` exercises a low-level 1 kHz, three-second speaker test with bounded DMA silence

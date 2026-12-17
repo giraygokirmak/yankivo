@@ -19,12 +19,22 @@ void ykv_llm_test_defaults(ykv_llm_test_config_t *config)
     memset(config, 0, sizeof(*config));
     config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
     config->timeout_s = 120U;
+    config->silence_ms = YKV_LLM_TEST_SILENCE_DEFAULT_MS;
     (void)memcpy(config->language, "tr", 3U);
 }
 
 void ykv_llm_test_wipe(ykv_llm_test_config_t *config)
 {
     if (config != NULL) wipe(config, sizeof(*config));
+}
+
+uint16_t ykv_llm_test_silence_ms(const ykv_llm_test_config_t *config)
+{
+    if (config == NULL || config->silence_ms < YKV_LLM_TEST_SILENCE_MIN_MS ||
+        config->silence_ms > YKV_LLM_TEST_SILENCE_MAX_MS) {
+        return YKV_LLM_TEST_SILENCE_DEFAULT_MS;
+    }
+    return config->silence_ms;
 }
 
 static bool visible_text(const char *text, size_t length)
@@ -99,6 +109,115 @@ static const ykv_llm_test_header_t *find_header(
     return NULL;
 }
 
+/* Extra request-body fields. Names are limited to characters that are safe in
+ * both a JSON member name and a multipart form field; the managed keys are
+ * refused because the firmware already writes them. */
+static bool extra_name_char(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' ||
+           c == '[' || c == ']';
+}
+
+bool ykv_llm_test_extra_name_valid(const char *name)
+{
+    if (name == NULL) return false;
+    const size_t length = strlen(name);
+    if (length == 0U || length > YKV_LLM_TEST_EXTRA_NAME_MAX) return false;
+    for (size_t i = 0U; i < length; ++i) {
+        if (!extra_name_char((unsigned char)name[i])) return false;
+    }
+    return true;
+}
+
+bool ykv_llm_test_extra_reserved(const char *name)
+{
+    static const char *const managed[] = {
+        "model", "messages", "stream", "input", "voice", "file",
+        "language", "response_format", "speed", "temperature",
+    };
+    if (name == NULL) return false;
+    for (size_t i = 0U; i < sizeof(managed) / sizeof(managed[0]); ++i) {
+        if (header_names_equal(managed[i], name)) return true;
+    }
+    return false;
+}
+
+static bool json_number_valid(const char *value)
+{
+    const char *p = value;
+    if (*p == '-') ++p;
+    if (*p == '0') {
+        ++p;
+        if (*p >= '0' && *p <= '9') return false;
+    } else if (*p >= '1' && *p <= '9') {
+        while (*p >= '0' && *p <= '9') ++p;
+    } else {
+        return false;
+    }
+    if (*p == '.') {
+        ++p;
+        if (*p < '0' || *p > '9') return false;
+        while (*p >= '0' && *p <= '9') ++p;
+    }
+    if (*p == 'e' || *p == 'E') {
+        ++p;
+        if (*p == '+' || *p == '-') ++p;
+        if (*p < '0' || *p > '9') return false;
+        while (*p >= '0' && *p <= '9') ++p;
+    }
+    return *p == '\0';
+}
+
+bool ykv_llm_test_extra_value_valid(uint8_t type, const char *value)
+{
+    if (value == NULL) return false;
+    const size_t length = strlen(value);
+    if (length == 0U || length > YKV_LLM_TEST_EXTRA_VALUE_MAX) return false;
+    for (size_t i = 0U; i < length; ++i) {
+        const unsigned char c = (unsigned char)value[i];
+        if (c < 0x20U || c == 0x7fU) return false;
+    }
+    switch (type) {
+    case YKV_LLM_TEST_EXTRA_STRING:
+        return true;
+    case YKV_LLM_TEST_EXTRA_NUMBER:
+        return json_number_valid(value);
+    case YKV_LLM_TEST_EXTRA_BOOLEAN:
+        return strcmp(value, "true") == 0 || strcmp(value, "false") == 0;
+    case YKV_LLM_TEST_EXTRA_JSON: {
+        const char *end = NULL;
+        cJSON *root = cJSON_ParseWithLengthOpts(value, length + 1U, &end, true);
+        const bool valid = root != NULL && end != NULL && *end == '\0';
+        cJSON_Delete(root);
+        return valid;
+    }
+    default:
+        return false;
+    }
+}
+
+bool ykv_llm_test_extras_valid(const ykv_llm_test_config_t *config)
+{
+    if (config == NULL || config->extra_count > YKV_LLM_TEST_MAX_EXTRAS) {
+        return false;
+    }
+    for (size_t i = 0U; i < config->extra_count; ++i) {
+        const ykv_llm_test_extra_t *extra = &config->extras[i];
+        if (!ykv_llm_test_extra_name_valid(extra->name) ||
+            ykv_llm_test_extra_reserved(extra->name) ||
+            !ykv_llm_test_extra_value_valid(extra->type, extra->value)) {
+            return false;
+        }
+        for (size_t j = 0U; j < i; ++j) {
+            if (header_names_equal(config->extras[j].name, extra->name)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http)
 {
@@ -110,7 +229,8 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         strlen(config->language) > APP_CONFIG_LANGUAGE_MAX ||
         config->timeout_s < 1U ||
         config->timeout_s > YKV_LLM_TEST_TIMEOUT_MAX ||
-        config->header_count > YKV_LLM_TEST_MAX_HEADERS) {
+        config->header_count > YKV_LLM_TEST_MAX_HEADERS ||
+        !ykv_llm_test_extras_valid(config)) {
         return false;
     }
     const size_t voice_length = strlen(config->voice_id);
@@ -239,6 +359,87 @@ static bool apply_headers(const cJSON *headers, const ykv_llm_test_config_t *cur
     return true;
 }
 
+static bool extra_type_parse(const char *text, uint8_t *type)
+{
+    if (strcmp(text, "string") == 0) *type = YKV_LLM_TEST_EXTRA_STRING;
+    else if (strcmp(text, "number") == 0) *type = YKV_LLM_TEST_EXTRA_NUMBER;
+    else if (strcmp(text, "boolean") == 0) *type = YKV_LLM_TEST_EXTRA_BOOLEAN;
+    else if (strcmp(text, "json") == 0) *type = YKV_LLM_TEST_EXTRA_JSON;
+    else return false;
+    return true;
+}
+
+static bool apply_extras(const cJSON *extras, ykv_llm_test_config_t *candidate,
+                         ykv_config_input_error_t *error,
+                         ykv_config_input_status_t *result)
+{
+    if (!cJSON_IsArray(extras)) {
+        return fail(error, YKV_CONFIG_INPUT_TYPE, "extras", result);
+    }
+    const int count = cJSON_GetArraySize(extras);
+    if (count < 0 || (size_t)count > YKV_LLM_TEST_MAX_EXTRAS) {
+        return fail(error, YKV_CONFIG_INPUT_LENGTH, "extras", result);
+    }
+    const cJSON *item = NULL;
+    size_t index = 0U;
+    candidate->extra_count = 0U;
+    cJSON_ArrayForEach(item, extras) {
+        if (!cJSON_IsObject(item) || index >= YKV_LLM_TEST_MAX_EXTRAS) {
+            return fail(error, YKV_CONFIG_INPUT_TYPE, "extras", result);
+        }
+        const cJSON *name = NULL;
+        const cJSON *type = NULL;
+        const cJSON *value = NULL;
+        int members = 0;
+        const cJSON *child = NULL;
+        cJSON_ArrayForEach(child, item) {
+            if (child->string == NULL) {
+                return fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", result);
+            }
+            if (strcmp(child->string, "name") == 0) name = child;
+            else if (strcmp(child->string, "type") == 0) type = child;
+            else if (strcmp(child->string, "value") == 0) value = child;
+            else return fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", result);
+            ++members;
+        }
+        if (members != 3 || !cJSON_IsString(name) || !cJSON_IsString(type) ||
+            !cJSON_IsString(value) || name->valuestring == NULL ||
+            type->valuestring == NULL || value->valuestring == NULL) {
+            return fail(error, YKV_CONFIG_INPUT_TYPE, "extras", result);
+        }
+        uint8_t parsed_type = 0U;
+        if (!extra_type_parse(type->valuestring, &parsed_type)) {
+            return fail(error, YKV_CONFIG_INPUT_TYPE, "extras", result);
+        }
+        const size_t name_length = strlen(name->valuestring);
+        if (!ykv_llm_test_extra_name_valid(name->valuestring) ||
+            ykv_llm_test_extra_reserved(name->valuestring)) {
+            return fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", result);
+        }
+        if (!ykv_llm_test_extra_value_valid(parsed_type, value->valuestring)) {
+            return fail(error, parsed_type == YKV_LLM_TEST_EXTRA_NUMBER
+                                   ? YKV_CONFIG_INPUT_NUMBER : YKV_CONFIG_INPUT_TYPE,
+                        "extras", result);
+        }
+        for (size_t j = 0U; j < index; ++j) {
+            if (header_names_equal(candidate->extras[j].name, name->valuestring)) {
+                return fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", result);
+            }
+        }
+        ykv_llm_test_extra_t *destination = &candidate->extras[index];
+        if (!copy_string(destination->name, sizeof(destination->name),
+                         name->valuestring, name_length) ||
+            !copy_string(destination->value, sizeof(destination->value),
+                         value->valuestring, strlen(value->valuestring))) {
+            return fail(error, YKV_CONFIG_INPUT_LENGTH, "extras", result);
+        }
+        destination->type = parsed_type;
+        ++index;
+    }
+    candidate->extra_count = index;
+    return true;
+}
+
 ykv_config_input_status_t ykv_llm_test_apply_json(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
     bool allow_insecure_http, ykv_llm_test_config_t *candidate,
@@ -277,6 +478,7 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     }
     bool seen_url = false, seen_model = false, seen_voice = false;
     bool seen_language = false, seen_timeout = false, seen_headers = false;
+    bool seen_silence = false, seen_extras = false;
     const cJSON *child = NULL;
     cJSON_ArrayForEach(child, root) {
         if (child->string == NULL) {
@@ -348,10 +550,24 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "timeout_s", &result); break;
             }
             candidate->timeout_s = (uint16_t)child->valuedouble;
+        } else if (strcmp(child->string, "silence_ms") == 0) {
+            if (seen_silence) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "silence_ms", &result); break; }
+            seen_silence = true;
+            if (!cJSON_IsNumber(child) ||
+                child->valuedouble < (double)YKV_LLM_TEST_SILENCE_MIN_MS ||
+                child->valuedouble > (double)YKV_LLM_TEST_SILENCE_MAX_MS ||
+                child->valuedouble != (double)(int)child->valuedouble) {
+                fail(error, YKV_CONFIG_INPUT_NUMBER, "silence_ms", &result); break;
+            }
+            candidate->silence_ms = (uint16_t)child->valuedouble;
         } else if (strcmp(child->string, "headers") == 0) {
             if (seen_headers) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "headers", &result); break; }
             seen_headers = true;
             if (!apply_headers(child, current, candidate, error, &result)) break;
+        } else if (strcmp(child->string, "extras") == 0) {
+            if (seen_extras) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", &result); break; }
+            seen_extras = true;
+            if (!apply_extras(child, candidate, error, &result)) break;
         } else {
             fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown", &result);
             break;
@@ -380,6 +596,32 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     return YKV_CONFIG_INPUT_OK;
 }
 
+static bool add_extras_json(cJSON *root, const ykv_llm_test_config_t *config)
+{
+    static const char *const type_names[] = {"string", "number", "boolean", "json"};
+    cJSON *extras = cJSON_CreateArray();
+    if (extras == NULL) return false;
+    for (size_t i = 0U; i < config->extra_count && i < YKV_LLM_TEST_MAX_EXTRAS; ++i) {
+        const uint8_t type = config->extras[i].type;
+        if (type >= sizeof(type_names) / sizeof(type_names[0])) {
+            cJSON_Delete(extras);
+            return false;
+        }
+        cJSON *item = cJSON_CreateObject();
+        if (item == NULL ||
+            cJSON_AddStringToObject(item, "name", config->extras[i].name) == NULL ||
+            cJSON_AddStringToObject(item, "type", type_names[type]) == NULL ||
+            cJSON_AddStringToObject(item, "value", config->extras[i].value) == NULL) {
+            cJSON_Delete(item);
+            cJSON_Delete(extras);
+            return false;
+        }
+        cJSON_AddItemToArray(extras, item);
+    }
+    cJSON_AddItemToObject(root, "extras", extras);
+    return true;
+}
+
 bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
                               char *output, size_t output_size)
 {
@@ -390,8 +632,7 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
         cJSON_Delete(root);
         cJSON_Delete(headers);
         return false;
-    }
-    (void)cJSON_AddNumberToObject(root, "schema", YKV_LLM_TEST_SCHEMA_VERSION);
+    }    (void)cJSON_AddNumberToObject(root, "schema", YKV_LLM_TEST_SCHEMA_VERSION);
     (void)cJSON_AddStringToObject(root, "base_url", config->base_url);
     (void)cJSON_AddStringToObject(root, "model_id", config->model_id);
     if (config->voice_id[0] != '\0') {
@@ -399,6 +640,7 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
     }
     (void)cJSON_AddStringToObject(root, "language", config->language);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
+    (void)cJSON_AddNumberToObject(root, "silence_ms", config->silence_ms);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
         cJSON *header = cJSON_CreateObject();
         if (header == NULL) {
@@ -411,6 +653,10 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
         (void)cJSON_AddItemToArray(headers, header);
     }
     (void)cJSON_AddItemToObject(root, "headers", headers);
+    if (!add_extras_json(root, config)) {
+        cJSON_Delete(root);
+        return false;
+    }
     const bool ok = cJSON_PrintPreallocated(root, output, (int)output_size, false);
     cJSON_Delete(root);
     return ok;
@@ -433,11 +679,16 @@ bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
     (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
     (void)cJSON_AddStringToObject(root, "language", config->language);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
+    (void)cJSON_AddNumberToObject(root, "silence_ms", config->silence_ms);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
         (void)cJSON_AddItemToArray(headers,
             cJSON_CreateString(config->headers[i].name));
     }
     (void)cJSON_AddItemToObject(root, "headers", headers);
+    if (!add_extras_json(root, config)) {
+        cJSON_Delete(root);
+        return false;
+    }
     (void)cJSON_AddBoolToObject(root, "configured",
         config->base_url[0] != '\0' && config->model_id[0] != '\0');
     const bool ok = cJSON_PrintPreallocated(root, output, (int)output_size, false);

@@ -63,21 +63,31 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
     size_t actual = length;
     result = nvs_get_blob(handle, key, blob, &actual);
     nvs_close(handle);
-    ykv_llm_test_config_t candidate;
+    ykv_llm_test_config_t *candidate =
+        (ykv_llm_test_config_t *)malloc(sizeof(*candidate));
+    if (candidate == NULL) {
+        wipe(blob, length);
+        free(blob);
+        if (error != NULL) *error = "memory";
+        return YKV_LLM_TEST_STORE_MEMORY;
+    }
     ykv_config_input_error_t input_error = {0};
     const bool parsed = result == ESP_OK && actual == length &&
-        ykv_llm_test_apply_json(config, blob, length, true, &candidate, &input_error) ==
+        ykv_llm_test_apply_json(config, blob, length, true, candidate, &input_error) ==
             YKV_CONFIG_INPUT_OK &&
-        ykv_llm_test_config_valid(&candidate, true);
+        ykv_llm_test_config_valid(candidate, true);
     wipe(blob, length);
     free(blob);
     if (!parsed) {
+        ykv_llm_test_wipe(candidate);
+        free(candidate);
         ykv_llm_test_defaults(config);
         if (error != NULL) *error = "bad_schema";
         return YKV_LLM_TEST_STORE_BAD_SCHEMA;
     }
-    *config = candidate;
-    ykv_llm_test_wipe(&candidate);
+    *config = *candidate;
+    ykv_llm_test_wipe(candidate);
+    free(candidate);
     return YKV_LLM_TEST_STORE_OK;
 }
 

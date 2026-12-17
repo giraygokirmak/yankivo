@@ -113,6 +113,7 @@ endif()
 add_executable(test_product_protocol
     "${TEST_SOURCE_DIR}/test_product_protocol.c"
     "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+    "${FROZEN_FIRMWARE_DIR}/text_speech.c"
     "${FROZEN_FIRMWARE_DIR}/wav.c"
     "${CJSON_SOURCE}"
 )
@@ -164,6 +165,7 @@ add_executable(test_llm_client_transport
     "${FROZEN_FIRMWARE_DIR}/llm_client.c"
     "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
     "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+    "${FROZEN_FIRMWARE_DIR}/text_speech.c"
     "${FROZEN_FIRMWARE_DIR}/wav.c"
     "${FROZEN_FIRMWARE_DIR}/app_config.c"
     "${CJSON_SOURCE}"
@@ -179,6 +181,20 @@ target_include_directories(test_llm_client_transport PRIVATE
 )
 ykv_test_options(test_llm_client_transport)
 add_test(NAME llm_client_transport COMMAND test_llm_client_transport)
+
+# Text preparation for JSON/LLM (sanitize) and TTS (Markdown + Turkish
+# numbers). Pure host code, no device or provider.
+add_executable(test_text_speech
+    "${TEST_SOURCE_DIR}/test_text_speech.c"
+    "${FROZEN_FIRMWARE_DIR}/text_speech.c"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_text_speech PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${UNITY_DIR}"
+)
+ykv_test_options(test_text_speech)
+add_test(NAME text_speech COMMAND test_text_speech)
 
 # Explicitly opt-in device-store mock. It validates sequencing and corruption
 # rejection, not physical flash write atomicity, power cuts or H1 acceptance.

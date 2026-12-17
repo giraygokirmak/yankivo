@@ -816,14 +816,14 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 #define STT_RECORD_RING_BYTES 40960U
 #define STT_RECORD_RING_WAIT_MS 20U
 /* Talk detection: a block is active above a fixed floor or twice the measured
- * noise floor; speech ends after 900 ms without an active block and the
- * capture is abandoned after 6 s without any speech. */
+ * noise floor; speech ends after a silence window configured from the panel
+ * (default 600 ms, accepted range 300-2000 ms) and the capture is abandoned
+ * after 6 s without any speech. */
 #define STT_RECORD_LEVEL_FLOOR 130
 #define STT_RECORD_PEAK_LEVEL 1500
 #define STT_RECORD_END_LEVEL 90
 #define STT_RECORD_NOISE_START 60
 #define STT_RECORD_SPEECH_BLOCKS 5U
-#define STT_RECORD_SILENCE_MS 900U
 #define STT_RECORD_NO_SPEECH_MS 6000U
 /* The first blocks after the input is enabled carry a turn-on transient: a
  * 2026-12-17 device run logged level_max=391 and peak=594 in a silent room,
@@ -943,6 +943,7 @@ typedef struct {
     volatile unsigned dropped;
     unsigned active_ms;
     unsigned silence_ms;
+    unsigned silence_limit_ms;
     unsigned active_blocks;
     int noise;
     int max_level;
@@ -1035,7 +1036,7 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
     } else {
         ctx->silence_ms += 10U;
     }
-    if (ctx->silence_ms >= STT_RECORD_SILENCE_MS) {
+    if (ctx->silence_ms >= ctx->silence_limit_ms) {
         /* Speech was announced on a burst that never became a voiced span
          * (a click or a door slam); report it as no speech instead of sending
          * it upstream to be hallucinated into text. */
@@ -1183,11 +1184,11 @@ static void stt_record_worker(void *argument)
     }
     uart_bridge_logf(
         "STT-REC: ms=%u captured=%u peak=%d level_max=%d noise=%d speech=%u "
-        "dropped=%u ended=%d result=%d",
+        "dropped=%u ended=%d result=%d silence=%u",
         (unsigned)(ctx->captured / STT_RECORD_BYTES_PER_MS),
         (unsigned)ctx->captured, ctx->peak, ctx->max_level, ctx->noise,
         ctx->speech ? 1U : 0U, (unsigned)ctx->dropped, (int)ctx->ended,
-        (int)capture);
+        (int)capture, ctx->silence_limit_ms);
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_record.captured = ctx->captured;
     s_record.elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
@@ -1246,6 +1247,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     ctx->config = config;
     ctx->allow_insecure = allow;
     ctx->noise = STT_RECORD_NOISE_START;
+    ctx->silence_limit_ms = ykv_llm_test_silence_ms(config);
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_record.state = STT_RECORD_CAPTURING;
     s_record.captured = 0U;

@@ -474,6 +474,69 @@ static void test_stt_stream_reports_upstream_status(void)
     TEST_ASSERT_TRUE(terminated);
 }
 
+/* Extra request-body fields must be serialized on the wire with their JSON
+ * type, not folded into the text or dropped. */
+static void test_llm_extra_fields_in_body(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    config.extra_count = 2U;
+    (void)snprintf(config.extras[0].name, sizeof(config.extras[0].name), "user");
+    (void)snprintf(config.extras[0].value, sizeof(config.extras[0].value),
+                   "yankivo/esp32/main");
+    config.extras[0].type = YKV_LLM_TEST_EXTRA_STRING;
+    (void)snprintf(config.extras[1].name, sizeof(config.extras[1].name),
+                   "max_completion_tokens");
+    (void)snprintf(config.extras[1].value, sizeof(config.extras[1].value), "900");
+    config.extras[1].type = YKV_LLM_TEST_EXTRA_NUMBER;
+    s_client.response = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    s_client.response_length = strlen(s_client.response);
+    char answer[32] = "";
+    int status = 0;
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_llm_test_chat(&config, true, "Merhaba", answer, sizeof(answer), &status));
+    TEST_ASSERT_EQUAL_STRING("ok", answer);
+    TEST_ASSERT_TRUE(s_client.opened);
+    TEST_ASSERT_EQUAL_INT((int)s_client.body_written, s_client.open_length);
+    const char *body = (const char *)s_client.body;
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"user\":\"yankivo/esp32/main\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"max_completion_tokens\":900"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"stream\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"content\":\"Merhaba\""));
+}
+
+/* STT extra fields are multipart text parts placed before the file part. */
+static void test_stt_extra_form_field_in_body(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    config.extra_count = 1U;
+    (void)snprintf(config.extras[0].name, sizeof(config.extras[0].name), "prompt");
+    (void)snprintf(config.extras[0].value, sizeof(config.extras[0].value),
+                   "yankivo testi");
+    config.extras[0].type = YKV_LLM_TEST_EXTRA_STRING;
+    wav_reader_t reader = {s_wav, sizeof(s_wav), 0U, 0U, 0U};
+    s_client.response = "{\"text\":\"merhaba\"}";
+    s_client.response_length = strlen(s_client.response);
+    char text[64];
+    int status = 0;
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_stt_test_transcribe(&config, true, sizeof(s_wav), read_wav, &reader,
+                                text, sizeof(text), &status));
+    TEST_ASSERT_EQUAL_STRING("merhaba", text);
+    TEST_ASSERT_EQUAL_INT((int)s_client.body_written, s_client.open_length);
+    static const char needle[] = "name=\"prompt\"\r\n\r\nyankivo testi";
+    const uint8_t *extra = find_bytes(s_client.body, s_client.body_written,
+                                      (const uint8_t *)needle, sizeof(needle) - 1U);
+    const uint8_t *file = find_bytes(s_client.body, s_client.body_written,
+                                     (const uint8_t *)"name=\"file\"", 11U);
+    TEST_ASSERT_NOT_NULL(extra);
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_TRUE(file > extra);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -483,5 +546,7 @@ int main(void)
     RUN_TEST(test_stt_stops_after_audio_read_failure);
     RUN_TEST(test_stt_stream_chunked_unknown_length);
     RUN_TEST(test_stt_stream_reports_upstream_status);
+    RUN_TEST(test_llm_extra_fields_in_body);
+    RUN_TEST(test_stt_extra_form_field_in_body);
     return UNITY_END();
 }

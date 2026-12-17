@@ -25,14 +25,41 @@ extern "C" {
 #define YKV_LLM_TEST_HEADER_VALUE_MAX APP_CONFIG_AUTH_VALUE_MAX
 #define YKV_LLM_TEST_PROMPT_MAX 1000U
 #define YKV_LLM_TEST_TIMEOUT_MAX 600U
+/* Extra request-body fields. The panel-managed keys (model, messages, stream,
+ * input, voice, file, language, response_format, speed, temperature) are
+ * rejected so a saved record cannot duplicate or override them. Values are
+ * typed: string, number, boolean or a raw JSON value. */
+#define YKV_LLM_TEST_MAX_EXTRAS 8U
+#define YKV_LLM_TEST_EXTRA_NAME_MAX 48U
+#define YKV_LLM_TEST_EXTRA_VALUE_MAX 256U
+/* Device STT capture ends after this much silence once speech started. The
+ * industry turn-end defaults sit around 400-700 ms (OpenAI Realtime 500 ms,
+ * LiveKit 500 ms, Azure ~500 ms), so 600 ms is the shipped default and the
+ * value stays adjustable from the panel within these bounds. */
+#define YKV_LLM_TEST_SILENCE_MIN_MS 300U
+#define YKV_LLM_TEST_SILENCE_MAX_MS 2000U
+#define YKV_LLM_TEST_SILENCE_DEFAULT_MS 600U
 #define YKV_TTS_TEST_PROMPT_MAX APP_CONFIG_TEXT_MAX
-#define YKV_LLM_TEST_JSON_MAX 6144U
-#define YKV_LLM_TEST_PUBLIC_JSON_MAX 1536U
+#define YKV_LLM_TEST_JSON_MAX 8192U
+#define YKV_LLM_TEST_PUBLIC_JSON_MAX 8192U
 
 typedef struct {
     char name[YKV_LLM_TEST_HEADER_NAME_MAX + 1U];
     char value[YKV_LLM_TEST_HEADER_VALUE_MAX + 1U];
 } ykv_llm_test_header_t;
+
+typedef enum {
+    YKV_LLM_TEST_EXTRA_STRING = 0,
+    YKV_LLM_TEST_EXTRA_NUMBER,
+    YKV_LLM_TEST_EXTRA_BOOLEAN,
+    YKV_LLM_TEST_EXTRA_JSON,
+} ykv_llm_test_extra_type_t;
+
+typedef struct {
+    char name[YKV_LLM_TEST_EXTRA_NAME_MAX + 1U];
+    char value[YKV_LLM_TEST_EXTRA_VALUE_MAX + 1U];
+    uint8_t type;
+} ykv_llm_test_extra_t;
 
 typedef struct {
     uint32_t schema;
@@ -41,12 +68,25 @@ typedef struct {
     char voice_id[APP_CONFIG_VOICE_ID_MAX + 1U];
     char language[APP_CONFIG_LANGUAGE_MAX + 1U];
     uint16_t timeout_s;
+    uint16_t silence_ms;
     size_t header_count;
     ykv_llm_test_header_t headers[YKV_LLM_TEST_MAX_HEADERS];
+    size_t extra_count;
+    ykv_llm_test_extra_t extras[YKV_LLM_TEST_MAX_EXTRAS];
 } ykv_llm_test_config_t;
+
+/* Extra-field validation shared by the POST path and stored-record checks. */
+bool ykv_llm_test_extra_name_valid(const char *name);
+bool ykv_llm_test_extra_value_valid(uint8_t type, const char *value);
+bool ykv_llm_test_extra_reserved(const char *name);
+bool ykv_llm_test_extras_valid(const ykv_llm_test_config_t *config);
 
 void ykv_llm_test_defaults(ykv_llm_test_config_t *config);
 void ykv_llm_test_wipe(ykv_llm_test_config_t *config);
+
+/* Effective silence-based end for device STT capture: the stored value when it
+ * is inside the accepted range, otherwise the default. */
+uint16_t ykv_llm_test_silence_ms(const ykv_llm_test_config_t *config);
 
 bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http);
