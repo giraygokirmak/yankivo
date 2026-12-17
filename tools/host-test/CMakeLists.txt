@@ -156,6 +156,30 @@ ykv_test_options(test_llm_client_bounds)
 target_link_options(test_llm_client_bounds PRIVATE -Wl,--gc-sections)
 add_test(NAME llm_client_bounds COMMAND test_llm_client_bounds)
 
+# Full production STT test-panel path against a mocked esp_http_client: header
+# values (multipart Content-Type vs JSON Accept), streamed body length and error
+# mapping. No socket, TLS session or provider is involved.
+add_executable(test_llm_client_transport
+    "${TEST_SOURCE_DIR}/test_llm_client_transport.c"
+    "${FROZEN_FIRMWARE_DIR}/llm_client.c"
+    "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
+    "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+    "${FROZEN_FIRMWARE_DIR}/wav.c"
+    "${FROZEN_FIRMWARE_DIR}/app_config.c"
+    "${CJSON_SOURCE}"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_llm_client_transport PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${TEST_SOURCE_DIR}/http_stubs"
+    "${TEST_SOURCE_DIR}"
+    "${IDF_PATH}/components/json/cJSON"
+    "${IDF_PATH}/components/esp_common/include"
+    "${UNITY_DIR}"
+)
+ykv_test_options(test_llm_client_transport)
+add_test(NAME llm_client_transport COMMAND test_llm_client_transport)
+
 # Explicitly opt-in device-store mock. It validates sequencing and corruption
 # rejection, not physical flash write atomicity, power cuts or H1 acceptance.
 if(YKV_NVS_MOCK_TEST)

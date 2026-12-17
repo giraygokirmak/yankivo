@@ -330,7 +330,7 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
 }
 
 static esp_err_t init_test_client(const ykv_llm_test_config_t *config,
-                                  bool allow_insecure_http, const char *suffix,
+                                  const char *suffix,
                                   const char *content_type, const char *accept,
                                   esp_http_client_handle_t *out)
 {
@@ -384,7 +384,7 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
                                                       request, YKV_HTTP_REQUEST_MAX);
     esp_http_client_handle_t client = NULL;
     esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
-        init_test_client(config, allow_insecure_http, "/chat/completions",
+        init_test_client(config, "/chat/completions",
                          "application/json", "application/json", &client);
     int status = 0;
     if (result == ESP_OK) result = esp_http_client_open(client, (int)length);
@@ -444,9 +444,9 @@ esp_err_t ykv_stt_test_transcribe(
                    "multipart/form-data; boundary=%s",
                    ykv_stt_multipart_boundary);
     esp_http_client_handle_t client = NULL;
-    esp_err_t result = init_test_client(config, allow_insecure_http,
+    esp_err_t result = init_test_client(config,
                                         "/audio/transcriptions",
-                                        "application/json", content_type,
+                                        content_type, "application/json",
                                         &client);
     if (result == ESP_OK) result = esp_http_client_open(client, (int)total_length);
     if (result == ESP_OK) {
@@ -532,7 +532,7 @@ esp_err_t ykv_tts_test_stream(
         request, YKV_HTTP_REQUEST_MAX);
     esp_http_client_handle_t client = NULL;
     esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
-        init_test_client(config, allow_insecure_http, "/audio/speech",
+        init_test_client(config, "/audio/speech",
                          "application/json", "audio/wav", &client);
     if (result == ESP_OK) result = esp_http_client_open(client, (int)length);
     if (result == ESP_OK) result = write_all(client, (const uint8_t *)request, length);

@@ -95,7 +95,9 @@ static esp_err_t configure_ap_dhcp_dns(void)
     if (ap == NULL) return ESP_ERR_INVALID_STATE;
     esp_netif_dns_info_t dns;
     memset(&dns, 0, sizeof(dns));
-    IP_ADDR4(&dns.ip, 192, 168, 4, 1);
+    /* CONFIG_LWIP_IPV6 is disabled: lwIP's IP_ADDR4 expects an ip4_addr_t*. */
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    IP_ADDR4(&dns.ip.u_addr.ip4, 192, 168, 4, 1);
     /* Stop our own DHCP server (not the client) to change options atomically. */
     (void)esp_netif_dhcps_stop(ap);
     esp_err_t result = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);

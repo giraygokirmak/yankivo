@@ -480,3 +480,58 @@ there is no live STT request, browser microphone recording, or upstream-provider
 it. Browser microphone capture additionally requires a secure context (HTTPS or localhost) and
 is unavailable from the plain-HTTP LAN portal. These are HOST-UNIT/build results only; full
 product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
+
+RAM-trim and STT transport increment (2026-12-17): this build trims product RAM/feature scope and
+fixes two defects found while exercising the STT test panel on the device.
+
+- Wi-Fi/network: `CONFIG_BT_ENABLED=n`, `CONFIG_LWIP_IPV6=n`, WPA3-SAE/OWE/Enterprise off. The
+  setup-AP DNS option had to become IPv4-only (`dns.ip.type = ESP_IPADDR_TYPE_V4` before
+  `IP_ADDR4(&dns.ip.u_addr.ip4, ...)`) because `IP_ADDR4` no longer accepted the union member once
+  IPv6 was compiled out. Static RX buffers are 3, dynamic RX 16 (kept for the concurrent TTS
+  browser-download/outbound-read pattern), dynamic TX 16, static RX management buffers off with
+  4 dynamic management buffers, `MGMT_SBUF_NUM=16`, DHCP server 2 stations, `LWIP_MAX_SOCKETS=10`,
+  mDNS limited to one interface/service with console CLI and browse disabled.
+- HTTP server: `CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024` (Chrome's client-hint/Sec-Fetch request
+  headers exceed the 512-byte default, which made esp_http_server answer every portal request with
+  HTTP 400) and `CONFIG_HTTPD_MAX_URI_LEN=256`.
+- Task stacks: main 3072, esp_timer 2048, system-event 2048, idle 1024; mDNS task 2048.
+- `init_test_client()` no longer takes the unused `allow_insecure_http` flag (the URL is validated
+  before the call), so the production file compiles warning-free under `-Werror` in the host
+  harness.
+- Latent STT defect fixed: `ykv_stt_test_transcribe()` passed `"application/json"` as the
+  request `Content-Type` and the multipart content type as `Accept`. Every real multipart upload
+  therefore declared a JSON body while sending form data. The arguments are now
+  `content_type, "application/json"`, and the new host target `test_llm_client_transport`
+  compiles the production function against a mocked `esp_http_client` to assert both header
+  values, the streamed body length, the upstream status mapping and audio-read failure handling.
+  Host suites are now 8/8 PASS (GCC 16.2.0); the other seven suites are unchanged.
+- Build: `yankivo.bin` = `0xf27e0` bytes (46% of the 0x1c0000 app slot free). Serial boot reports
+  `Free heap: 172792; largest: 110592`; `free_heap` in `/api/diagnostics` is 164-168 KiB while
+  the portal, mDNS and Wi-Fi are up. The 192044-byte capture arena still cannot be allocated
+  (`largest: 110592`), so turn/wake device microphones remain unavailable.
+- LwIP streaming values required by the earlier TTS work are unchanged: `TCP_SND_BUF_DEFAULT` and
+  `TCP_WND_DEFAULT` 16384, `TCPIP_RECVMBOX_SIZE`/`TCP_RECVMBOX_SIZE` 16.
+
+STT transport evidence on the flashed device (2026-12-17):
+
+- LAN mock (`http://192.168.2.114:18082/v1`, raw socket server, no provider): 4096-, 16384- and
+  40960-byte WAV bodies all returned `{"ok":true,"status":200,"text":"raw mock"}` in 0.23 s,
+  0.40 s and 0.79 s; the 41,426-byte multipart body arrived complete in 0.57 s.
+- Real upstream (`http://192.168.2.10:5151/v1`, `openai/whisper-large-v3`, `language=tr`,
+  stored `Authorization` header preserved by posting an empty value): two `curl` uploads of a
+  1.29 s 16 kHz mono `sentence.wav` (41,402 bytes) returned `{"ok":true,"status":200,"text":"
+  Merhaba."}` in 9.82 s (first, cold) and 2.68 s (repeat). No transcript, URL or header value is
+  logged by the firmware.
+- Earlier 40 KB uploads stalled at ~10,240 bytes with `ESP_ERR_HTTP_WRITE_DATA` on the device and
+  TCP connect attempts sometimes expired after 10 s. Repeated runs showed this was a Wi-Fi path
+  problem, not a buffer-size problem: with the laptop moved from the 5 GHz `bride` BSSID to the
+  same 2.4 GHz AP as the device (RSSI -67..-84, RTT 18-330 ms), the same 41 KB multipart upload
+  completed in under 0.6 s at the mock and the real provider request succeeded. No further
+  dynamic TX buffer increase was retained.
+- Known limitation (accepted for the trusted-LAN Phase 1 scope): the STT handler connects to the
+  upstream before consuming the browser upload, so an unreachable upstream can hold one of the
+  four `httpd` sockets until `timeout_s` (1-600 s) expires.
+- Browser microphone capture was not re-exercised in this increment; it still requires a secure
+  context (HTTPS or `http://localhost`), so the plain-HTTP LAN portal cannot record. These are
+  command-level device transport/upstream observations. No acoustic measurement exists, and full
+  product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.

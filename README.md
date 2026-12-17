@@ -13,9 +13,11 @@
 > counter gate and bounded tone comparison, while H1 remains open. No intelligible
 > device-microphone result has been established. H0 is **closed** by operator confirmation on
 > 2026-12-16. For H1 development the operator working convention **slot 0 = right microphone,
-> slot 1 = left microphone** is accepted without a further mapping trial. DSP, networking,
-> wake-word, upstream integrations and end-to-end testing remain unverified or blocked. No real
-> provider is configured.
+> slot 1 = left microphone** is accepted without a further mapping trial. DSP, wake-word and
+> end-to-end turn testing remain unverified or blocked; the device microphone capture arena is
+> still unavailable. A real STT endpoint is configured for the browser test panel and a
+> command-level STT upload returned a 200 transcription, but no product STT/turn/TTS loop has been
+> executed.
 > See the [current H1 evidence summary](docs/h1-evidence-summary.md).
 
 The target is one offline-configured ESP32-WROOM/NodeMCU-32S with a Google AIY Voice HAT V1.
@@ -47,6 +49,10 @@ not part of the deployed system.
   (configuration store, setup portal, Wi-Fi management, turn control, wake and upstream client
   scaffolding). These modules compile and pass host unit tests only; they have not been validated
   on device and are not yet a verified product runtime.
+- The product build is RAM-trimmed for this board: Bluetooth, IPv6, WPA3/OWE/Enterprise Wi-Fi and
+  mDNS console/browse code are disabled, Wi-Fi/lwIP buffers and task stacks are reduced, and the
+  setup AP DNS record is IPv4-only. The TTS test-panel streaming path still needs the larger
+  16384-byte lwIP TCP window/send buffer and 16 dynamic RX buffers.
 - `tools/h1_bridge.py` collects a bounded 100 ms raw microphone capture over 1.5 Mbaud UART;
   capture completes before transfer. It does not carry continuous raw I2S.
 - `TONE 3` exercises a low-level 1 kHz, three-second speaker test with bounded DMA silence

@@ -25,6 +25,12 @@ not a successful test.
 - `test_llm_client_bounds.c`: declared and unknown-length HTTP bodies around
   the exact 64-byte limit, incomplete/empty bodies and status rejection. No
   TLS or provider request is made.
+- `test_llm_client_transport.c`: compiles the production
+  `ykv_stt_test_transcribe()` against a mocked `esp_http_client`. It asserts the
+  multipart `Content-Type`/JSON `Accept` header values (the pair that was once
+  swapped), the streamed body length from the WAV reader, upstream status
+  mapping and audio-read failure handling. No socket, TLS session or provider
+  is contacted.
 - `test_config_store_esp.c`: explicitly mocked NVS sequencing, corruption
   rejection, I/O failure rollback, and opening/clearing. This does not prove
   physical power-cut atomicity and never auto-erases NVS.
