@@ -8,7 +8,7 @@
 
 #define YKV_WAV_HEADER_BYTES 44U
 #define YKV_TTS_RESPONSE_MAX 196608U
-#define YKV_TTS_DECODE_BUFFER_BYTES 12288U
+#define YKV_TTS_DECODE_BUFFER_BYTES 1024U
 /* Plain ESP32 has no PSRAM. Product PCM reuses the H1 capture arena, keeping
  * a separate contiguous TTS response bounded at <= 192 KiB. */
 #define YKV_PRODUCT_RECORD_MS 6000U

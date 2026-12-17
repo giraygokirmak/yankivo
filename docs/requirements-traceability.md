@@ -438,3 +438,26 @@ and wrong Content-Type returned `415 wav_required`; headless Chrome sent the rea
 response and reported "Ses yanıtı Voice HAT üzerinden oynatıldı." This is command-level
 test-panel transport/software evidence only; no acoustic SPL measurement or full product
 STT/turn/TTS acceptance is claimed.
+
+Voice HAT playback buffering increment (2026-12-17): `partitions.csv` now assigns the app
+`0x10000`/`0x1C0000` and `model` `0x1D0000`/`0x20000` (64 KiB tail free); `yankivo.bin` is
+`0x1001e0` bytes (43% of the app slot free). `POST /api/tts-test/play` buffers received WAV bytes
+in a 96 KiB stream buffer filled in 4 KiB chunks by the HTTP worker; a decode task (`ykv_ttsdec`,
+priority 18, stack 5120, 1024-byte decode buffer) primes 94208 bytes (~0.98 s of 48 kHz mono S16)
+before the first I2S write and then decodes and writes synchronously through
+`audio_playback_write` (no second PCM ring). `audio_playback_finish` emits one telemetry line
+`TTS-PLAY: ms=<wall> dma_ovf=<underrun events> result=<err>` with `dma_ovf` sampled before
+`product_stop_audio`. Host tests remain 7/7 PASS. On the flashed device three consecutive `curl`
+uploads of the real 1,274,924-byte WAV returned `{"ok":true,"bytes":1274924,"samples":637440}`
+with `TTS-PLAY: ms=13263 dma_ovf=0 result=0` (cold boot included), and five
+`/api/tts-test/request` runs returned the full 1,274,924 bytes after the earlier lwIP tuning
+(window 32768, recv mailbox 25, `TCP_WND_UPDATE_THRESHOLD=1`) was reverted to the committed
+16384/16 values; with that tuning downstream sends failed with
+`httpd_sock_err: error in send : 11` after 20072 bytes. Known limitation: with the real browser
+upload the device receive buffer occasionally empties for 0.25-1.4 s because the sender is held on
+a zero TCP window and waits for its persist probe, producing brief silence (`auto_clear_after_cb`)
+and `dma_ovf` up to 241 in some headless-Chrome runs while other runs report `dma_ovf=0`; raw
+upload without playback sustains 250-450 kB/s, so this is a zero-window stall rather than link
+capacity. Reducing the upload rate (client-side 24 kHz downmix, or mu-law) was evaluated and
+deferred. No acoustic measurement exists; full product STT/turn/TTS REAL-UPSTREAM acceptance
+remains **NOT EXECUTED**.

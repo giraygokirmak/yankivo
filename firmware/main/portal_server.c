@@ -13,6 +13,8 @@
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
+#include "freertos/task.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -659,12 +661,31 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
 }
 
 #define TTS_PLAY_MAX_BYTES (8U * 1024U * 1024U)
-#define TTS_PLAY_RX_CHUNK 1024U
+#define TTS_PLAY_RX_CHUNK 4096U
+#define TTS_PLAY_RAW_RING_BYTES 98304U
+/* Start playback only once the ring is effectively full (~1.0 s of 48 kHz mono
+ * S16 source audio), so client start-up/slow start and a later retransmit
+ * stall are both absorbed before the DMA is enabled. */
+#define TTS_PLAY_PRIME_BYTES (TTS_PLAY_RAW_RING_BYTES - TTS_PLAY_RX_CHUNK)
+#define TTS_PLAY_TASK_STACK 5120U
 
 typedef struct {
     bool started;
     esp_err_t error;
 } hw_playback_t;
+
+typedef struct {
+    ykv_wav_stream_t stream;
+    uint8_t *decode;
+    uint32_t total;
+    hw_playback_t playback;
+    StreamBufferHandle_t ring;
+    SemaphoreHandle_t done;
+    volatile bool stop;
+    volatile bool failed;
+    bool stream_ok;
+    size_t samples;
+} tts_play_ctx_t;
 
 static bool hw_audio_sink(const uint8_t *data, size_t length, void *opaque)
 {
@@ -680,6 +701,51 @@ static bool hw_audio_sink(const uint8_t *data, size_t length, void *opaque)
     const esp_err_t result = audio_playback_write(data, length);
     if (result != ESP_OK) playback->error = result;
     return result == ESP_OK;
+}
+
+/* Decode/playback runs apart from the HTTP worker so socket receive windows
+ * can be drained in multi-kilobyte chunks without being stalled by real-time
+ * I2S pacing (which previously caused small-window TCP stalls and DMA gaps).
+ * The 96 KiB raw ring holds ~1.0 s of 48 kHz mono S16 source audio, so a rare
+ * half-second TCP retransmit stall does not reach the I2S DMA. */
+static void tts_play_decode_task(void *argument)
+{
+    tts_play_ctx_t *ctx = (tts_play_ctx_t *)argument;
+    uint8_t raw[2048];
+    uint32_t consumed = 0U;
+    const size_t prime = ctx->total < TTS_PLAY_PRIME_BYTES
+                             ? (size_t)ctx->total : TTS_PLAY_PRIME_BYTES;
+    while (!ctx->stop && xStreamBufferBytesAvailable(ctx->ring) < prime) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    while (!ctx->stop && consumed < ctx->total) {
+        const size_t got = xStreamBufferReceive(ctx->ring, raw, sizeof(raw),
+                                                pdMS_TO_TICKS(50));
+        if (got == 0U) continue;
+        consumed += (uint32_t)got;
+        if (!ykv_wav_stream_feed(&ctx->stream, raw, got, hw_audio_sink,
+                                 &ctx->playback)) {
+            ctx->stream_ok = false;
+            ctx->failed = true;
+            break;
+        }
+        if (ctx->playback.error != ESP_OK) {
+            ctx->stream_ok = false;
+            ctx->failed = true;
+            break;
+        }
+    }
+    if (!ctx->stop && ctx->stream_ok && consumed == ctx->total) {
+        if (!ykv_wav_stream_finish(&ctx->stream, hw_audio_sink, &ctx->playback,
+                                   &ctx->samples)) {
+            ctx->stream_ok = false;
+            ctx->failed = true;
+        }
+    } else if (consumed != ctx->total) {
+        ctx->stream_ok = false;
+    }
+    xSemaphoreGive(ctx->done);
+    vTaskDelete(NULL);
 }
 
 static esp_err_t tts_test_play_post(httpd_req_t *request)
@@ -703,21 +769,37 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         return request_error(request, "415 Unsupported Media Type", "wav_required", "Content-Type");
     }
     uint8_t *rx = (uint8_t *)malloc(TTS_PLAY_RX_CHUNK);
-    uint8_t *decode = (uint8_t *)malloc(YKV_TTS_DECODE_BUFFER_BYTES);
-    ykv_wav_stream_t stream;
-    if (rx == NULL || decode == NULL ||
-        !ykv_wav_stream_init(&stream, (uint32_t)request->content_len, decode,
+    tts_play_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.decode = (uint8_t *)malloc(YKV_TTS_DECODE_BUFFER_BYTES);
+    ctx.total = (uint32_t)request->content_len;
+    ctx.playback.error = ESP_OK;
+    ctx.stream_ok = true;
+    ctx.ring = xStreamBufferCreate(TTS_PLAY_RAW_RING_BYTES, 1U);
+    ctx.done = xSemaphoreCreateBinary();
+    if (rx == NULL || ctx.decode == NULL || ctx.ring == NULL || ctx.done == NULL ||
+        !ykv_wav_stream_init(&ctx.stream, ctx.total, ctx.decode,
                              YKV_TTS_DECODE_BUFFER_BYTES)) {
-        free(rx); free(decode);
+        free(rx); free(ctx.decode);
+        if (ctx.ring != NULL) vStreamBufferDelete(ctx.ring);
+        if (ctx.done != NULL) vSemaphoreDelete(ctx.done);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
-    hw_playback_t playback = {.started = false, .error = ESP_OK};
+    /* Real-time pacer: preempts the HTTP worker while PCM is ready, then blocks
+     * in the I2S write. A lower priority lets network bursts starve the DMA. */
+    if (xTaskCreate(tts_play_decode_task, "ykv_ttsdec", TTS_PLAY_TASK_STACK, &ctx,
+                    18, NULL) != pdPASS) {
+        free(rx); free(ctx.decode);
+        vStreamBufferDelete(ctx.ring);
+        vSemaphoreDelete(ctx.done);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
     wake_set_enabled(false);
     const size_t total = (size_t)request->content_len;
     size_t received = 0U;
     bool stream_ok = true;
     unsigned timeouts = 0U;
-    while (received < total) {
+    while (received < total && stream_ok) {
         size_t want = total - received;
         if (want > TTS_PLAY_RX_CHUNK) want = TTS_PLAY_RX_CHUNK;
         const int got = httpd_req_recv(request, (char *)rx, want);
@@ -728,24 +810,26 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         if (got <= 0) { stream_ok = false; break; }
         timeouts = 0U;
         received += (size_t)got;
-        if (!ykv_wav_stream_feed(&stream, rx, (size_t)got, hw_audio_sink, &playback)) {
-            stream_ok = false;
-            break;
+        size_t sent = 0U;
+        while (sent < (size_t)got) {
+            if (ctx.failed) { stream_ok = false; break; }
+            sent += xStreamBufferSend(ctx.ring, rx + sent, (size_t)got - sent,
+                                      pdMS_TO_TICKS(100));
         }
     }
-    size_t samples = 0U;
-    if (stream_ok &&
-        !ykv_wav_stream_finish(&stream, hw_audio_sink, &playback, &samples)) {
-        stream_ok = false;
-    }
+    if (received != total || !stream_ok) ctx.stop = true;
+    (void)xSemaphoreTake(ctx.done, portMAX_DELAY);
+    if (!ctx.stream_ok) stream_ok = false;
     esp_err_t finish_error = ESP_OK;
-    if (playback.started) finish_error = audio_playback_finish();
+    if (ctx.playback.started) finish_error = audio_playback_finish();
+    vStreamBufferDelete(ctx.ring);
+    vSemaphoreDelete(ctx.done);
     free(rx);
-    free(decode);
+    free(ctx.decode);
     if (received != total) {
         return send_json(request, "400 Bad Request", "{\"error\":\"transfer_failed\"}");
     }
-    if (playback.error != ESP_OK) {
+    if (ctx.playback.error != ESP_OK) {
         return send_json(request, "500 Internal Server Error", "{\"error\":\"audio_failed\"}");
     }
     if (!stream_ok) {
@@ -757,7 +841,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     char response[128];
     (void)snprintf(response, sizeof(response),
                    "{\"ok\":true,\"bytes\":%lu,\"samples\":%lu}",
-                   (unsigned long)received, (unsigned long)samples);
+                   (unsigned long)received, (unsigned long)ctx.samples);
     return send_json(request, "200 OK", response);
 }
 

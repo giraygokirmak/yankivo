@@ -4,6 +4,6 @@
 # Name,    Type, SubType, Offset,   Size,     Flags
 nvs,       data, nvs,     0x9000,   0x6000,
 phy_init,  data, phy,     0xF000,   0x1000,
-factory,   app,  factory, 0x10000,  0x100000,
-model,     data, spiffs,  0x110000, 0x50000,
-# Tail 0x160000..0x200000 left free for NVS growth/OTA later.
+factory,   app,  factory, 0x10000,  0x1C0000,
+model,     data, spiffs,  0x1D0000, 0x20000,
+# Tail 0x1F0000..0x200000 (64 KiB) left free for future use.

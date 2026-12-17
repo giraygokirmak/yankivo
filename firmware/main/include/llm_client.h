@@ -14,7 +14,7 @@
 #define YKV_HTTP_REQUEST_MAX 7680U
 #define YKV_HTTP_RESPONSE_MAX (16U * 1024U)
 #define YKV_TTS_RESPONSE_MAX 196608U
-#define YKV_TTS_DECODE_BUFFER_BYTES 12288U
+#define YKV_TTS_DECODE_BUFFER_BYTES 1024U
 
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                const uint8_t *wav, size_t wav_length,

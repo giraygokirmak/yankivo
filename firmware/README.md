@@ -102,6 +102,33 @@ blocked**.
   test-panel clients (`CONFIG_LWIP_MAX_SOCKETS=10`). Wi-Fi modem power save is disabled
   (`esp_wifi_set_ps(WIFI_PS_NONE)`) on this mains-powered device to avoid sleep latency spikes
   during long audio streams.
+- Voice HAT playback buffering and telemetry (2026-12-17): `partitions.csv` gives the app
+  `0x10000`/`0x1C0000` (1.75 MiB) and `model` `0x1D0000`/`0x20000` (128 KiB), leaving 64 KiB at the
+  tail; `yankivo.bin` is `0x1001e0` bytes (43% of the app slot free). `POST /api/tts-test/play`
+  hands received WAV bytes to a 96 KiB stream buffer (`TTS_PLAY_RAW_RING_BYTES`) filled by the HTTP
+  worker in 4 KiB chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, priority 18,
+  stack 5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) waits until 94208 bytes (~0.98 s of 48 kHz mono
+  S16) are buffered before the first I2S write, then decodes and writes each block synchronously
+  through `audio_playback_write` (no second PCM ring/worker). `audio_playback_finish` logs one line
+  `TTS-PLAY: ms=<wall> dma_ovf=<underrun events> result=<err>`, with `dma_ovf` sampled before
+  `product_stop_audio` so idle silent-descriptor evictions during teardown are not counted. Host
+  tests 7/7 PASS (GCC 16.2.0 unsanitized). On device (COM7, RSSI -72..-77 dBm): three consecutive
+  `curl` uploads of the real 1,274,924-byte / 13.28 s WAV returned
+  `{"ok":true,"bytes":1274924,"samples":637440}` with `TTS-PLAY: ms=13263 dma_ovf=0 result=0`
+  (cold boot included), and five `/api/tts-test/request` runs returned the full 1,274,924 bytes.
+  lwIP stays at the committed values (send buffer 16384, window 16384, recv mailbox 16, no
+  `TCP_WND_UPDATE_THRESHOLD` override): raising the window to 32768 and the mailbox to 25 and
+  forcing the window-update threshold made downstream `/api/tts-test/request` chunk sends fail
+  with `httpd_sock_err: error in send : 11` after exactly 20072 bytes and was reverted. Known
+  limit: with the real browser upload the device's receive buffer sometimes empties for
+  0.25-1.4 s when the sender is held on a zero TCP window and waits for its persist probe
+  (diagnostic `rx` counter stopped advancing while the ring drained); with a ~1 s ring this shows
+  up as brief silence (`auto_clear_after_cb`, not distortion) and `dma_ovf` up to 241 in some
+  headless-Chrome runs, while other runs report `dma_ovf=0`. Raw upload throughput without
+  playback is 250-450 kB/s, so the limit is the zero-window stall, not link capacity. Halving the
+  upload rate (client-side 24 kHz downmix, which the decoder already upsamples by 2x, or mu-law)
+  was evaluated and deliberately deferred; no acoustic measurement exists and full product
+  STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
   font or external script; source size is **27504 bytes**. To stay inside the fixed 1 MiB app
   partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time

@@ -1,8 +1,17 @@
 /* Product extension compiled in audio.c so the H1 diagnostic globals remain
  * owned by one module and the same session mutex protects all sessions.
- * No secondary s_capture or DSP/ring memory is allocated here. */
+ * No secondary s_capture memory is allocated here. */
+
+/* The HTTP receiver fills a WAV ring buffer; the decode task drains it and
+ * writes I2S blocks synchronously, so network jitter is absorbed before the
+ * real-time decode path and no second PCM ring/task is needed. */
 
 static bool s_product_playing;
+static volatile esp_err_t s_play_error;
+/* One-line playback telemetry: wall time of the session and DMA underruns so a
+ * slow upload or a starved TX queue is visible in the serial log. */
+static int64_t s_play_start_us;
+static uint32_t s_play_ovf_start;
 
 esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     size_t capacity, unsigned duration_ms,
@@ -131,7 +140,6 @@ static esp_err_t product_stop_audio(bool rx_command_sent, esp_err_t original,
         }
         s_tx_observe_final_silence = false;
     }
-    const esp_err_t disable = channels_disable(true);
     if (rx_command_sent) {
         s_tone_rx_stop = true;
         if (s_tone_rx_done == NULL ||
@@ -140,6 +148,7 @@ static esp_err_t product_stop_audio(bool rx_command_sent, esp_err_t original,
             if (original == ESP_OK) original = ESP_ERR_TIMEOUT;
         }
     }
+    const esp_err_t disable = channels_disable(true);
     if (original == ESP_OK && s_tone_rx_drain_errors != 0) original = ESP_ERR_INVALID_STATE;
     if (original == ESP_OK) original = disable;
     if (disable != ESP_OK) {
@@ -156,6 +165,7 @@ esp_err_t audio_playback_start(void)
 {
     if (!s_ready || s_product_playing || s_tone_worker_shutdown_failed) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_play_error = ESP_OK;
     esp_err_t result = channels_disable(false);
     if (result == ESP_OK) result = request_amplifier(false, false);
     if (result == ESP_OK) result = preload_all_silence();
@@ -180,20 +190,19 @@ esp_err_t audio_playback_start(void)
         return result;
     }
     s_product_playing = true;
+    s_play_start_us = esp_timer_get_time();
+    s_play_ovf_start = s_tx_all_queue_overflow_events;
     return ESP_OK;
 }
 
 esp_err_t audio_playback_write(const uint8_t *data, size_t length)
 {
     if (!s_product_playing) return ESP_ERR_INVALID_STATE;
-    esp_err_t result = ESP_OK;
-    while (length != 0U && result == ESP_OK && !s_tone_worker_shutdown_failed) {
-        const size_t chunk = length < AUDIO_BLOCK_BYTES ? length : AUDIO_BLOCK_BYTES;
-        result = product_write_block(data, chunk);
-        data += chunk;
-        length -= chunk;
-    }
-    return result;
+    if (s_play_error != ESP_OK) return s_play_error;
+    if (s_tone_worker_shutdown_failed) return ESP_ERR_INVALID_STATE;
+    const esp_err_t err = product_write_block(data, length);
+    if (err != ESP_OK) s_play_error = err;
+    return err;
 }
 
 esp_err_t audio_playback_finish(void)
@@ -203,7 +212,18 @@ esp_err_t audio_playback_finish(void)
         if (amp_result != ESP_OK) s_tone_worker_shutdown_failed = true;
         return amp_result;
     }
-    esp_err_t result = product_stop_audio(true, ESP_OK, true);
+
+    const uint32_t elapsed_ms =
+        (uint32_t)((esp_timer_get_time() - s_play_start_us) / 1000);
+    /* Sample the counter before the teardown tail: after the last PCM write the
+     * DMA keeps replaying cleared (silent) descriptors, and those idle queue
+     * evictions are not playback underruns (see dma_send_overflow). */
+    const uint32_t dma_ovf = s_tx_all_queue_overflow_events - s_play_ovf_start;
+    esp_err_t result = s_play_error;
+    if (result == ESP_OK) result = product_stop_audio(true, ESP_OK, true);
+    else result = product_stop_audio(true, result, false);
+    uart_bridge_logf("TTS-PLAY: ms=%u dma_ovf=%u result=%d",
+                     (unsigned)elapsed_ms, (unsigned)dma_ovf, (int)result);
     s_product_playing = false;
     xSemaphoreGive(s_lock);
     return result;
