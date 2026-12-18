@@ -183,7 +183,8 @@ void app_main(void)
         if (complete && result == ESP_OK && audio_result == ESP_OK) {
             /* This resumes an idle listener after Wi-Fi/time acquisition. Idle
              * is idempotent, so it does not reset AFE or mutate its buffers. */
-            wake_set_enabled(!turn_is_busy() && wifi_mgmt_time_synchronized());
+            wake_set_enabled(!turn_is_busy() && !portal_pipeline_busy() &&
+                             wifi_mgmt_time_synchronized());
         }
         const int64_t now = esp_timer_get_time();
         if (board_is_boot_pressed()) {

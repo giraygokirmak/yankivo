@@ -246,6 +246,14 @@ bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
     return true;
 }
 
+bool ykv_wav_stream_init_unknown(ykv_wav_stream_t *stream,
+                                 uint8_t *decode_buffer, size_t decode_capacity)
+{
+    /* UINT32_MAX marks an unknown total length: feed() does not bound the
+     * stream and finish() treats EOF as the end of the WAV. */
+    return ykv_wav_stream_init(stream, UINT32_MAX, decode_buffer, decode_capacity);
+}
+
 static bool stream_emit_frame(ykv_wav_stream_t *stream, int16_t left, int16_t right,
                               ykv_wav_block_sink_t sink, void *context)
 {
@@ -278,7 +286,8 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
         stream->failed || stream->decode_buffer == NULL) {
         return false;
     }
-    if (length > (size_t)(stream->total_length - stream->consumed)) {
+    if (stream->total_length != UINT32_MAX &&
+        length > (size_t)(stream->total_length - stream->consumed)) {
         stream->failed = true;
         return false;
     }
@@ -291,9 +300,13 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
             }
             if (stream->header_used == sizeof(stream->header)) {
                 const uint32_t declared = read32(stream->header + 4U);
+                /* 0xFFFFFFFF is the conventional "length known only at EOF"
+                 * marker written by streaming TTS responses. */
+                const bool unknown_riff = declared == UINT32_MAX;
                 if (memcmp(stream->header, "RIFF", 4U) != 0 ||
                     memcmp(stream->header + 8U, "WAVE", 4U) != 0 ||
-                    declared < 4U || declared > stream->total_length - 8U) {
+                    declared < 4U ||
+                    (!unknown_riff && declared > stream->total_length - 8U)) {
                     stream->failed = true;
                 } else {
                     stream->state = WAV_STREAM_CHUNK_HEADER;
@@ -317,13 +330,16 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
                         stream->state = WAV_STREAM_FMT;
                     }
                 } else if (memcmp(stream->chunk_header, "data", 4U) == 0) {
+                    const bool unknown_data = size == UINT32_MAX;
                     if (!stream->got_fmt || stream->data_started || size == 0U ||
-                        size > stream->total_length ||
-                        size % (2U * (uint32_t)stream->channels) != 0U) {
+                        (!unknown_data && size > stream->total_length) ||
+                        (!unknown_data &&
+                         size % (2U * (uint32_t)stream->channels) != 0U)) {
                         stream->failed = true;
                     } else {
-                        stream->data_bytes = size;
-                        stream->data_left = size;
+                        stream->data_bytes = unknown_data ? 0U : size;
+                        stream->data_left = unknown_data ? 0U : size;
+                        stream->data_unknown = unknown_data;
                         stream->data_started = true;
                         stream->state = WAV_STREAM_DATA;
                     }
@@ -383,14 +399,21 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
         case WAV_STREAM_DATA: {
             const size_t frame_bytes = 2U * (size_t)stream->channels;
             const unsigned repeat = WAV_OUTPUT_RATE / stream->source_rate;
-            while (offset < length && stream->data_left != 0U) {
+            const bool unknown = stream->data_unknown;
+            while (offset < length && (unknown || stream->data_left != 0U)) {
                 const size_t need = frame_bytes - stream->sample_used;
                 size_t available = length - offset;
                 if (available > need) available = need;
-                if (available > (size_t)stream->data_left) available = stream->data_left;
+                if (!unknown && available > (size_t)stream->data_left) {
+                    available = stream->data_left;
+                }
+                if (unknown) {
+                    stream->data_bytes += (uint32_t)available;
+                } else {
+                    stream->data_left -= (uint32_t)available;
+                }
                 memcpy(stream->sample + stream->sample_used, data + offset, available);
                 stream->sample_used += (uint8_t)available;
-                stream->data_left -= (uint32_t)available;
                 offset += available;
                 if (stream->sample_used == frame_bytes) {
                     const int16_t left = (int16_t)read16(stream->sample);
@@ -439,7 +462,8 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
                     if (stream->failed) break;
                 }
             }
-            if (!stream->failed && stream->data_left == 0U && stream->sample_used == 0U) {
+            if (!stream->failed && !unknown && stream->data_left == 0U &&
+                stream->sample_used == 0U) {
                 stream->state = WAV_STREAM_DONE;
             }
             break;
@@ -460,9 +484,21 @@ bool ykv_wav_stream_finish(ykv_wav_stream_t *stream,
 {
     if (samples_written != NULL) *samples_written = 0U;
     if (stream == NULL || sink == NULL || stream->failed ||
-        stream->state != WAV_STREAM_DONE || stream->data_bytes == 0U ||
-        stream->data_left != 0U || stream->sample_used != 0U ||
-        stream->consumed != stream->total_length || stream->samples_written == 0U) {
+        (stream->total_length != UINT32_MAX &&
+         stream->consumed != stream->total_length) ||
+        stream->samples_written == 0U) {
+        return false;
+    }
+    if (stream->data_unknown) {
+        /* An unknown-size data chunk ends at EOF; it must always end on a
+         * whole sample frame with at least one byte of PCM. */
+        if (stream->state != WAV_STREAM_DATA || stream->data_bytes == 0U ||
+            stream->sample_used != 0U) {
+            return false;
+        }
+        stream->state = WAV_STREAM_DONE;
+    } else if (stream->state != WAV_STREAM_DONE || stream->data_bytes == 0U ||
+               stream->data_left != 0U || stream->sample_used != 0U) {
         return false;
     }
     if (stream->decode_used != 0U) {

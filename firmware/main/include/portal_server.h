@@ -25,4 +25,8 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
                               uint32_t initial_generation,
                               const portal_callbacks_t *callbacks);
 
+/* True while a device-side STT capture, its STT->LLM->TTS playback pipeline or
+ * a manual Voice HAT playback owns audio, so the main loop keeps WakeNet off. */
+bool portal_pipeline_busy(void);
+
 #endif

@@ -537,12 +537,66 @@ static void test_wav_stream_chunked(void)
     CHECK(streamed_samples == 0U);
 }
 
+static void test_wav_stream_unknown_size(void)
+{
+    /* Streaming TTS headers write 0xFFFFFFFF for the RIFF and data sizes.
+     * The whole-buffer parser still rejects them, but the incremental player
+     * must accept the data chunk up to EOF. */
+    static const uint8_t pcm[12] = {0x34, 0x12, 0x78, 0x56, 0xbc, 0x9a,
+                                    0xf0, 0xde, 0x11, 0x22, 0x33, 0x44};
+    uint8_t wav[44U + sizeof(pcm)];
+    ykv_wav_write_header(wav, (uint32_t)sizeof(pcm));
+    memcpy(wav + 44U, pcm, sizeof(pcm));
+    unsigned char expected[256];
+    unsigned char streamed[256];
+    uint8_t spike[64];
+    sink_t expected_sink = {expected, 0U, sizeof(expected)};
+    sink_t streamed_sink = {streamed, 0U, sizeof(streamed)};
+    size_t expected_samples = 0U, streamed_samples = 0U;
+    CHECK(ykv_wav_play_blocks(wav, sizeof(wav), sink, &expected_sink,
+                              spike, sizeof(spike), &expected_samples));
+
+    uint8_t header[YKV_WAV_HEADER_BYTES];
+    ykv_wav_write_streaming_header(header);
+    CHECK(header[4] == 0xffU && header[40] == 0xffU);
+    uint8_t stream_wav[44U + sizeof(pcm)];
+    memcpy(stream_wav, header, 44U);
+    memcpy(stream_wav + 44U, pcm, sizeof(pcm));
+    ykv_wav_stream_t stream;
+    CHECK(ykv_wav_stream_init_unknown(&stream, spike, 15U));
+    CHECK(ykv_wav_stream_feed(&stream, stream_wav, 43U, sink, &streamed_sink));
+    CHECK(ykv_wav_stream_feed(&stream, stream_wav + 43U, 1U, sink, &streamed_sink));
+    CHECK(ykv_wav_stream_feed(&stream, stream_wav + 44U, sizeof(pcm), sink,
+                              &streamed_sink));
+    CHECK(ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
+    CHECK(streamed_samples == expected_samples &&
+          streamed_sink.used == expected_sink.used &&
+          memcmp(expected, streamed, expected_sink.used) == 0);
+
+    /* An unknown-size stream with a half sample at EOF is rejected. */
+    uint8_t odd[44U + sizeof(pcm) + 1U];
+    memcpy(odd, header, 44U);
+    memcpy(odd + 44U, pcm, sizeof(pcm));
+    odd[44U + sizeof(pcm)] = 0x55U;
+    streamed_sink.used = 0U;
+    CHECK(ykv_wav_stream_init_unknown(&stream, spike, sizeof(spike)));
+    CHECK(ykv_wav_stream_feed(&stream, odd, sizeof(odd), sink, &streamed_sink));
+    CHECK(!ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
+
+    /* A data-less streaming header must fail. */
+    streamed_sink.used = 0U;
+    CHECK(ykv_wav_stream_init_unknown(&stream, spike, sizeof(spike)));
+    CHECK(ykv_wav_stream_feed(&stream, header, sizeof(header), sink, &streamed_sink));
+    CHECK(!ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
+}
+
 int main(void)
 {
     test_wav_round_trip();
     test_wav_rejection();
     test_wav_general_rate();
     test_wav_stream_chunked();
+    test_wav_stream_unknown_size();
     test_json();
     test_tts_and_multipart();
     if (s_failures != 0) {

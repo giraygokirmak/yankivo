@@ -52,6 +52,7 @@ typedef struct {
     uint16_t channels;
     bool got_fmt;
     bool data_started;
+    bool data_unknown;
     bool played;
     bool failed;
     /* General-rate path (rates that do not divide 48 kHz exactly, e.g. the
@@ -87,6 +88,10 @@ bool ykv_wav_play_blocks(const uint8_t *input, size_t input_length,
 
 bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
                          uint8_t *decode_buffer, size_t decode_capacity);
+/* Streaming variant whose final byte count is unknown: the body ends at EOF
+ * and finish() completes an unknown-size data chunk (0xFFFFFFFF) there. */
+bool ykv_wav_stream_init_unknown(ykv_wav_stream_t *stream,
+                                 uint8_t *decode_buffer, size_t decode_capacity);
 bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t length,
                          ykv_wav_block_sink_t sink, void *context);
 bool ykv_wav_stream_finish(ykv_wav_stream_t *stream,

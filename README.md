@@ -117,3 +117,24 @@ upstream run is available yet.
 MIT, copyright Macit Giray Gökırmak, 2026. See `LICENSE`. Contributions must distinguish target
 architecture from executed measurements and must not submit credentials, real speech recordings, or
 unverified hardware-success claims.
+
+## Device-side STT -> LLM -> TTS -> Voice HAT chain (2026-12-18)
+
+- When the STT panel's device recording finishes, the unchanged transcript is sent to the saved LLM
+  test settings (model, headers, extra fields) and the answer is sent to the saved TTS test
+  settings; the streamed WAV is decoded incrementally straight into the Voice HAT speaker. The
+  panel polls `/api/stt-test/record/status` and shows `pipeline`/`done`/`error` with `stage`, the
+  transcript, the answer and WAV byte/sample counts. A second record, a manual Voice HAT playback
+  or WakeNet capture is refused (`busy`) while the chain runs; WakeNet is re-enabled when it ends.
+- Streaming TTS writes `0xFFFFFFFF` for the RIFF and data sizes. The whole-buffer parser still
+  rejects such files, but the incremental decoder (`ykv_wav_stream_init_unknown`) accepts the data
+  chunk up to EOF and requires a whole sample frame and at least one PCM byte at finish.
+- Frame-backed evidence: host `ctest` 9/9 PASS (new `test_wav_stream_unknown_size`); firmware
+  builds and flashes. Device with real STT panel capture, a temporary local mock LLM and the real
+  TTS service: transcript `Abone olmayı unutmayın.` -> LLM 200 -> TTS 200 -> Voice HAT
+  `TTS-PLAY: ms=3874 dma_ovf=0 result=0`, `PIPE: done llm=200 tts=200 bytes=171564 samples=186687`.
+  When the real LLM service answered 409, both the chain and the manual LLM test reported
+  `upstream_status` 409. The temporary mock endpoint was removed and the stored LLM URL restored.
+- Limits: audio was not listened to (ACOUSTIC **NOT EXECUTED**), and no real spoken end-to-end
+  turn with the real LLM was executed (**NOT EXECUTED**). The chain uses the saved test settings
+  (`llmtest`/`ttstest`), not the incomplete product `appcfg`.

@@ -1053,6 +1053,45 @@ static stt_record_status_t s_record;
 static SemaphoreHandle_t s_record_lock;
 static volatile bool s_record_stop;
 
+/* Device-side chain that runs right after a device STT transcript: the
+ * unchanged transcript goes to the saved LLM test settings, the answer to the
+ * saved TTS test settings, and the streamed WAV is decoded into the Voice HAT.
+ * s_record_lock protects the published pipeline state, error and answer. */
+typedef enum {
+    PIPELINE_IDLE = 0,
+    PIPELINE_LLM,
+    PIPELINE_TTS,
+    PIPELINE_DONE,
+    PIPELINE_FAILED,
+} pipeline_state_t;
+
+typedef struct {
+    pipeline_state_t state;
+    pipeline_state_t failed_at;
+    const char *error;
+    int error_status;
+    int llm_status;
+    int tts_status;
+    unsigned bytes;
+    unsigned samples;
+    char answer[APP_CONFIG_TEXT_MAX + 1U];
+} pipeline_status_t;
+
+static pipeline_status_t s_pipeline;
+
+static const char *pipeline_state_name(pipeline_state_t state)
+{
+    switch (state) {
+    case PIPELINE_LLM: return "llm";
+    case PIPELINE_TTS: return "tts";
+    case PIPELINE_DONE: return "done";
+    case PIPELINE_FAILED: return "error";
+    default: return "idle";
+    }
+}
+
+static void pipeline_run(char *transcript);
+
 /* Mirrors send_upstream_error() so the status JSON uses the same names. */
 static const char *stt_upstream_error_name(int upstream_status)
 {
@@ -1186,6 +1225,7 @@ static void stt_record_net(void *argument)
         }
     }
     const bool failed = result != ESP_OK;
+    bool run_pipeline = false;
     if (failed) {
         /* Stop the capture before publishing: the capture task checks abort
          * under the same lock, so it cannot overwrite the error state. */
@@ -1208,6 +1248,18 @@ static void stt_record_net(void *argument)
                 memcpy(s_record.text, text, length + 1U);
                 s_record.error = NULL;
                 s_record.state = STT_RECORD_DONE;
+                /* Publish the LLM stage together with the transcript so a new
+                 * record request cannot slip in before the chain starts. */
+                s_pipeline.state = PIPELINE_LLM;
+                s_pipeline.failed_at = PIPELINE_IDLE;
+                s_pipeline.error = NULL;
+                s_pipeline.error_status = 0;
+                s_pipeline.llm_status = 0;
+                s_pipeline.tts_status = 0;
+                s_pipeline.bytes = 0U;
+                s_pipeline.samples = 0U;
+                s_pipeline.answer[0] = '\0';
+                run_pipeline = true;
             } else {
                 s_record.text[0] = '\0';
                 s_record.error = result == ESP_ERR_NO_MEM
@@ -1218,15 +1270,16 @@ static void stt_record_net(void *argument)
         (void)xSemaphoreGive(s_record_lock);
     }
     (void)xSemaphoreTake(ctx->capture_done, portMAX_DELAY);
-    if (text != NULL) {
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-        free(text);
-    }
     stt_ring_free(&ctx->ring);
     ykv_llm_test_wipe(ctx->config);
     free(ctx->config);
     vSemaphoreDelete(ctx->capture_done);
     free(ctx);
+    if (run_pipeline && text != NULL) pipeline_run(text);
+    if (text != NULL) {
+        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(text);
+    }
     vTaskDelete(NULL);
 }
 
@@ -1316,8 +1369,11 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const stt_record_state_t state = s_record.state;
+    const bool chain_busy = s_pipeline.state == PIPELINE_LLM ||
+                            s_pipeline.state == PIPELINE_TTS;
     (void)xSemaphoreGive(s_record_lock);
-    if (state == STT_RECORD_CAPTURING || state == STT_RECORD_TRANSCRIBING) {
+    if (state == STT_RECORD_CAPTURING || state == STT_RECORD_TRANSCRIBING ||
+        chain_busy) {
         return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
     }
     ykv_llm_test_config_t *config =
@@ -1355,7 +1411,18 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     s_record.error = NULL;
     s_record.text[0] = '\0';
     s_record_stop = false;
+    s_pipeline.state = PIPELINE_IDLE;
+    s_pipeline.failed_at = PIPELINE_IDLE;
+    s_pipeline.error = NULL;
+    s_pipeline.error_status = 0;
+    s_pipeline.llm_status = 0;
+    s_pipeline.tts_status = 0;
+    s_pipeline.bytes = 0U;
+    s_pipeline.samples = 0U;
+    s_pipeline.answer[0] = '\0';
     (void)xSemaphoreGive(s_record_lock);
+    /* The capture and the chain that follows must own the I2S device. */
+    wake_set_enabled(false);
     if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, ctx, 5,
                     NULL) != pdPASS) {
         ykv_llm_test_wipe(config);
@@ -1363,6 +1430,8 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
         free(ctx);
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         s_record.state = STT_RECORD_IDLE;
+        s_pipeline.state = PIPELINE_IDLE;
+        s_pipeline.answer[0] = '\0';
         (void)xSemaphoreGive(s_record_lock);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
@@ -1385,10 +1454,28 @@ static esp_err_t stt_test_record_stop_post(httpd_req_t *request)
     return send_json(request, "202 Accepted", "{\"ok\":true,\"state\":\"stopping\"}");
 }
 
+bool portal_pipeline_busy(void)
+{
+    if (s_record_lock == NULL) return false;
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const bool busy = s_record.state == STT_RECORD_CAPTURING ||
+                      s_record.state == STT_RECORD_TRANSCRIBING ||
+                      s_pipeline.state == PIPELINE_LLM ||
+                      s_pipeline.state == PIPELINE_TTS;
+    (void)xSemaphoreGive(s_record_lock);
+    return busy;
+}
+
 static esp_err_t stt_test_record_status_get(httpd_req_t *request)
 {
     char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
     if (text == NULL) {
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    char *answer = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    if (answer == NULL) {
+        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        free(text);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
@@ -1399,46 +1486,86 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     const bool speech = s_record.speech;
     const int upstream_status = s_record.upstream_status;
     const char *error = s_record.error;
+    const pipeline_status_t pipeline = s_pipeline;
     if (state == STT_RECORD_DONE) {
         const size_t length = strlen(s_record.text);
         memcpy(text, s_record.text, length + 1U);
+        memcpy(answer, s_pipeline.answer, strlen(s_pipeline.answer) + 1U);
     } else {
         text[0] = '\0';
+        answer[0] = '\0';
     }
     (void)xSemaphoreGive(s_record_lock);
     if (state == STT_RECORD_DONE) {
         const size_t text_length = strlen(text);
+        const size_t answer_length = strlen(answer);
         const size_t escaped_size = text_length * 6U + 1U;
+        const size_t answer_escaped_size = answer_length * 6U + 1U;
         char *escaped = (char *)malloc(escaped_size);
-        char *response = (char *)malloc(escaped_size + 160U);
-        if (escaped == NULL || response == NULL) {
+        char *answer_escaped = (char *)malloc(answer_escaped_size);
+        const size_t response_size = escaped_size + answer_escaped_size + 320U;
+        char *response = (char *)malloc(response_size);
+        if (escaped == NULL || answer_escaped == NULL || response == NULL) {
             free(escaped);
+            free(answer_escaped);
             free(response);
             memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+            memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
             free(text);
+            free(answer);
             return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
         }
-        const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size);
+        const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size) &&
+                                ykv_json_escape(answer, answer_escaped,
+                                                answer_escaped_size);
         memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
         free(text);
+        free(answer);
         if (!escaped_ok) {
             free(escaped);
+            free(answer_escaped);
             free(response);
             return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
         }
-        (void)snprintf(response, escaped_size + 160U,
-                       "{\"state\":\"done\",\"ok\":true,\"status\":%d,\"ms\":%u,\"text\":\"%s\"}",
-                       upstream_status,
-                       captured / STT_RECORD_BYTES_PER_MS, escaped);
+        if (pipeline.state == PIPELINE_LLM || pipeline.state == PIPELINE_TTS) {
+            (void)snprintf(response, response_size,
+                           "{\"state\":\"pipeline\",\"ok\":true,\"stage\":\"%s\","
+                           "\"status\":%d,\"ms\":%u,\"text\":\"%s\",\"answer\":\"%s\"}",
+                           pipeline_state_name(pipeline.state), upstream_status,
+                           captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped);
+        } else if (pipeline.state == PIPELINE_FAILED) {
+            const char *stage_name = pipeline.failed_at == PIPELINE_LLM
+                ? "llm" : "tts";
+            (void)snprintf(response, response_size,
+                           "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\","
+                           "\"stage\":\"%s\",\"status\":%d,\"ms\":%u,\"text\":\"%s\","
+                           "\"answer\":\"%s\"}",
+                           pipeline.error != NULL ? pipeline.error : "request_failed",
+                           stage_name, pipeline.error_status,
+                           captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped);
+        } else {
+            (void)snprintf(response, response_size,
+                           "{\"state\":\"done\",\"ok\":true,\"status\":%d,\"ms\":%u,"
+                           "\"text\":\"%s\",\"answer\":\"%s\",\"llm_status\":%d,"
+                           "\"tts_status\":%d,\"bytes\":%u,\"samples\":%u}",
+                           upstream_status, captured / STT_RECORD_BYTES_PER_MS,
+                           escaped, answer_escaped, pipeline.llm_status,
+                           pipeline.tts_status, pipeline.bytes, pipeline.samples);
+        }
         const esp_err_t sent = send_json(request, "200 OK", response);
         memset(escaped, 0, escaped_size);
-        memset(response, 0, escaped_size + 160U);
+        memset(answer_escaped, 0, answer_escaped_size);
+        memset(response, 0, response_size);
         free(escaped);
+        free(answer_escaped);
         free(response);
         return sent;
     }
     memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+    memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
     free(text);
+    free(answer);
     char json[192];
     if (state == STT_RECORD_FAILED) {
         (void)snprintf(json, sizeof(json),
@@ -1550,10 +1677,217 @@ static void tts_play_decode_task(void *argument)
     vTaskDelete(NULL);
 }
 
+/* ---- Device-side STT -> LLM -> TTS -> Voice HAT pipeline ------------------ */
+
+typedef struct {
+    bool started;
+} pipeline_sink_t;
+
+/* Called after the provider answered 2xx and the WAV header was verified, just
+ * before the first 44 header bytes are forwarded. */
+static esp_err_t pipeline_tts_start(void *ctx)
+{
+    pipeline_sink_t *sink = (pipeline_sink_t *)ctx;
+    const esp_err_t result = audio_playback_start();
+    if (result == ESP_OK) sink->started = true;
+    return result;
+}
+
+/* Every decoded 48 kHz stereo block goes synchronously into I2S. */
+static bool pipeline_pcm_sink(const uint8_t *data, size_t length, void *opaque)
+{
+    pipeline_sink_t *sink = (pipeline_sink_t *)opaque;
+    if (!sink->started) return false;
+    return audio_playback_write(data, length) == ESP_OK;
+}
+
+typedef struct {
+    pipeline_sink_t sink;
+    ykv_wav_stream_t stream;
+    uint8_t decode[YKV_TTS_DECODE_BUFFER_BYTES];
+    bool failed;
+    size_t samples;
+} pipeline_decode_t;
+
+static esp_err_t pipeline_stream_write(void *ctx, const uint8_t *data, size_t length)
+{
+    pipeline_decode_t *decode = (pipeline_decode_t *)ctx;
+    if (decode->failed) return ESP_FAIL;
+    if (!ykv_wav_stream_feed(&decode->stream, data, length, pipeline_pcm_sink,
+                             &decode->sink)) {
+        decode->failed = true;
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
+{
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_pipeline.state = PIPELINE_FAILED;
+    s_pipeline.failed_at = stage;
+    s_pipeline.error = error;
+    s_pipeline.error_status = status;
+    s_pipeline.llm_status = stage == PIPELINE_LLM ? status : s_pipeline.llm_status;
+    s_pipeline.tts_status = stage == PIPELINE_TTS ? status : s_pipeline.tts_status;
+    (void)xSemaphoreGive(s_record_lock);
+    uart_bridge_logf("PIPE: failed stage=%s error=%s status=%d",
+                     pipeline_state_name(stage), error, status);
+}
+
+/* Called on the STT upload task after it has released its own buffers, so the
+ * ~30 KiB LLM config and the ~10 KiB request buffer are allocated only when
+ * the previous chain and the STT capture are done. The transcript is passed
+ * unchanged; the saved LLM/TTS test settings (model, headers, extra fields)
+ * are loaded per call and wiped afterwards. */
+static void pipeline_run(char *transcript)
+{
+    const bool allow = current_allow_insecure();
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    char *answer = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    if (config == NULL || answer == NULL) {
+        free(config);
+        free(answer);
+        pipeline_fail(PIPELINE_LLM, "memory", 0);
+        return;
+    }
+    /* LLM stage. A failed LLM stage wins over audio even if a playback attempt
+     * is needed to release the audio lock. The transcript is passed through
+     * unchanged (it is already single-line JSON-safe from the STT parser). */
+    pipeline_state_t failed_stage = PIPELINE_IDLE;
+    const char *error = NULL;
+    int error_status = 0;
+    int llm_status = 0;
+    int tts_status = 0;
+    ykv_llm_test_defaults(config);
+    if (transcript[0] == '\0') {
+        error = "empty_transcript";
+        failed_stage = PIPELINE_LLM;
+    } else if (ykv_llm_test_store_load(config, NULL) != YKV_LLM_TEST_STORE_OK ||
+        !ykv_llm_test_config_valid(config, allow)) {
+        error = "not_configured";
+        failed_stage = PIPELINE_LLM;
+    } else {
+        const esp_err_t result = ykv_llm_test_chat(
+            config, allow, transcript, answer, APP_CONFIG_TEXT_MAX + 1U,
+            &llm_status);
+        if (result != ESP_OK) {
+            error = result == ESP_ERR_NO_MEM ? "memory"
+                : llm_status != 0 && (llm_status < 200 || llm_status >= 300)
+                    ? "upstream_status"
+                : llm_status >= 200 && llm_status < 300 ? "invalid_response"
+                : "request_failed";
+            error_status = llm_status;
+            failed_stage = PIPELINE_LLM;
+        }
+    }
+    ykv_llm_test_wipe(config);
+    if (failed_stage != PIPELINE_IDLE) {
+        free(config);
+        free(answer);
+        pipeline_fail(failed_stage, error, error_status);
+        return;
+    }
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    {
+        const size_t length = strlen(answer);
+        memcpy(s_pipeline.answer, answer, length + 1U);
+    }
+    s_pipeline.llm_status = llm_status;
+    s_pipeline.state = PIPELINE_TTS;
+    (void)xSemaphoreGive(s_record_lock);
+    uart_bridge_logf("PIPE: llm done status=%d chars=%u", llm_status,
+                     (unsigned)strlen(answer));
+
+    /* TTS stage. The streamed WAV has 0xFFFFFFFF RIFF/data sizes and is
+     * decoded incrementally straight into the Voice HAT. */
+    ykv_llm_test_defaults(config);
+    pipeline_decode_t decode;
+    memset(&decode, 0, sizeof(decode));
+    bool tts_ran = false;
+    if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, config, NULL) !=
+            YKV_LLM_TEST_STORE_OK ||
+        !ykv_tts_test_config_valid(config, allow)) {
+        error = "not_configured";
+        failed_stage = PIPELINE_TTS;
+    } else if (!audio_is_ready()) {
+        error = "audio_unavailable";
+        failed_stage = PIPELINE_TTS;
+    } else if (!ykv_wav_stream_init_unknown(&decode.stream, decode.decode,
+                                            sizeof(decode.decode))) {
+        error = "memory";
+        failed_stage = PIPELINE_TTS;
+    } else {
+        wake_set_enabled(false);
+        esp_err_t result = ykv_tts_test_stream(
+            config, allow, answer, &tts_status, pipeline_tts_start,
+            pipeline_stream_write, &decode);
+        tts_ran = true;
+        if (result == ESP_OK && !decode.failed) {
+            if (!ykv_wav_stream_finish(&decode.stream, pipeline_pcm_sink,
+                                       &decode.sink, &decode.samples)) {
+                decode.failed = true;
+                result = ESP_FAIL;
+            }
+        }
+        esp_err_t finish_error = ESP_OK;
+        if (decode.sink.started) finish_error = audio_playback_finish();
+        /* A sink failure means the decoded audio could not reach I2S; it is
+         * reported as audio_failed even though the provider call itself
+         * succeeded (the decoder aborts the HTTP read at the first bad block). */
+        if (decode.failed) {
+            error = "audio_failed";
+            error_status = 0;
+            failed_stage = PIPELINE_TTS;
+        } else if (result == ESP_OK && finish_error != ESP_OK) {
+            error = "audio_failed";
+            error_status = 0;
+            failed_stage = PIPELINE_TTS;
+        } else if (result != ESP_OK) {
+            error = result == ESP_ERR_NO_MEM ? "memory"
+                : tts_status != 0 && (tts_status < 200 || tts_status >= 300)
+                    ? "upstream_status"
+                : tts_status >= 200 && tts_status < 300 ? "invalid_response"
+                : "request_failed";
+            error_status = tts_status;
+            failed_stage = PIPELINE_TTS;
+        }
+    }
+    ykv_llm_test_wipe(config);
+    free(config);
+    memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+    free(answer);
+    if (tts_ran) {
+        uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",
+                         (unsigned long)decode.stream.consumed,
+                         (unsigned long)decode.samples, decode.failed ? 1U : 0U,
+                         error != NULL ? error : "none");
+    }
+    if (failed_stage != PIPELINE_IDLE) {
+        pipeline_fail(failed_stage, error, error_status);
+        return;
+    }
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_pipeline.tts_status = tts_status;
+    s_pipeline.bytes = decode.stream.consumed;
+    s_pipeline.samples = (unsigned)decode.samples;
+    s_pipeline.state = PIPELINE_DONE;
+    s_pipeline.error = NULL;
+    (void)xSemaphoreGive(s_record_lock);
+    uart_bridge_logf("PIPE: done llm=%d tts=%d bytes=%lu samples=%lu",
+                     llm_status, tts_status,
+                     (unsigned long)decode.stream.consumed,
+                     (unsigned long)decode.samples);
+}
+
 static esp_err_t tts_test_play_post(httpd_req_t *request)
 {
     if (!audio_is_ready()) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"audio_unavailable\"}");
+    }
+    if (portal_pipeline_busy()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
     }
     if (request->content_len <= 0) {
         return request_error(request, "411 Length Required", "body_required", "body");

@@ -64,3 +64,18 @@ Historical test requirements and evidence are not rewritten into passes.
   Wi-Fi, speaker acoustic, microphone intelligibility or wake-detection acceptance test.
 - Physical flashing/playback/provider calls occur only after host tests and build pass. Actual
   credentials are entered only through the operator's portal, never in source, HTML, logs or evidence.
+
+## Implementation update (2026-12-18): device-side STT -> LLM -> TTS -> Voice HAT chain
+
+- This narrows the earlier "no streamed LLM event" and "bounded HTTP response" notes for the test
+  chain only: a completed STT panel recording now triggers, on the device, the saved `llmtest`
+  settings (chat completion, answer text bounded by `APP_CONFIG_TEXT_MAX`), then the saved `ttstest`
+  settings (chunked TTS stream), decoded incrementally by `ykv_wav_stream_*` directly to I2S. The
+  product turn path (`turn.c`) and the 192 KiB product TTS buffer are unchanged.
+- The incremental decoder accepts streaming headers with `0xFFFFFFFF` RIFF/data sizes up to EOF
+  (`ykv_wav_stream_init_unknown`); the whole-buffer parser remains strict. Headers and secrets are
+  never logged; the chain logs stage, status, byte and sample counts only.
+- Evidence categories stay separate: host `ctest` 9/9 PASS and the firmware build are HOST-UNIT /
+  build evidence; the recorded run (real STT panel capture, temporary local mock LLM, real TTS,
+  Voice HAT playback `dma_ovf=0 result=0`) is SERIAL-HIL and REAL-UPSTREAM for TTS only. Real
+  spoken end-to-end with the real LLM, and any listening test (ACOUSTIC), are **NOT EXECUTED**.

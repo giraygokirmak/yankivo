@@ -551,6 +551,19 @@ async function recordedToWav(blob){
   return encodeWav16(out,rate);
  }finally{try{await ctx.close();}catch(_){}}
 }
+function pipelineError(v){
+ if(v.error==='sta_down')return Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
+ if(v.error==='not_configured')return Error(v.stage==='tts'?'Önce TTS endpoint ayarlarını kaydedin.':'Önce LLM endpoint ayarlarını kaydedin.');
+ if(v.error==='audio_unavailable')return Error('Cihaz ses donanımı hazır değil.');
+ if(v.error==='audio_failed')return Error('Ses donanımına yazılamadı.');
+ if(v.error==='upstream_status')return Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
+ if(v.error==='invalid_response')return Error(v.stage==='tts'?'Sağlayıcı yanıtı WAV akışı olarak ayrıştırılamadı.':'Sağlayıcı yanıtı chat completion veya SSE biçiminde ayrıştırılamadı.');
+ if(v.error==='request_failed')return Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
+ if(v.error==='memory')return Error('Cihazda yeterli bellek yok.');
+ if(v.error==='busy')return Error('Cihazda zaten bir kayıt veya zincir sürüyor.');
+ if(v.error==='empty_transcript')return Error('STT boş transkripsiyon döndürdü; LLM isteği gönderilmedi.');
+ return Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+}
 function sttError(v,r){
  if(v.error==='sta_down')return Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
  if(v.error==='not_configured')return Error('Önce STT endpoint ayarlarını kaydedin.');
@@ -588,13 +601,27 @@ async function sttDevPoll(){
   }else if(state==='transcribing'){
    sttDevState='transcribing';sttDevButton('STT’ye gönderiliyor…',true);
    sttStatus('Kayıt STT’ye gönderiliyor…');
+  }else if(state==='pipeline'){
+   sttDevState='transcribing';sttDevButton(v.stage==='llm'?'LLM yanıtı bekleniyor…':'Ses oluşturuluyor…',true);
+   sttStatus(v.stage==='llm'?'Transkripsiyon alındı; LLM’e gönderiliyor…':'LLM yanıtı alındı; TTS oluşturulup Voice HAT’ten oynatılıyor…');
+   if(v.text!=null)$('stt-response').textContent=text(v.text);
+   if(v.answer)$('llm-response').textContent=text(v.answer);
   }else if(state==='done'){
    $('stt-response').textContent=text(v.text);
+   if(v.answer!=null)$('llm-response').textContent=text(v.answer);
    const seconds=(Number(v.ms||0)/1000).toFixed(2).replace('.',',');
-   sttStatus('Transkripsiyon alındı (HTTP '+v.status+', '+seconds+' s kayıt).');
+   sttStatus((v.answer
+    ?'Transkripsiyon alındı (HTTP '+v.status+', '+seconds+' s kayıt); LLM yanıtı Voice HAT’ten oynatıldı.'
+    :'Transkripsiyon alındı (HTTP '+v.status+', '+seconds+' s kayıt).')+
+    (v.answer?' ('+Number(v.bytes||0)+' bayt WAV, '+Number(v.samples||0)+' örnek)':''));
    sttDevIdle();return;
   }else if(state==='error'){
-   sttStatus('STT isteği başarısız: '+sttError(v,r).message,true);
+   const kind=v.stage==='llm'||v.stage==='tts'
+    ?'Zincir başarısız ('+(v.stage==='tts'?'TTS':'LLM')+'): '+pipelineError(v).message
+    :'STT isteği başarısız: '+sttError(v,r).message;
+   if(v.text!=null)$('stt-response').textContent=text(v.text);
+   if(v.answer)$('llm-response').textContent=text(v.answer);
+   sttStatus(kind,true);
    sttDevIdle();return;
   }else{sttDevIdle();return;}
  }catch(e){sttStatus('STT isteği başarısız: '+e.message,true);sttDevIdle();return;}
@@ -615,8 +642,8 @@ $('stt-device-record').addEventListener('click',async()=>{
   return;
  }
  if(sttDevState!=='idle')return;
- button.disabled=true;$('stt-response').textContent='';
- sttStatus('Voice HAT slot 0 mikrofonundan dinleniyor… konuşmayı bıraktıktan yaklaşık 1 s sonra kendiliğinden durur.');
+ button.disabled=true;$('stt-response').textContent='';$('llm-response').textContent='';
+ sttStatus('Voice HAT slot 0 mikrofonundan dinleniyor… konuşmayı bıraktıktan yaklaşık 1 s sonra kendiliğinden durur. Transkripsiyon gelince LLM’e ve Voice HAT’te seslendirmeye otomatik gönderilir.');
  try{
   const r=await fetch('/api/stt-test/record/start',{method:'POST'});
   let v={};try{v=await r.json();}catch(_){}
