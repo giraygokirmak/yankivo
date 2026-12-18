@@ -216,6 +216,52 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/config"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/request"));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-from-llm\""));
+    /* First setup must not expose the combined service fieldset above the
+     * Wi-Fi save button before async state loading hides it. The raw markup
+     * starts hidden, and only the single bottom STT test panel carries the
+     * STT-specific fields. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "[hidden]{display:none}"));
+    const char *services = strstr(html, "<fieldset id=\"services\" hidden disabled><legend>Hizmet ayarlar\u0131 (STT, LLM, TTS)</legend>");
+    TEST_ASSERT_NOT_NULL(services);
+    TEST_ASSERT_NOT_NULL(strstr(html, "$('services').hidden=!enabled;"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "$('services').disabled=!enabled;"));
+    /* A Wi-Fi-only staged record is complete=false; after STA verification the
+     * service form must still become available so STT/LLM/TTS can be filled. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "setServices(Boolean(c.wifi_ready&&connected));"));
+    TEST_ASSERT_NULL(strstr(html, "setServices(Boolean(c.complete&&connected))"));
+    TEST_ASSERT_NULL(strstr(services != NULL ? services + 1 : html, "<fieldset id=\"services\""));
+    const char *save = strstr(html, "<button type=\"submit\" id=\"save\">");
+    TEST_ASSERT_NOT_NULL(save);
+    const char *stt_test = strstr(html, "<fieldset id=\"stt-test\"><legend>STT test paneli");
+    TEST_ASSERT_NOT_NULL(stt_test);
+    if (services != NULL && save != NULL && stt_test != NULL) {
+        TEST_ASSERT_TRUE(services < save);
+        TEST_ASSERT_TRUE(save < stt_test);
+        const char *services_end = strstr(services, "</fieldset>");
+        TEST_ASSERT_NOT_NULL(services_end);
+        if (services_end != NULL) {
+            TEST_ASSERT_TRUE(services_end < save);
+            const char *ids[] = {"id=\"surl\"", "id=\"lurl\"", "id=\"turl\""};
+            for (size_t i = 0U; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+                const char *hit = strstr(services, ids[i]);
+                TEST_ASSERT_NOT_NULL(hit);
+                if (hit != NULL) TEST_ASSERT_TRUE(hit < services_end);
+                TEST_ASSERT_NULL(strstr(services_end, ids[i]));
+            }
+        }
+        const char *stt_id = strstr(html, "id=\"stt-test\"");
+        TEST_ASSERT_NOT_NULL(stt_id);
+        if (stt_id != NULL) {
+            TEST_ASSERT_NULL(strstr(stt_id + strlen("id=\"stt-test\""), "id=\"stt-test\""));
+        }
+        const char *stt_ids[] = {"id=\"stt-url\"", "id=\"stt-model\"",
+                                 "id=\"stt-silence\""};
+        for (size_t i = 0U; i < sizeof(stt_ids) / sizeof(stt_ids[0]); ++i) {
+            const char *hit = strstr(html, stt_ids[i]);
+            TEST_ASSERT_NOT_NULL(hit);
+            if (hit != NULL) TEST_ASSERT_TRUE(hit > stt_test);
+        }
+    }
     printf("Portal embedded asset size: %ld bytes\n", size);
     free(html);
 }

@@ -447,6 +447,7 @@ static void test_json(void)
         memset(long_answer_json + plen, 'a', 3000U);
         memcpy(long_answer_json + plen + 3000U, "\"}}]}", 5U);
         const size_t json_len = plen + 3000U + 5U;
+        long_answer_json[json_len] = '\0';
         char *long_answer = (char *)malloc(3001U);
         CHECK(long_answer != NULL);
         if (long_answer != NULL) {

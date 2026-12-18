@@ -22,7 +22,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label><input id="insecure" type="checkbox" data-wifi> Geliştirme için sağlayıcılarda HTTP’ye izin ver (şifresiz)</label>
 <div id="wifi-state" class="muted"></div>
 </fieldset>
-<fieldset id="services"><legend>Konuşmayı metne çevirme (STT)</legend>
+<fieldset id="services" hidden disabled><legend>Hizmet ayarları (STT, LLM, TTS)</legend>
 <label for="surl">Temel URL</label><input id="surl" placeholder="https://sağlayıcı.example/v1" required>
 <label for="smodel">Model</label><input id="smodel" required autocomplete="off">
 <label for="sauth">Tam Authorization başlık satırı</label><input id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
@@ -133,6 +133,7 @@ function service(c,prefix){
 }
 function setServices(enabled){
  $('services').hidden=!enabled;
+ $('services').disabled=!enabled;
  for(const el of $('services').querySelectorAll('input,select'))el.disabled=!enabled;
  $('turn').hidden=!enabled;
  $('save').textContent=enabled?'Doğrula, kaydet ve yeniden başlat':'Wi‑Fi’yi doğrula, kaydet ve yeniden başlat';
@@ -177,7 +178,7 @@ async function load(){
   $('speed').value=String(Number(c.tts.speed||100));
   const d=await loadDiagnostics(true);
   const connected=Boolean(d&&d.sta_connected);
-  setServices(Boolean(c.complete&&connected));
+  setServices(Boolean(c.wifi_ready&&connected));
   if(!c.wifi_ready)report('İlk kurulum: yalnızca Wi‑Fi bilgilerini girip kaydedin.');
   else if(!connected)report('Wi‑Fi doğrulanıyor veya bağlantı başarısız; parola/SSID’yi kontrol edip tekrar kaydedin.',true);
   else if(!c.complete)report('Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.');
