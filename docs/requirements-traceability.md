@@ -703,3 +703,47 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   was listened to, so the character policy is verified as text transformation only. The product TTS
   path still buffers a single provider answer (192 KiB ~ 2 s of 48 kHz audio) and has not been moved
   to the piecewise stream yet; that is the next change, not an accepted result.
+
+## Increment 2026-12-18: streamed TTS survives drops; "Failed to fetch" explained
+
+- **Reported symptom.** Sending the 314-character / 357-byte Doruk text from the portal TTS test
+  panel ended in the browser with a bare `failed to fetch` instead of audio.
+- **Mechanism (host reproduction).** When a chunked HTTP response closes without its terminal
+  `0\r\n\r\n` chunk, Chrome rejects `response.blob()`/`await fetch()` with exactly
+  `TypeError: Failed to fetch` (and `getReader()` with `network error`). This was reproduced against
+  a local truncating server (`trunc-server.js` + `trunc-driver.js`), so the browser message was not a
+  portal bug: the device had dropped the chunked body mid-stream.
+- **Device cause.** Serial log at 1,500,000 baud showed `httpd_sock_err: error in send : 11` while
+  `ykv-tts: piece=3 ... forwarded=94208` was streaming. On this LAN (RSSI -70..-80, ping loss spikes
+  and 100-300 ms RTT bursts), lwIP with `LWIP_SO_SNDTIMEO=1` treats a non-zero `SO_SNDTIMEO` as
+  non-blocking: `send()` returns `EAGAIN` as soon as the 16 KB TCP send buffer is momentarily full,
+  and `esp_http_server` treats any negative send return as a fatal response error, so the response
+  ended without the terminal chunk.
+- **Fix (device).** The TTS test request installs a per-session `httpd_sess_set_send_override` that
+  retries `EAGAIN`/`EINTR` with a 20 ms delay inside a 90 s deadline, checks for a closed peer with a
+  non-blocking `MSG_PEEK` receive so a navigated-away browser cannot pin the single httpd task, and
+  logs `TTS-SEND: waited N ms` only when a stall exceeded 1 s (no payload, URL or header content).
+  The override is restored to the default behaviour when the handler returns. The chunked response
+  now always ends with the terminal chunk once the WAV header has been sent, so a later provider
+  failure still yields a complete (if partial) playable WAV instead of a browser error.
+- **Fix (device/provider pipeline).** A TTS piece that fails before any of its PCM is forwarded is
+  retried once; after the first PCM byte it is not retried, so the concatenated WAV never repeats or
+  corrupts audio. `TTS_CHUNK_MAX` is 48 so the 2048-scalar maximum input always fits.
+- **Fix (portal).** The panel's 2 s `/api/diagnostics` poll is skipped while a TTS stream is in
+  flight, and `readWavStream()` keeps every received byte with `getReader()`; a dropped connection
+  now yields the partial WAV (sizes patched, PCM rounded to an even byte count) with a warning that
+  it may be incomplete, instead of a bare fetch failure.
+- **Executed evidence (REAL-UPSTREAM, device `192.168.2.117`, firmware `5daa1d8-dirty` with these changes).**
+  Host `ctest` 9/9 PASS including the new piece/retry/started-stream cases. Device: three raw HTTP
+  probes of the same 314-character text all ended with the terminal chunk (876,633 / 853,545 /
+  859,185 bytes; 15.7-41.5 s) and the serial log recorded send waits of 1.4-4.0 s that were absorbed.
+  Three driven real-portal runs in headless Chrome completed with a complete WAV blob (857,644 /
+  865,836 / 864,300 bytes; 15-45 s) and the log recorded `TTS-SEND: waited 1664 ms` / `1356 ms`;
+  one additional run failed to start only because the LAN link was down at that moment (HTTP
+  connection timeouts). None of these runs replaced the link: packet loss of 50-80% was observed
+  between runs. A 35 s client-side read pause still exceeded the deadline and produced a partial
+  WAV by design.
+- **Limits.** Audio was not listened to and real spoken STT/turn/TTS remains **NOT EXECUTED**.
+  The product (non-test) TTS path still buffers one provider answer and was not changed here. The
+  Wi-Fi link quality itself (RSSI ~-72, sporadic loss) is outside this change; the stream now
+  tolerates stalls up to the deadline and reports an incomplete result instead of failing hard.

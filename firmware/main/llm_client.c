@@ -2,6 +2,7 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "json_protocol.h"
 #include "text_speech.h"
 #include "wav.h"
@@ -13,13 +14,18 @@
 #define JSON_PART_BUFFER 2048U
 #define HTTP_STATUS_ERROR (ESP_ERR_HTTP_BASE + 0x40)
 #define TTS_STREAM_CHUNK 4096U
+/* Stage-only diagnostics: piece numbers, byte counts and error names. Provider
+ * bodies, URLs and header values are never logged. */
+static const char *const TTS_TAG = "ykv-tts";
 /* The speech provider answers in sentences and loses long inputs: measured on
  * 2026-12-17, 200-250 characters return complete audio, while 300 characters
  * already stall and a 917-character text returns only its last 4.6 s. The test
  * panel therefore speaks the prepared text in sentence-sized requests and
  * concatenates their PCM behind one streaming WAV header. */
 #define TTS_CHUNK_CHARS 180U
-#define TTS_CHUNK_MAX 32U
+/* Pieces are cut at a sentence (>=90 chars), a word boundary (>=60) or a hard
+ * 180-scalar limit, so the 2048-scalar maximum input needs at most 35 pieces. */
+#define TTS_CHUNK_MAX 48U
 /* Worst case spoken form of one chunk: 180 digits expand to 180 Turkish number
  * words. */
 #define TTS_CHUNK_SPOKEN_MAX 2048U
@@ -905,6 +911,82 @@ static esp_err_t tts_forward_data(esp_http_client_handle_t client,
     return ESP_OK;
 }
 
+typedef struct {
+    esp_err_t (*start)(void *ctx);
+    esp_err_t (*write)(void *ctx, const uint8_t *data, size_t length);
+    void *ctx;
+    uint8_t format[16];
+    bool have_format;
+    bool started;
+    bool failed;
+} tts_stream_t;
+
+/* Ask the provider for one sentence-sized piece and forward its PCM. The
+ * streaming HTTP response (and its single WAV header) is started once, right
+ * before the first PCM bytes, so failures of the first piece can still be
+ * reported as JSON and later pieces are appended to the same stream. */
+static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
+                                  const char *request, size_t request_length,
+                                  uint8_t *buffer, tts_stream_t *stream,
+                                  size_t *piece_forwarded, int *status_out)
+{
+    *piece_forwarded = 0U;
+    esp_http_client_handle_t client = NULL;
+    esp_err_t result = init_test_client(config, "/audio/speech",
+                                        "application/json", "audio/wav",
+                                        &client);
+    if (result == ESP_OK) result = esp_http_client_open(client, (int)request_length);
+    if (result == ESP_OK) {
+        result = write_all(client, (const uint8_t *)request, request_length);
+    }
+    if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
+        result = ESP_ERR_HTTP_FETCH_HEADER;
+    }
+    if (result == ESP_OK) {
+        const int status = esp_http_client_get_status_code(client);
+        if (status_out != NULL) *status_out = status;
+        if (status < 200 || status >= 300) result = HTTP_STATUS_ERROR;
+    }
+    uint32_t data_length = 0U;
+    bool has_format = false;
+    uint8_t chunk_format[16];
+    if (result == ESP_OK) {
+        result = tts_read_wav_head(client, chunk_format, &has_format,
+                                   &data_length);
+        if (result == ESP_OK && has_format) {
+            memcpy(stream->format, chunk_format, sizeof(stream->format));
+            stream->have_format = true;
+        }
+    }
+    if (result == ESP_OK && !stream->started) {
+        if (!stream->have_format) {
+            result = HTTP_STATUS_ERROR;
+        } else {
+            result = stream->start(stream->ctx);
+            if (result == ESP_OK) {
+                uint8_t header[44];
+                tts_write_stream_header(header, stream->format);
+                result = stream->write(stream->ctx, header, sizeof(header));
+            }
+            if (result == ESP_OK) {
+                stream->started = true;
+            } else {
+                stream->failed = true;
+            }
+        }
+    }
+    if (result == ESP_OK) {
+        result = tts_forward_data(client, data_length, buffer,
+                                  TTS_STREAM_CHUNK, stream->write, stream->ctx,
+                                  piece_forwarded);
+    }
+    if (client != NULL) {
+        (void)esp_http_client_close(client);
+        (void)esp_http_client_cleanup(client);
+    }
+    return result;
+}
+
 esp_err_t ykv_tts_test_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
     const char *input, int *status_out,
@@ -930,9 +1012,11 @@ esp_err_t ykv_tts_test_stream(
      * fit next to the request buffer, and a single long request is what makes
      * VoxCPM2 return only the tail of the audio. */
     const size_t source_length = utf8_prefix_length(input, APP_CONFIG_TEXT_MAX);
-    uint8_t format[16];
-    bool have_format = false;
-    bool started = false;
+    tts_stream_t stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.start = start;
+    stream.write = write;
+    stream.ctx = ctx;
     size_t forwarded = 0U;
     size_t offset = 0U;
     unsigned chunks = 0U;
@@ -985,60 +1069,41 @@ esp_err_t ykv_tts_test_stream(
             result = ESP_ERR_INVALID_ARG;
             break;
         }
-        esp_http_client_handle_t client = NULL;
-        result = init_test_client(config, "/audio/speech",
-                                  "application/json", "audio/wav", &client);
-        if (result == ESP_OK) result = esp_http_client_open(client, (int)length);
+        /* A piece is retried once when nothing of it has been forwarded yet:
+         * Wi-Fi and provider connections on this LAN fail intermittently, and
+         * starting over is only safe before the first PCM byte of the piece. */
+        size_t piece_forwarded = 0U;
+        for (unsigned attempt = 1U; attempt <= 2U; ++attempt) {
+            result = tts_stream_piece(config, request, length, buffer, &stream,
+                                      &piece_forwarded, status_out);
+            if (result == ESP_OK) break;
+            ESP_LOGW(TTS_TAG,
+                     "piece=%u attempt=%u status=%d err=%s forwarded=%u",
+                     chunks, attempt, status_out != NULL ? *status_out : 0,
+                     esp_err_to_name(result), (unsigned)piece_forwarded);
+            if (piece_forwarded != 0U || stream.failed) break;
+        }
+        forwarded += piece_forwarded;
+        /* The first piece chooses the WAV format and starts the response: if it
+         * cannot be forwarded the request has produced neither audio nor a
+         * valid stream, so it is reported as a failure instead of an empty
+         * WAV. Later failures keep the already-started audio. */
+        if (result != ESP_OK && !stream.started) break;
         if (result == ESP_OK) {
-            result = write_all(client, (const uint8_t *)request, length);
+            offset += chunk_length;
+        } else if (forwarded > 0U) {
+            break;
         }
-        if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
-            result = ESP_ERR_HTTP_FETCH_HEADER;
-        }
-        if (result == ESP_OK) {
-            const int status = esp_http_client_get_status_code(client);
-            if (status_out != NULL) *status_out = status;
-            if (status < 200 || status >= 300) result = HTTP_STATUS_ERROR;
-        }
-        uint32_t data_length = 0U;
-        if (result == ESP_OK) {
-            uint8_t chunk_format[16];
-            bool has_format = false;
-            result = tts_read_wav_head(client, chunk_format, &has_format,
-                                       &data_length);
-            if (result == ESP_OK && has_format) {
-                memcpy(format, chunk_format, sizeof(format));
-                have_format = true;
-            }
-        }
-        if (result == ESP_OK && !started) {
-            if (!have_format) {
-                result = HTTP_STATUS_ERROR;
-            } else {
-                result = start(ctx);
-                if (result == ESP_OK) {
-                    uint8_t header[44];
-                    tts_write_stream_header(header, format);
-                    result = write(ctx, header, sizeof(header));
-                    started = result == ESP_OK;
-                }
-            }
-        }
-        if (result == ESP_OK) {
-            result = tts_forward_data(client, data_length, buffer,
-                                      TTS_STREAM_CHUNK, write, ctx, &forwarded);
-        }
-        if (client != NULL) {
-            (void)esp_http_client_close(client);
-            (void)esp_http_client_cleanup(client);
-        }
-        offset += chunk_length;
     }
     memset(request, 0, YKV_HTTP_REQUEST_MAX);
     free(request);
     free(buffer);
-    if (result == ESP_OK && (!started || forwarded == 0U)) {
+    if (result == ESP_OK && (!stream.started || forwarded == 0U)) {
         result = HTTP_STATUS_ERROR;
+    }
+    if (result != ESP_OK) {
+        ESP_LOGW(TTS_TAG, "stream failed after %u bytes (%u pieces): %s",
+                 (unsigned)forwarded, chunks, esp_err_to_name(result));
     }
     return result;
 }

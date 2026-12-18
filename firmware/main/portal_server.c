@@ -12,12 +12,14 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -595,6 +597,81 @@ typedef struct {
     bool started;
 } tts_stream_context_t;
 
+/* esp_http_server treats a transient EAGAIN from send() as a fatal response
+ * error. With LWIP_SO_SNDTIMEO enabled, lwIP returns EAGAIN when the 15 s send
+ * timeout expires without the browser draining any bytes (weak Wi-Fi stall or
+ * a slow reader), which cut the chunked WAV without its final chunk and made
+ * browsers report "Failed to fetch". The TTS session uses this send override,
+ * which backlogs the remaining bytes and retries within a bounded deadline. */
+static int tts_send_retry(httpd_handle_t hd, int sockfd, const char *buf,
+                          size_t buf_len, int flags)
+{
+    if (buf == NULL) return HTTPD_SOCK_ERR_INVALID;
+    const int64_t start = esp_timer_get_time();
+    const int64_t deadline = start + 90000000LL;
+    unsigned stalls = 0U;
+    for (;;) {
+        /* The handler blocks the single httpd task while streaming, so the
+         * usual LRU refresh at the end of httpd_sess_process cannot run; keep
+         * this session newest so LRU purge cannot close the active response. */
+        if (hd != NULL) {
+            (void)httpd_sess_update_lru_counter(hd, sockfd);
+        }
+        const int sent = send(sockfd, buf, buf_len, flags);
+        if (sent >= 0) {
+            const unsigned waited =
+                (unsigned)((esp_timer_get_time() - start) / 1000);
+            if (waited >= 1000U) {
+                uart_bridge_logf("TTS-SEND: waited %u ms (%u stalls)",
+                                 waited, stalls);
+            }
+            return sent;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            return (errno == EINVAL || errno == EBADF || errno == EFAULT ||
+                    errno == ENOTSOCK)
+                       ? HTTPD_SOCK_ERR_INVALID : HTTPD_SOCK_ERR_FAIL;
+        }
+        /* A browser that navigated away leaves the socket readable with EOF;
+         * without this check the single httpd task would keep retrying until
+         * the deadline and no other request could be served meanwhile. */
+        char peek;
+        const int peer = recv(sockfd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (peer == 0) {
+            uart_bridge_logf("TTS-SEND: peer closed after %u ms",
+                             (unsigned)((esp_timer_get_time() - start) / 1000));
+            return HTTPD_SOCK_ERR_FAIL;
+        }
+        /* lwIP's SO_SNDTIMEO makes writes non-blocking, so send() returns
+         * EAGAIN as soon as the TCP send buffer is momentarily full; retry
+         * with a short delay until the browser drains or the deadline
+         * expires. */
+        ++stalls;
+        vTaskDelay(pdMS_TO_TICKS(20));
+        if (esp_timer_get_time() >= deadline) {
+            uart_bridge_logf("TTS-SEND: gave up after %u ms (%u stalls)",
+                             (unsigned)((esp_timer_get_time() - start) / 1000),
+                             stalls);
+            return HTTPD_SOCK_ERR_TIMEOUT;
+        }
+    }
+}
+
+static int portal_send_default(httpd_handle_t hd, int sockfd, const char *buf,
+                               size_t buf_len, int flags)
+{
+    (void)hd;
+    if (buf == NULL) return HTTPD_SOCK_ERR_INVALID;
+    const int sent = send(sockfd, buf, buf_len, flags);
+    if (sent >= 0) return sent;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        return HTTPD_SOCK_ERR_TIMEOUT;
+    }
+    return (errno == EINVAL || errno == EBADF || errno == EFAULT ||
+            errno == ENOTSOCK)
+               ? HTTPD_SOCK_ERR_INVALID : HTTPD_SOCK_ERR_FAIL;
+}
+
 static esp_err_t tts_stream_start(void *opaque)
 {
     tts_stream_context_t *context = (tts_stream_context_t *)opaque;
@@ -659,6 +736,8 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     if (tts_fd >= 0) {
         const int one = 1;
         (void)setsockopt(tts_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        (void)httpd_sess_set_send_override(request->handle, tts_fd,
+                                           tts_send_retry);
     }
     tts_stream_context_t context = {.request = request, .started = false};
     int upstream_status = 0;
@@ -669,12 +748,30 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     ykv_llm_test_wipe(config);
     free(prompt);
     free(config);
-    if (result != ESP_OK) {
-        if (context.started) return ESP_FAIL;
+    if (result != ESP_OK && !context.started) {
+        if (tts_fd >= 0) {
+            (void)httpd_sess_set_send_override(request->handle, tts_fd,
+                                               portal_send_default);
+        }
         return send_upstream_error(request, upstream_status);
     }
-    if (!context.started) return ESP_FAIL;
-    return httpd_resp_send_chunk(request, NULL, 0);
+    /* Once the streaming WAV has started the browser cannot be given a JSON
+     * error any more. A missing final chunk is reported by browsers as
+     * "Failed to fetch"; ending the chunked body cleanly instead delivers the
+     * audio that arrived, which the panel patches into a playable WAV. */
+    if (!context.started) {
+        if (tts_fd >= 0) {
+            (void)httpd_sess_set_send_override(request->handle, tts_fd,
+                                               portal_send_default);
+        }
+        return ESP_FAIL;
+    }
+    const esp_err_t finished = httpd_resp_send_chunk(request, NULL, 0);
+    if (tts_fd >= 0) {
+        (void)httpd_sess_set_send_override(request->handle, tts_fd,
+                                           portal_send_default);
+    }
+    return finished;
 }
 
 typedef struct {
@@ -1613,7 +1710,9 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     configuration.uri_match_fn = httpd_uri_match_wildcard;
     configuration.lru_purge_enable = true;
     configuration.recv_wait_timeout = 15;
-    configuration.send_wait_timeout = 15;
+    /* Long streamed TTS responses cross a weak Wi-Fi link; allow a slow
+     * browser to drain for 30 s before the response socket is dropped. */
+    configuration.send_wait_timeout = 30;
     if (httpd_start(&s_server, &configuration) != ESP_OK) goto fail;
     const httpd_uri_t routes[] = {
         {.uri = "/", .method = HTTP_GET, .handler = root_get},

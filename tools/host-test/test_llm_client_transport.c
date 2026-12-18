@@ -8,6 +8,7 @@
 #include "json_protocol.h"
 #include "wav.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -40,6 +41,16 @@ struct esp_http_client {
     bool closed;
     int fail_open;
     int fail_write_after;
+    int fail_read_after;
+    /* Queue of per-request responses for the TTS piece loop (index advances on
+     * every init). A null entry falls back to the fields above. */
+    const char *piece_bodies[8];
+    size_t piece_lengths[8];
+    int piece_status[8];
+    int piece_fail_read_after[8];
+    size_t piece_count;
+    size_t piece_index;
+    int current_piece;
 };
 
 static struct esp_http_client s_client;
@@ -50,12 +61,16 @@ static void reset_client(void)
     s_client.status = 200;
     s_client.fail_open = -1;
     s_client.fail_write_after = -1;
+    s_client.fail_read_after = -1;
+    s_client.current_piece = -1;
 }
 
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config)
 {
     /* Request-scoped state only: the test pre-loads the response body and the
      * upstream status before calling the production function. */
+    const bool queued = s_client.piece_index < s_client.piece_count;
+    const int piece = queued ? (int)s_client.piece_index++ : -1;
     memset(s_client.url, 0, sizeof(s_client.url));
     memset(s_client.headers, 0, sizeof(s_client.headers));
     memset(s_client.body, 0, sizeof(s_client.body));
@@ -66,6 +81,20 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     s_client.response_position = 0U;
     s_client.opened = false;
     s_client.closed = false;
+    s_client.current_piece = piece;
+    if (queued) {
+        const char *body = s_client.piece_bodies[piece];
+        s_client.response = body != NULL ? body : "";
+        /* Binary WAV fixtures contain NUL bytes; an explicit length is required. */
+        s_client.response_length = body != NULL ? s_client.piece_lengths[piece]
+                                                : 0U;
+        s_client.status = s_client.piece_status[piece] > 0
+                              ? s_client.piece_status[piece] : 200;
+        s_client.fail_read_after = s_client.piece_fail_read_after[piece] > 0
+                                       ? s_client.piece_fail_read_after[piece] : -1;
+    } else {
+        s_client.fail_read_after = -1;
+    }
     if (config == NULL || config->url == NULL) return NULL;
     const size_t length = strlen(config->url);
     if (length >= sizeof(s_client.url)) return NULL;
@@ -125,11 +154,24 @@ int64_t esp_http_client_get_content_length(esp_http_client_handle_t client)
     return client != NULL ? (int64_t)client->response_length : -1;
 }
 
+const char *esp_err_to_name(esp_err_t code)
+{
+    return code == ESP_OK ? "ESP_OK" : "ESP_FAIL";
+}
+
 int esp_http_client_read(esp_http_client_handle_t client, char *buffer, int len)
 {
     if (client == NULL || buffer == NULL || len < 0) return -1;
+    if (client->fail_read_after >= 0 &&
+        client->response_position >= (size_t)client->fail_read_after) {
+        return -1;
+    }
     const size_t remaining = client->response_length - client->response_position;
-    const size_t count = remaining < (size_t)len ? remaining : (size_t)len;
+    size_t count = remaining < (size_t)len ? remaining : (size_t)len;
+    if (client->fail_read_after >= 0 &&
+        client->response_position + count > (size_t)client->fail_read_after) {
+        count = (size_t)client->fail_read_after - client->response_position;
+    }
     if (count != 0U) {
         memcpy(buffer, client->response + client->response_position, count);
         client->response_position += count;
@@ -537,6 +579,211 @@ static void test_stt_extra_form_field_in_body(void)
     TEST_ASSERT_TRUE(file > extra);
 }
 
+/* ---- TTS test-panel streaming ------------------------------------------ */
+
+#define TTS_FIXTURE_PCM 8U
+
+/* One provider answer: 44-byte WAV header declaring TTS_FIXTURE_PCM bytes. */
+static size_t make_tts_wav(uint8_t *out, size_t capacity, uint8_t value)
+{
+    TEST_ASSERT_TRUE(capacity >= 44U + TTS_FIXTURE_PCM);
+    memcpy(out, "RIFF", 4U);
+    const uint32_t riff = (uint32_t)(36U + TTS_FIXTURE_PCM);
+    memcpy(out + 4U, &riff, 4U);
+    memcpy(out + 8U, "WAVEfmt ", 8U);
+    const uint32_t fmt_size = 16U;
+    memcpy(out + 16U, &fmt_size, 4U);
+    const uint16_t pcm = 1U;
+    const uint16_t channels = 1U;
+    const uint32_t rate = 48000U;
+    const uint32_t byte_rate = 96000U;
+    const uint16_t align = 2U;
+    const uint16_t bits = 16U;
+    memcpy(out + 20U, &pcm, 2U);
+    memcpy(out + 22U, &channels, 2U);
+    memcpy(out + 24U, &rate, 4U);
+    memcpy(out + 28U, &byte_rate, 4U);
+    memcpy(out + 32U, &align, 2U);
+    memcpy(out + 34U, &bits, 2U);
+    memcpy(out + 36U, "data", 4U);
+    const uint32_t data_size = TTS_FIXTURE_PCM;
+    memcpy(out + 40U, &data_size, 4U);
+    memset(out + 44U, value, TTS_FIXTURE_PCM);
+    return 44U + TTS_FIXTURE_PCM;
+}
+
+typedef struct {
+    size_t starts;
+    size_t bytes;
+    uint8_t first[64];
+    size_t first_length;
+    bool fail_write;
+} tts_sink_t;
+
+static esp_err_t sink_start(void *opaque)
+{
+    tts_sink_t *sink = (tts_sink_t *)opaque;
+    if (sink == NULL) return ESP_ERR_INVALID_ARG;
+    ++sink->starts;
+    return ESP_OK;
+}
+
+static esp_err_t sink_write(void *opaque, const uint8_t *data, size_t length)
+{
+    tts_sink_t *sink = (tts_sink_t *)opaque;
+    if (sink == NULL) return ESP_ERR_INVALID_ARG;
+    if (sink->fail_write) return ESP_FAIL;
+    /* Keep the leading bytes of the stream across multiple writes (header and
+     * first PCM chunk) for assertions. */
+    if (sink->first_length < sizeof(sink->first)) {
+        size_t take = sizeof(sink->first) - sink->first_length;
+        if (take > length) take = length;
+        memcpy(sink->first + sink->first_length, data, take);
+        sink->first_length += take;
+    }
+    sink->bytes += length;
+    return ESP_OK;
+}
+
+static void make_tts_config(ykv_llm_test_config_t *config)
+{
+    make_config(config);
+    (void)snprintf(config->model_id, sizeof(config->model_id), "openbmb/VoxCPM2");
+    (void)snprintf(config->voice_id, sizeof(config->voice_id), "default");
+}
+
+/* The response stream must start exactly once, after the first PCM chunk, and
+ * each provider answer's PCM must be appended behind the single 44-byte header.
+ * A short sentence yields one provider call and 44 + PCM bytes on the wire. */
+static void test_tts_stream_single_piece(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    const size_t wav_length = make_tts_wav(wav, sizeof(wav), 0x21U);
+    s_client.response = (const char *)wav;
+    s_client.response_length = wav_length;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_EQUAL_STRING("http://192.168.2.10:5151/v1/audio/speech",
+                             s_client.url);
+    TEST_ASSERT_EQUAL_STRING("/stt-test-token", find_header("Authorization"));
+    /* The streamed header uses the unknown-length marker (sizes patched by
+     * the browser once the blob is complete). */
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, sink.first[4]);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, sink.first[40]);
+    TEST_ASSERT_EQUAL_UINT8(0x21U, sink.first[44]);
+}
+
+/* Two sentences are two provider requests. If the second piece fails after the
+ * first piece's PCM was already sent, the function must keep the started
+ * stream: the response still ends with the first piece's audio and the panel's
+ * partial-WAV path can play it (never a bare transport failure). */
+static void test_tts_stream_keeps_started_stream_on_later_failure(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static uint8_t first[44U + TTS_FIXTURE_PCM];
+    (void)make_tts_wav(first, sizeof(first), 0x33U);
+    s_client.piece_count = 3U;
+    s_client.piece_bodies[0] = (const char *)first;
+    s_client.piece_lengths[0] = sizeof(first);
+    s_client.piece_status[0] = 200;
+    s_client.piece_bodies[1] = "";
+    s_client.piece_status[1] = 500;
+    s_client.piece_bodies[2] = "";
+    s_client.piece_status[2] = 500; /* the retry of piece two fails too */
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+    /* Two pieces: the first ~110-char sentence, then a second one after a
+     * 180-character window that has no sentence end. */
+    char input[512];
+    (void)snprintf(input, sizeof(input), "%s %s",
+                   "Birinci cumle burada uzun uzun anlatilir ve acikca bitirilir.",
+                   "Ikinci cumlede saglayici bir hata dondurur ve bunu goruntulemek "
+                   "icin metin yuz seksen karakteri asar; ikinci parcayi devam "
+                   "ettirmek icin cumleye nokta koymadan uzun bir kuyruk eklenir "
+                   "ve bu kuyruk parcanin sinirini gecene kadar devam eder durur.");
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, input, &status,
+        sink_start, sink_write, &sink);
+
+    /* The started stream keeps the first piece and reports the later failure
+     * to its caller, which ends the chunked response cleanly (portal). The
+     * already-delivered PCM stays intact and playable. */
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_EQUAL_UINT8(0x33U, sink.first[44]);
+    TEST_ASSERT_EQUAL_INT(500, status);
+}
+
+/* A failure of the first piece (before any byte reached the client) is a
+ * normal JSON error path: start() is not called and the failure is returned. */
+static void test_tts_stream_first_piece_failure_is_reported(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    s_client.piece_count = 2U; /* both attempts fail with HTTP 500 */
+    s_client.piece_bodies[0] = "";
+    s_client.piece_bodies[1] = "";
+    s_client.piece_status[0] = 500;
+    s_client.piece_status[1] = 500;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(0U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(0U, sink.bytes);
+    TEST_ASSERT_EQUAL_INT(500, status);
+}
+
+/* A transient failure of a piece is retried once before it counts. The first
+ * attempt returns HTTP 500, the retry succeeds: audio must arrive complete. */
+static void test_tts_stream_retries_piece_once(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    (void)make_tts_wav(wav, sizeof(wav), 0x45U);
+    s_client.piece_count = 2U;
+    s_client.piece_bodies[0] = "";
+    s_client.piece_status[0] = 502;
+    s_client.piece_bodies[1] = (const char *)wav;
+    s_client.piece_lengths[1] = sizeof(wav);
+    s_client.piece_status[1] = 200;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_EQUAL_UINT8(0x45U, sink.first[44]);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -548,5 +795,9 @@ int main(void)
     RUN_TEST(test_stt_stream_reports_upstream_status);
     RUN_TEST(test_llm_extra_fields_in_body);
     RUN_TEST(test_stt_extra_form_field_in_body);
+    RUN_TEST(test_tts_stream_single_piece);
+    RUN_TEST(test_tts_stream_keeps_started_stream_on_later_failure);
+    RUN_TEST(test_tts_stream_first_piece_failure_is_reported);
+    RUN_TEST(test_tts_stream_retries_piece_once);
     return UNITY_END();
 }

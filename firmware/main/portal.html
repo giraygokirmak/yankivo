@@ -157,6 +157,7 @@ function renderDiagnostics(d){
  if(d.sta_connected&&d.ap_active===false)joinedSeen=true;
 }
 async function loadDiagnostics(silent){
+ if(ttsStreaming)return null;
  try{
   const r=await fetch('/api/diagnostics',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
   const d=await r.json();renderDiagnostics(d);return d;
@@ -338,6 +339,7 @@ $('llm-send').addEventListener('click',async()=>{
 });
 let ttsAudioUrl='';
 let ttsBlob=null;
+let ttsStreaming=false;
 async function loadTtsTest(){
  try{
   const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
@@ -401,10 +403,23 @@ async function wavPatchStreamingSizes(blob){
  const u32=o=>(head[o]|(head[o+1]<<8)|(head[o+2]<<16)|(head[o+3]<<24))>>>0;
  if(tag(0)!=='RIFF'||tag(8)!=='WAVE'||tag(12)!=='fmt '||tag(36)!=='data')return blob;
  if(u32(4)!==0xffffffff&&u32(40)!==0xffffffff)return blob;
+ const pcm=(blob.size-44)&~1;
  const view=new DataView(head.buffer);
- view.setUint32(4,blob.size-8,true);
- view.setUint32(40,blob.size-44,true);
- return new Blob([head,blob.slice(44)],{type:'audio/wav'});
+ view.setUint32(4,36+pcm,true);
+ view.setUint32(40,pcm,true);
+ return new Blob([head,blob.slice(44,44+pcm)],{type:'audio/wav'});
+}
+// Read the streamed WAV keeping every byte that arrived. If the device
+// connection drops before the final chunk, fetch() would reject with a bare
+// "Failed to fetch"; the bytes received so far still form a playable prefix.
+async function readWavStream(response){
+ if(!response.body||!response.body.getReader)return {blob:await response.blob(),complete:true};
+ const reader=response.body.getReader(),parts=[];
+ let complete=true;
+ try{
+  for(;;){const {done,value}=await reader.read();if(done)break;if(value&&value.length)parts.push(value);}
+ }catch(_){complete=false;}
+ return {blob:new Blob(parts,{type:'audio/wav'}),complete};
 }
 async function sendTts(input){
  if(!input.trim()){llmStatus('tts-request-status','İstek metni boş olamaz.',true);return;}
@@ -413,6 +428,7 @@ async function sendTts(input){
  const audio=$('tts-audio');audio.pause();audio.hidden=true;audio.removeAttribute('src');audio.load();
  if(ttsAudioUrl){URL.revokeObjectURL(ttsAudioUrl);ttsAudioUrl='';}
  llmStatus('tts-request-status','Ses isteği gönderiliyor…');
+ ttsStreaming=true;
  try{
   const r=await fetch('/api/tts-test/request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input})});
   if(!r.ok){
@@ -424,16 +440,21 @@ async function sendTts(input){
    if(v.error==='request_failed')throw Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
    throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
   }
-  const blob=await wavPatchStreamingSizes(await r.blob());
+  const received=await readWavStream(r);
+  const blob=await wavPatchStreamingSizes(received.blob);
   if(!blob.size)throw Error('Sağlayıcı boş ses yanıtı döndürdü.');
   if(!await wavBlobComplete(blob))throw Error('Sağlayıcı yanıtı eksik veya geçersiz WAV; oynatılamıyor.');
   ttsBlob=blob;hw.disabled=false;
   ttsAudioUrl=URL.createObjectURL(blob);
   audio.onerror=()=>llmStatus('tts-request-status','Tarayıcı ses yanıtını çözemedi.',true);
   audio.src=ttsAudioUrl;audio.hidden=false;audio.load();
-  llmStatus('tts-request-status','Ses yanıtı alındı ('+blob.size+' bayt). Oynatmak için oynat düğmesini kullanın.');
+  if(received.complete){
+   llmStatus('tts-request-status','Ses yanıtı alındı ('+blob.size+' bayt). Oynatmak için oynat düğmesini kullanın.');
+  }else{
+   llmStatus('tts-request-status','Bağlantı ses akışı bitmeden kesildi; gelen kısım alındı ('+blob.size+' bayt). Eksik olabilir, tekrar deneyin.',true);
+  }
  }catch(e){llmStatus('tts-request-status','Ses isteği başarısız: '+e.message,true);}
- finally{b1.disabled=false;b2.disabled=false;}
+ finally{ttsStreaming=false;b1.disabled=false;b2.disabled=false;}
 }
 $('tts-from-llm').addEventListener('click',()=>{
  const answer=$('llm-response').textContent;
