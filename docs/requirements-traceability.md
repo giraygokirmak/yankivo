@@ -838,11 +838,11 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   listening check is required. Gap (0.60 s) and edge taper (20 ms) are fixed compile-time
   constants; no panel control was requested.
 
-## Increment 2026-12-18 (later): heartbeat.wav prompt at 75% volume
+## Increment 2026-12-18 (later): heartbeat.wav prompt at 40% volume
 
 - **Request.** The operator replaced the prompt source with `heartbeat.wav`, reported the first
   heartbeat result as "slightly mechanical", and asked for the thinking sound to play at 75% of
-  the normal (TTS) playback level.
+  the normal (TTS) playback level, lowered in a follow-up to **40%**.
 - **Prompt.** `thinking_loop_data.c` was regenerated from `heartbeat.wav` (44.1 kHz stereo S16,
   38,090 frames, 0.86 s): channel average to mono, same 63-tap 3.4 kHz low-pass and linear
   resample as before, no seam crossfade or loop-seam taper beyond the 20 ms beat-edge taper.
@@ -850,18 +850,19 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   Heartbeat cycle is now 6,909 + 4,800 = 11,709 frames (~1.46 s). The "slightly mechanical"
   character was not altered in code; the waveform itself was only converted/resampled and the
   edge taper/gap are unchanged.
-- **Volume.** `YKV_THINKING_VOLUME_Q16 = (3U << 16) / 4U` (0.75 in Q16) is applied in
-  `ykv_thinking_render_beat` after the fade-in and edge gains (`combined * 0.75 >> 16`). The TTS
-  playback path is unchanged and has no software gain, so 75% is relative to the same digital
-  full scale TTS uses. `test_thinking_loop_render` now asserts `beat_level == 750` for a 1000
-  sample at unity gain, 375 at half fade gain, and the stored prompt length 6,909.
+- **Volume.** `YKV_THINKING_VOLUME_Q16 = (40U << 16) / 100U` (0.40 in Q16, rounded) is applied
+  in `ykv_thinking_render_beat` after the fade-in and edge gains (`combined * 0.40 >> 16`). The
+  TTS playback path is unchanged and has no software gain, so 40% is relative to the same digital
+  full scale TTS uses. `test_thinking_loop_render` asserts `beat_level == 400` for a 1000 sample
+  at unity gain, 200 at half fade gain, and the stored prompt length 6,909.
 - **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS. Build/flash: `yankivo.bin` %44 free,
-  COM7 flash OK. SERIAL-HIL + REAL-UPSTREAM (firmware `e7fab0a-dirty`, real STT/LLM/TTS): two
-  clean runs `THINK: start frames=6909 cycle=11709 setup_ms=17`, `THINK: ms=16971 beats=11
-  stack=1340 result=0` / `THINK: ms=12031 beats=8 stack=1336 result=0`, TTS `TTS-PLAY: ms=16892
-  dma_ovf=0 result=0` / `ms=4693`, `PIPE: done llm=200 tts=200` with no reset; free heap
-  154-159 KB. One earlier run on the same firmware logged `THINK: start` and then a device boot
-  (`Audio capture arena unavailable; I2S playback remains available`, 69,440 bytes captured,
-  59 dropped); not reproduced afterward and not attributed to the thinking code.
-- **Limits.** ACOUSTIC **NOT EXECUTED**: the new prompt, the 75% level and the "mechanical"
+  COM7 flash OK. SERIAL-HIL + REAL-UPSTREAM (firmware `6591a3a-dirty`, real STT/LLM/TTS):
+  `STT-REC` -> `THINK: start frames=6909 cycle=11709 setup_ms=17` -> `PIPE: llm done status=200`
+  -> `TTS-PLAY: ms=14972 dma_ovf=0 result=0` -> `THINK: ms=15051 beats=10 stack=1328 result=0`
+  -> `TTS-PLAY: ms=1872 dma_ovf=0 result=0` -> `PIPE: done llm=200 tts=200`, no reset, free
+  heap 154-159 KB. Earlier 75% firmware `e7fab0a-dirty` also ran clean; one run there logged
+  `THINK: start` and then a device boot (`Audio capture arena unavailable; I2S playback remains
+  available`, 69,440 bytes captured, 59 dropped), not reproduced and not attributed to the
+  thinking code.
+- **Limits.** ACOUSTIC **NOT EXECUTED**: the new prompt, the 40% level and the "mechanical"
   character were evaluated by the operator, not measured by the agent.

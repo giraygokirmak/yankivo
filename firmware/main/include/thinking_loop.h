@@ -19,9 +19,9 @@
 #define YKV_THINKING_FADE_OUT_FRAMES 2000U /* 0.25 s at 8 kHz */
 #define YKV_THINKING_EDGE_FRAMES 160U      /* 20 ms taper on each beat edge */
 #define YKV_THINKING_GAP_FRAMES 4800U      /* 0.60 s silence between beats */
-/* The prompt plays at 75% of the TTS playback level (a Q16 master gain
+/* The prompt plays at 40% of the TTS playback level (a Q16 master gain
  * applied on top of the fade/edge gains in ykv_thinking_render_beat). */
-#define YKV_THINKING_VOLUME_Q16 ((3U << 16) / 4U)
+#define YKV_THINKING_VOLUME_Q16 ((40U << 16) / 100U)
 
 /* Prompt PCM in flash (thinking_loop_data.c): 8 kHz mono S16, natural decay
  * preserved (no seam crossfade). */

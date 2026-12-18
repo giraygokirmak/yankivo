@@ -152,7 +152,7 @@ unverified hardware-success claims.
   the whole prompt once per beat with a 20 ms taper on both edges, then a 0.60 s silent gap before
   the next beat (cycle 6,909 + 4,800 = 11,709 source frames, about 1.46 s; gap and taper are
   `YKV_THINKING_GAP_FRAMES` / `YKV_THINKING_EDGE_FRAMES` in `thinking_loop.h`). The prompt plays
-  at 75% of the TTS playback level (`YKV_THINKING_VOLUME_Q16 = 3<<16/4`, applied on top of the
+  at 40% of the TTS playback level (`YKV_THINKING_VOLUME_Q16 = 40<<16/100`, applied on top of the
   fade/edge gains) because the operator asked for a quieter thinking sound. The original
   `06_hmm_oneshot.wav` seamless loop was replaced by the heartbeat prompt+gap after the operator
   reported it as uncomfortable; `heartbeat.wav` (44.1 kHz stereo, 0.86 s) was converted once to
@@ -168,13 +168,13 @@ unverified hardware-success claims.
   FreeRTOS mutex ownership and caused a heap-corruption reset — fixed). Status JSON adds
   `thinking` and `think_level` (0..100, 0 during the silent gap) to `transcribing` and `pipeline`;
   the panel appends the thinking-sound note. Host `ctest` 9/9 PASS (`test_thinking_loop_render`
-  covers the heartbeat cycle, gap silence, cycle wrap, edge taper and the 75% master volume).
-  Device SERIAL-HIL runs with `heartbeat.wav` and the 75% volume (firmware `e7fab0a-dirty`, real
+  covers the heartbeat cycle, gap silence, cycle wrap, edge taper and the 40% master volume).
+  Device SERIAL-HIL runs with `heartbeat.wav` and the 40% volume (firmware `6591a3a-dirty`, real
   STT/LLM/TTS): `THINK: start frames=6909 cycle=11709 setup_ms=17`, `THINK: ms=12031 beats=8
   stack=1336 result=0`, then `TTS-PLAY: ms=4693 dma_ovf=0 result=0`, `PIPE: done llm=200 tts=200`
   with no reset (two clean runs; an earlier THINK start on `e7fab0a-dirty` was followed by a
   device boot, most likely a brown-out or capture-arena allocation failure on the weak USB/board
   supply — `Audio capture arena unavailable`, 69,440 bytes captured — not reproduced in the two
   runs afterward). Limits: the heartbeat rhythm, the “slightly mechanical” character reported by
-  the operator and the 75% level were not listened to by the agent (ACOUSTIC **NOT EXECUTED**);
+  the operator and the 40% level were not listened to by the agent (ACOUSTIC **NOT EXECUTED**);
   the operator's listening check is outstanding.

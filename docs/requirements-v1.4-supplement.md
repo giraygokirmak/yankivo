@@ -82,7 +82,7 @@ Historical test requirements and evidence are not rewritten into passes.
 - **Thinking prompt (2026-12-18).** While the device STT upload and the LLM/TTS chain run, the
   Voice HAT speaker plays the operator's `heartbeat.wav` as a heartbeat: prompt (8 kHz mono S16
   in flash, 6,909 frames = 0.86 s, 20 ms edge taper) then a 0.60 s silent gap, about 1.46 s per
-  cycle, at 75% of the TTS playback level (`YKV_THINKING_VOLUME_Q16`), fade-in 0.5 s, fade-out
+  cycle, at 40% of the TTS playback level (`YKV_THINKING_VOLUME_Q16`), fade-in 0.5 s, fade-out
   0.25 s on stop before TTS playback; the status JSON reports `thinking`/`think_level`. The
   playback session is owned by one task (start/write/finish in the thinking task; an earlier
   cross-task finish corrupted the heap and reset the device). Host tests, firmware build, and

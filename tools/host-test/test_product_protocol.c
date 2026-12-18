@@ -656,15 +656,16 @@ static void test_thinking_loop_render(void)
     CHECK(ykv_thinking_edge_gain_q16(1000U, 1000U, 100U) == 0U);
     CHECK(ykv_thinking_edge_gain_q16(0U, 1000U, 0U) == (1U << 16));
 
-    /* A beat over the prompt start emits the prompt at the 75% master
+    /* A beat over the prompt start emits the prompt at the 40% master
      * volume; a beat inside the gap is all zero; a beat straddling the gap
      * end wraps to the prompt start. A beat straddling the prompt end tapers
      * to zero before the gap. */
-    CHECK(YKV_THINKING_VOLUME_Q16 == (uint32_t)((3ULL << 16) / 4ULL));
+    CHECK(YKV_THINKING_VOLUME_Q16 == (uint32_t)((40ULL << 16) / 100ULL));
     int16_t prompt[200];
     for (size_t i = 0U; i < 200U; ++i) prompt[i] = 1000;
-    const int16_t beat_level = (int16_t)((1000 * YKV_THINKING_VOLUME_Q16) >> 16);
-    CHECK(beat_level == 750);
+    const int16_t beat_level = (int16_t)(
+        ((1000 * (int32_t)YKV_THINKING_VOLUME_Q16) + 32768) >> 16);
+    CHECK(beat_level == 400);
     uint8_t beat[YKV_THINKING_BLOCK_OUTPUT_BYTES];
     CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 16, beat,
                                    sizeof(beat)) == sizeof(beat));
@@ -689,10 +690,10 @@ static void test_thinking_loop_render(void)
     CHECK(beat[40U * 48U + 2U] == (uint8_t)beat_level &&
           beat[40U * 48U + 3U] == (uint8_t)(beat_level >> 8));
     CHECK(beat[39U * 48U + 2U] == 0U);
-    /* The 75% master volume also scales a partial fade gain. */
+    /* The 40% master volume also scales a partial fade gain. */
     CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 15, beat,
                                    sizeof(beat)) == sizeof(beat));
-    CHECK((int16_t)((uint16_t)beat[6] | ((uint16_t)beat[7] << 8)) == 375);
+    CHECK((int16_t)((uint16_t)beat[6] | ((uint16_t)beat[7] << 8)) == 200);
     CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 16, beat,
                                    sizeof(beat) - 1U) == 0U);
     CHECK(ykv_thinking_render_beat(prompt, 200U, cycle, 0U, 1U << 16, beat,
