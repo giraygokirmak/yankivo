@@ -1777,7 +1777,8 @@ static void pipeline_run(char *transcript)
     }
     /* LLM stage. A failed LLM stage wins over audio even if a playback attempt
      * is needed to release the audio lock. The transcript is passed through
-     * unchanged (it is already single-line JSON-safe from the STT parser). */
+     * unchanged (it is already single-line JSON-safe from the STT parser); the
+     * saved system_prompt (if any) is sent as the leading system message. */
     pipeline_state_t failed_stage = PIPELINE_IDLE;
     const char *error = NULL;
     int error_status = 0;

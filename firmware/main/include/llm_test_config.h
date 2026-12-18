@@ -24,6 +24,10 @@ extern "C" {
 #define YKV_LLM_TEST_HEADER_NAME_MAX 48U
 #define YKV_LLM_TEST_HEADER_VALUE_MAX APP_CONFIG_AUTH_VALUE_MAX
 #define YKV_LLM_TEST_PROMPT_MAX 1000U
+/* Optional system-role prompt stored with the LLM record. It is sent ahead of
+ * the user message in every LLM request when non-empty; an empty value sends
+ * only the user message. */
+#define YKV_LLM_TEST_SYSTEM_PROMPT_MAX 2000U
 #define YKV_LLM_TEST_TIMEOUT_MAX 600U
 /* Extra request-body fields. The panel-managed keys (model, messages, stream,
  * input, voice, file, language, response_format, speed, temperature) are
@@ -40,8 +44,8 @@ extern "C" {
 #define YKV_LLM_TEST_SILENCE_MAX_MS 2000U
 #define YKV_LLM_TEST_SILENCE_DEFAULT_MS 600U
 #define YKV_TTS_TEST_PROMPT_MAX APP_CONFIG_TEXT_MAX
-#define YKV_LLM_TEST_JSON_MAX 8192U
-#define YKV_LLM_TEST_PUBLIC_JSON_MAX 8192U
+#define YKV_LLM_TEST_JSON_MAX 12288U
+#define YKV_LLM_TEST_PUBLIC_JSON_MAX 12288U
 
 typedef struct {
     char name[YKV_LLM_TEST_HEADER_NAME_MAX + 1U];
@@ -67,6 +71,7 @@ typedef struct {
     char model_id[YKV_LLM_TEST_MODEL_MAX + 1U];
     char voice_id[APP_CONFIG_VOICE_ID_MAX + 1U];
     char language[APP_CONFIG_LANGUAGE_MAX + 1U];
+    char system_prompt[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1U];
     uint16_t timeout_s;
     uint16_t silence_ms;
     size_t header_count;
@@ -74,6 +79,10 @@ typedef struct {
     size_t extra_count;
     ykv_llm_test_extra_t extras[YKV_LLM_TEST_MAX_EXTRAS];
 } ykv_llm_test_config_t;
+
+/* System-prompt text: empty/absent is allowed; otherwise strict UTF-8 within
+ * YKV_LLM_TEST_SYSTEM_PROMPT_MAX bytes, C0 controls limited to TAB/LF/CR. */
+bool ykv_llm_test_system_prompt_valid(const char *text);
 
 /* Extra-field validation shared by the POST path and stored-record checks. */
 bool ykv_llm_test_extra_name_valid(const char *name);

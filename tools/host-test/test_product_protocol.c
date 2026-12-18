@@ -335,16 +335,49 @@ static void test_json(void)
 {
     char output[4096];
     const char llm[] = "{\"model\":\"model\",\"messages\":[{\"role\":\"user\",\"content\":\"Merhaba d\u00fcnya\"}],\"stream\":false}";
-    const size_t n = ykv_json_write_llm_request("model", "Merhaba d\u00fcnya", NULL, 0U,
+    const size_t n = ykv_json_write_llm_request("model", NULL, "Merhaba d\u00fcnya", NULL, 0U,
                                                 output, sizeof(output));
     CHECK(n == strlen(llm));
     CHECK(n != 0U && memcmp(output, llm, n + 1U) == 0);
-    CHECK(ykv_json_write_llm_request("model", "Merhaba", NULL, 0U, output, 8U) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "", NULL, 0U, output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "!!!", NULL, 0U, output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "\xc0\x80", NULL, 0U, output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "\xed\xa0\x80", NULL, 0U, output, sizeof(output)) == 0U);
-    CHECK(ykv_json_write_llm_request("model", "\xe2\x82", NULL, 0U, output, sizeof(output)) == 0U);
+    /* An empty or NULL system prompt sends no system message. */
+    const size_t empty_system = ykv_json_write_llm_request(
+        "model", "", "Merhaba d\u00fcnya", NULL, 0U, output, sizeof(output));
+    CHECK(empty_system == strlen(llm));
+    CHECK(empty_system != 0U && memcmp(output, llm, empty_system + 1U) == 0);
+    /* A non-empty system prompt is a leading system-role message; the user
+     * message (the panel input or the STT transcript) stays unchanged. */
+    const char with_system[] =
+        "{\"model\":\"model\",\"messages\":["
+        "{\"role\":\"system\",\"content\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\"},"
+        "{\"role\":\"user\",\"content\":\"Merhaba\"}],\"stream\":false}";
+    const size_t sys_n = ykv_json_write_llm_request(
+        "model", "K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.", "Merhaba", NULL, 0U,
+        output, sizeof(output));
+    CHECK(sys_n == strlen(with_system));
+    CHECK(sys_n != 0U && memcmp(output, with_system, sys_n + 1U) == 0);
+    /* A system prompt needing JSON escapes and newlines must round-trip. */
+    const size_t escaped_n = ykv_json_write_llm_request(
+        "model", "Sat\u0131r 1\n\"al\u0131nt\u0131\"", "Merhaba", NULL, 0U,
+        output, sizeof(output));
+    CHECK(escaped_n != 0U);
+    CHECK(strstr(output, "\"role\":\"system\",\"content\":\"Sat\u0131r 1\\n\\\"al\u0131nt\u0131\\\"\"") != NULL);
+    CHECK(strstr(output, "\"role\":\"user\",\"content\":\"Merhaba\"") != NULL);
+    /* Invalid system prompts (bad UTF-8, C0 control, over length) are rejected. */
+    CHECK(ykv_json_write_llm_request("model", "\xc0\x80", "Merhaba", NULL, 0U,
+                                     output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", "a\x01" "b", "Merhaba", NULL, 0U,
+                                     output, sizeof(output)) == 0U);
+    char too_long[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 2U];
+    memset(too_long, 's', YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1U);
+    too_long[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1U] = '\0';
+    CHECK(ykv_json_write_llm_request("model", too_long, "Merhaba", NULL, 0U,
+                                     output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "Merhaba", NULL, 0U, output, 8U) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "!!!", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "\xc0\x80", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "\xed\xa0\x80", NULL, 0U, output, sizeof(output)) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "\xe2\x82", NULL, 0U, output, sizeof(output)) == 0U);
     /* Extra request-body fields keep their JSON type: strings are escaped,
      * numbers/booleans/raw JSON are inserted verbatim. */
     const ykv_llm_test_extra_t extras[] = {
@@ -356,13 +389,15 @@ static void test_json(void)
          .type = YKV_LLM_TEST_EXTRA_JSON},
     };
     const size_t extra_n = ykv_json_write_llm_request(
-        "model", "Merhaba", extras, 3U, output, sizeof(output));
+        "model", "Sistem", "Merhaba", extras, 3U, output, sizeof(output));
     CHECK(extra_n != 0U);
     CHECK(strstr(output, "\"user\":\"yankivo/esp32/main\"") != NULL);
     CHECK(strstr(output, "\"max_completion_tokens\":900") != NULL);
     CHECK(strstr(output, "\"stream_options\":{\"include_usage\":false}") != NULL);
     CHECK(strstr(output, "\"stream\":false") != NULL);
-    CHECK(ykv_json_write_llm_request("model", "Merhaba", NULL, 1U, output,
+    CHECK(strstr(output, "\"role\":\"system\",\"content\":\"Sistem\"") != NULL);
+    CHECK(strstr(output, "\"role\":\"user\",\"content\":\"Merhaba\"") != NULL);
+    CHECK(ykv_json_write_llm_request("model", NULL, "Merhaba", NULL, 1U, output,
                                      sizeof(output)) == 0U);
     const char good[] = "{\"text\":\"Ses kayd\u0131\"}";
     CHECK(ykv_json_extract_stt_text(good, sizeof(good) - 1U, output, sizeof(output)));

@@ -113,6 +113,8 @@ endif()
 add_executable(test_product_protocol
     "${TEST_SOURCE_DIR}/test_product_protocol.c"
     "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+    "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
+    "${FROZEN_FIRMWARE_DIR}/app_config.c"
     "${FROZEN_FIRMWARE_DIR}/text_speech.c"
     "${FROZEN_FIRMWARE_DIR}/wav.c"
     "${FROZEN_FIRMWARE_DIR}/thinking_loop.c"
@@ -129,6 +131,8 @@ add_test(NAME product_protocol COMMAND test_product_protocol)
 add_executable(test_llm_test_config
     "${TEST_SOURCE_DIR}/test_llm_test_config.c"
     "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
+    "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+    "${FROZEN_FIRMWARE_DIR}/text_speech.c"
     "${CJSON_SOURCE}"
     "${UNITY_DIR}/unity.c"
 )

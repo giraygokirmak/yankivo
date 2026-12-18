@@ -2,6 +2,7 @@
 
 #include "audio.h"
 #include "llm_client.h"
+#include "llm_test_store.h"
 #include "uart_bridge.h"
 #include "wav.h"
 #include "wifi_mgmt.h"
@@ -81,7 +82,23 @@ static esp_err_t execute(void)
     if (result == ESP_OK) {
         memset(answer, 0, YKV_LLM_TEXT_MAX + 1U);
         publish_state(TURN_LLM, ESP_OK);
-        result = ykv_direct_chat(s_config, text, answer, YKV_LLM_TEXT_MAX + 1U);
+        /* The optional system prompt saved with the LLM test record applies
+         * to every LLM request, including this product turn path. */
+        ykv_llm_test_config_t *llm_record =
+            (ykv_llm_test_config_t *)malloc(sizeof(*llm_record));
+        const char *system_prompt = NULL;
+        if (llm_record != NULL) {
+            ykv_llm_test_defaults(llm_record);
+            if (ykv_llm_test_store_load(llm_record, NULL) == YKV_LLM_TEST_STORE_OK) {
+                system_prompt = llm_record->system_prompt;
+            }
+        }
+        result = ykv_direct_chat(s_config, system_prompt, text, answer,
+                                 YKV_LLM_TEXT_MAX + 1U);
+        if (llm_record != NULL) {
+            ykv_llm_test_wipe(llm_record);
+            free(llm_record);
+        }
     }
     if (result == ESP_OK) {
         publish_state(TURN_TTS, ESP_OK);

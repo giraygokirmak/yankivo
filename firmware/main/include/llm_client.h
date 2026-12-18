@@ -11,9 +11,10 @@
 
 #define YKV_STT_TEXT_MAX APP_CONFIG_TEXT_MAX
 #define YKV_LLM_TEXT_MAX APP_CONFIG_TEXT_MAX
-/* 10 KiB covers a maximum test-panel record (model, headers and eight extra
- * request-body fields) beside a maximum-length LLM/TTS input. */
-#define YKV_HTTP_REQUEST_MAX 10240U
+/* 14 KiB covers a maximum test-panel record (model, headers, eight extra
+ * request-body fields and a maximum system prompt) beside a maximum-length
+ * LLM/TTS input. */
+#define YKV_HTTP_REQUEST_MAX 14336U
 #define YKV_HTTP_RESPONSE_MAX (16U * 1024U)
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U
@@ -22,7 +23,8 @@
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                const uint8_t *wav, size_t wav_length,
                                char *text, size_t text_size);
-esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
+esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
+                         const char *system_prompt, const char *text,
                          char *answer, size_t answer_size);
 esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
                            esp_err_t (*start_playback)(void *ctx),

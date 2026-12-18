@@ -866,3 +866,40 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   thinking code.
 - **Limits.** ACOUSTIC **NOT EXECUTED**: the new prompt, the 40% level and the "mechanical"
   character were evaluated by the operator, not measured by the agent.
+
+## Increment 2026-12-18 (later): system prompt in the LLM record
+
+- **Request.** Keep the LLM panel's request-text box (`role: user`) unchanged; add a separate
+  system-prompt box whose text is stored in the `llmtest` NVS record and sent with `role:
+  system` on every LLM request. The STT-triggered pipeline keeps the STT transcript as the user
+  content and uses the saved text as the system content.
+- **Config.** `ykv_llm_test_config_t.system_prompt[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1]`
+  (`YKV_LLM_TEST_SYSTEM_PROMPT_MAX` = 2000). Validation: empty allowed; otherwise strict UTF-8
+  without C0 controls other than TAB/LF/CR and no DEL. `apply_json` accepts `system_prompt`
+  (string, optional; omitting retains, empty clears, duplicates rejected), and both
+  `encode_json` (NVS) and `public_json` (GET) include it. `YKV_LLM_TEST_JSON_MAX` and
+  `YKV_LLM_TEST_PUBLIC_JSON_MAX` raised to 12288 and `YKV_HTTP_REQUEST_MAX` to 14336 so a maximum
+  record plus a maximum prompt still fits one request/body.
+- **Request bodies.** `ykv_json_write_llm_request(model, system_prompt, transcript, extras,
+  count, out, cap)`: a non-empty prompt becomes the first `messages` element
+  (`{"role":"system","content":...}`), followed by the unchanged single
+  `{"role":"user","content":transcript}`; NULL/empty sends no system message and the body
+  is byte-identical to the earlier format. `ykv_llm_test_chat` passes `config->system_prompt`
+  (used by the panel request and by the device STT-LLM-TTS pipeline); `ykv_direct_chat` gains a
+  system-prompt parameter and `turn.c` loads it from the stored `llmtest` record before each
+  turn.
+- **Portal.** `portal.html` keeps `#llm-input` and adds `#llm-system` (textarea, maxlength
+  2000); `loadLlmTest()` fills it from GET and `#llm-save` sends `system_prompt` in the POST
+  body. Inline-only asset rule unchanged (`test_provisioning` checks the new ids).
+- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS (new assertions in
+  `test_product_protocol` for the exact system+user body, escaping, empty/NULL equivalence and
+  invalid/over-length rejection; `test_llm_test_config` for apply/retain/clear/max/over-length/
+  public/encode/round-trip/rejections; `test_llm_client_transport` for the wire body of
+  `ykv_llm_test_chat` with and without a system prompt; `test_provisioning` for the panel
+  markup). Build/flash: `yankivo.bin` builds (44% partition free) and flashes to COM7.
+  SERIAL-HIL + REAL-UPSTREAM partial (firmware `b1a2179-dirty`, real LLM `openclaw/main` via
+  the device): POST with system_prompt returned `{"saved":true}`, GET returned the text;
+  `POST /api/llm-test/request` returned HTTP 200 and the answer began with the prompt's `[SYS]`
+  marker; clearing returned `"system_prompt":""` in GET.
+- **Limits.** The STT->LLM->TTS pipeline was not re-recorded with a non-empty system prompt
+  (it uses the same request writer tested by host unit tests); ACOUSTIC **NOT EXECUTED**.

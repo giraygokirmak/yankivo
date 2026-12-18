@@ -307,7 +307,8 @@ esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
     return result;
 }
 
-esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
+esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
+                          const char *system_prompt, const char *text,
                           char *answer, size_t answer_size)
 {
     if (config == NULL || text == NULL || answer == NULL || answer_size < 2U) {
@@ -322,7 +323,8 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config, const char *text,
         answer[0] = '\0';
         return ESP_ERR_NO_MEM;
     }
-    const size_t length = ykv_json_write_llm_request(config->llm.model_id, text,
+    const size_t length = ykv_json_write_llm_request(config->llm.model_id,
+                                                      system_prompt, text,
                                                       NULL, 0U,
                                                       request, YKV_HTTP_REQUEST_MAX);
     esp_http_client_handle_t client = NULL;
@@ -398,7 +400,8 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
         answer[0] = '\0';
         return ESP_ERR_NO_MEM;
     }
-    const size_t length = ykv_json_write_llm_request(config->model_id, input,
+    const size_t length = ykv_json_write_llm_request(config->model_id,
+                                                      config->system_prompt, input,
                                                       config->extras,
                                                       config->extra_count,
                                                       request, YKV_HTTP_REQUEST_MAX);

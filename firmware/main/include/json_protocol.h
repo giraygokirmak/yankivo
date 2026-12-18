@@ -8,11 +8,13 @@
 
 /* JSON-only testable protocol helpers. Returned text has no request history and
  * is never a log source. Failure never publishes a partial answer. */
-/* Request envelope: model + exactly one current user message + stream:false,
- * plus the panel's extra request-body fields (may be NULL/0). Return 0 on
- * invalid input/bound. Output remains NUL-terminated on success but JSON/WAV
- * byte lengths include no trailing NUL. */
-size_t ykv_json_write_llm_request(const char *model, const char *transcript,
+/* Request envelope: model + optional leading system message (NULL or empty
+ * sends none) + exactly one current user message + stream:false, plus the
+ * panel's extra request-body fields (may be NULL/0). Return 0 on invalid
+ * input/bound. Output remains NUL-terminated on success but JSON/WAV byte
+ * lengths include no trailing NUL. */
+size_t ykv_json_write_llm_request(const char *model, const char *system_prompt,
+                                  const char *transcript,
                                   const ykv_llm_test_extra_t *extras,
                                   size_t extra_count,
                                   char *output, size_t capacity);

@@ -88,3 +88,22 @@ Historical test requirements and evidence are not rewritten into passes.
   cross-task finish corrupted the heap and reset the device). Host tests, firmware build, and
   SERIAL-HIL/REAL-UPSTREAM device runs passed without reset; the heartbeat sound itself was not
   listened to (ACOUSTIC **NOT EXECUTED**).
+
+## Implementation update (2026-12-18): system prompt in the LLM test record
+
+- The `llmtest` NVS record gains `system_prompt` (0-2000 bytes, strict UTF-8, C0 controls only
+  TAB/LF/CR). `POST /api/llm-test/config` accepts it (omitting retains, `""` clears), `GET`
+  returns it (not a secret) and NVS encode/decode round-trips it. `YKV_LLM_TEST_JSON_MAX` /
+  `YKV_LLM_TEST_PUBLIC_JSON_MAX` are 12 KiB; `YKV_HTTP_REQUEST_MAX` is 14 KiB.
+- `ykv_json_write_llm_request()` now takes an optional system prompt and emits the system-role
+  message before the single user message when non-empty; empty/NULL keeps the previous body
+  byte-for-byte. `ykv_llm_test_chat()` (panel request and device STT->LLM->TTS pipeline) and
+  `ykv_direct_chat()` (product `turn.c` path, which loads the prompt from the stored record per
+  turn) use it. In the pipeline the user content remains the unchanged STT transcript.
+- `portal.html` adds `#llm-system` beside the existing `#llm-input` request textarea, loads it
+  in `loadLlmTest()` and saves it in the `#llm-save` body.
+- Evidence: host `ctest` 9/9 PASS (HOST-UNIT), firmware build and COM7 flash. Device (real LLM):
+  `POST /api/llm-test/config` with a system prompt -> `saved:true`, GET echoed it; a panel
+  request returned HTTP 200 with the prompt marker at the start of the answer; clearing the
+  prompt returned `"system_prompt":""` in GET. Pipeline end-to-end with the prompt was not
+  re-recorded; ACOUSTIC **NOT EXECUTED**.

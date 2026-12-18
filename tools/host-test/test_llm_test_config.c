@@ -1,6 +1,7 @@
 /* HOST-UNIT evidence only for LLM test-panel config JSON validation and the
  * secret-free public view. No device NVS or upstream I/O is exercised. */
 #include "llm_test_config.h"
+#include "json_protocol.h"
 #include "unity.h"
 
 #include <stdlib.h>
@@ -213,6 +214,86 @@ static void test_defaults_and_apply_public_json(void)
         apply_ok(&tts, "{\"timeout_s\":600}", false, &long_tts));
     TEST_ASSERT_EQUAL_UINT16(600U, long_tts.timeout_s);
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&long_tts, false));
+
+    /* System prompt: optional, preserved when omitted, clearable, round-trips
+     * through NVS encode/public JSON, and appears in the public view. */
+    const char *system_body =
+        "{\"system_prompt\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\\n"
+        "Sat\u0131r 2\"}";
+    ykv_llm_test_config_t with_system;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&tts, system_body, false, &with_system));
+    TEST_ASSERT_EQUAL_STRING("K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\nSat\u0131r 2",
+                             with_system.system_prompt);
+    TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&with_system, false));
+    char system_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&with_system, system_public,
+                                              sizeof(system_public)));
+    TEST_ASSERT_NOT_NULL(strstr(system_public, "\"system_prompt\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\\nSat\u0131r 2\""));
+    TEST_ASSERT_NULL(strstr(system_public, "llm-test-canary-9"));
+    char system_stored[YKV_LLM_TEST_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&with_system, system_stored,
+                                              sizeof(system_stored)));
+    ykv_llm_test_config_t system_restored;
+    ykv_llm_test_defaults(&system_restored);
+    ykv_config_input_error_t system_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&system_restored, system_stored,
+                                strlen(system_stored), true, &system_restored,
+                                &system_error));
+    TEST_ASSERT_EQUAL_STRING(with_system.system_prompt,
+                             system_restored.system_prompt);
+    /* Omitting system_prompt keeps it; an empty string clears it. */
+    ykv_llm_test_config_t system_kept;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&with_system, "{}", false, &system_kept));
+    TEST_ASSERT_EQUAL_STRING(with_system.system_prompt,
+                             system_kept.system_prompt);
+    ykv_llm_test_config_t system_cleared;
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        apply_ok(&with_system, "{\"system_prompt\":\"\"}", false, &system_cleared));
+    TEST_ASSERT_EQUAL_STRING("", system_cleared.system_prompt);
+    /* Maximum length is accepted; one byte over is rejected. */
+    char system_max_body[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 32U];
+    const size_t prefix_length = sizeof("{\"system_prompt\":\"") - 1U;
+    memcpy(system_max_body, "{\"system_prompt\":\"", prefix_length);
+    size_t max_pos = prefix_length;
+    for (size_t i = 0U; i < YKV_LLM_TEST_SYSTEM_PROMPT_MAX; ++i) {
+        system_max_body[max_pos++] = 's';
+    }
+    memcpy(system_max_body + max_pos, "\"}", 2U);
+    max_pos += 2U;
+    ykv_llm_test_config_t system_max;
+    ykv_config_input_error_t max_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&tts, system_max_body, max_pos, false,
+                                &system_max, &max_error));
+    TEST_ASSERT_EQUAL_UINT32(YKV_LLM_TEST_SYSTEM_PROMPT_MAX,
+                             (uint32_t)strlen(system_max.system_prompt));
+    char system_too_long_body[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 32U];
+    memcpy(system_too_long_body, "{\"system_prompt\":\"", prefix_length);
+    size_t over_pos = prefix_length;
+    for (size_t i = 0U; i <= YKV_LLM_TEST_SYSTEM_PROMPT_MAX; ++i) {
+        system_too_long_body[over_pos++] = 's';
+    }
+    memcpy(system_too_long_body + over_pos, "\"}", 2U);
+    over_pos += 2U;
+    ykv_llm_test_config_t system_too_long;
+    ykv_config_input_error_t long_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_LENGTH,
+        ykv_llm_test_apply_json(&tts, system_too_long_body, over_pos,
+                                false, &system_too_long, &long_error));
+
+    /* The saved system prompt becomes the leading system message in the
+     * request body; the user message stays the panel input/transcript. */
+    char request[4096];
+    const size_t request_n = ykv_json_write_llm_request(
+        "gpt-test", with_system.system_prompt, "Merhaba", NULL, 0U,
+        request, sizeof(request));
+    TEST_ASSERT_NOT_EQUAL_UINT(0U, (unsigned)request_n);
+    TEST_ASSERT_NOT_NULL(strstr(request,
+        "\"messages\":[{\"role\":\"system\",\"content\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\\nSat\u0131r 2\"},"
+        "{\"role\":\"user\",\"content\":\"Merhaba\"}]"));
 }
 
 static void test_rejections(void)
@@ -266,6 +347,10 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"t r\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"language\":\"toolong99\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"system_prompt\":1}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"system_prompt\":\"a\\u0001b\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"system_prompt\":\"a\\u007fb\"}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"system_prompt\":\"a\",\"system_prompt\":\"b\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extra\":1}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
         "\"headers\":[{\"name\":\"Content-Type\",\"value\":\"x\"}]}",

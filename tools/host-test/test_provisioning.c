@@ -167,6 +167,9 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NULL(strstr(html, "href=\"http"));
     /* LLM test panel markup and separate response element must stay inline. */
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-test\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-system\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-input\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "system_prompt"));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-response\""));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/llm-test/config"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/llm-test/request"));

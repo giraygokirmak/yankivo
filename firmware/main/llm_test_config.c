@@ -47,6 +47,52 @@ static bool visible_text(const char *text, size_t length)
     return true;
 }
 
+/* Strict UTF-8 (no overlong forms, surrogates or values above U+10FFFF). */
+static size_t system_prompt_scalar(const unsigned char *text, size_t remaining)
+{
+    if (remaining == 0U) return 0U;
+    if (text[0] < 0x80U) return 1U;
+    size_t size;
+    unsigned value;
+    unsigned minimum;
+    if (text[0] >= 0xc2U && text[0] <= 0xdfU) {
+        size = 2U; value = text[0] & 0x1fU; minimum = 0x80U;
+    } else if (text[0] >= 0xe0U && text[0] <= 0xefU) {
+        size = 3U; value = text[0] & 0x0fU; minimum = 0x800U;
+    } else if (text[0] >= 0xf0U && text[0] <= 0xf4U) {
+        size = 4U; value = text[0] & 0x07U; minimum = 0x10000U;
+    } else {
+        return 0U;
+    }
+    if (remaining < size) return 0U;
+    for (size_t i = 1U; i < size; ++i) {
+        if ((text[i] & 0xc0U) != 0x80U) return 0U;
+        value = (value << 6) | (text[i] & 0x3fU);
+    }
+    if (value < minimum || value > 0x10ffffU ||
+        (value >= 0xd800U && value <= 0xdfffU)) return 0U;
+    return size;
+}
+
+bool ykv_llm_test_system_prompt_valid(const char *text)
+{
+    if (text == NULL) return false;
+    const size_t length = strlen(text);
+    if (length > YKV_LLM_TEST_SYSTEM_PROMPT_MAX) return false;
+    const unsigned char *p = (const unsigned char *)text;
+    size_t remaining = length;
+    while (remaining != 0U) {
+        const unsigned char c = p[0];
+        if (c < 0x20U && c != '\t' && c != '\n' && c != '\r') return false;
+        if (c == 0x7fU) return false;
+        const size_t size = system_prompt_scalar(p, remaining);
+        if (size == 0U) return false;
+        p += size;
+        remaining -= size;
+    }
+    return true;
+}
+
 static bool header_name_valid(const char *name, size_t length)
 {
     if (length == 0U || length > YKV_LLM_TEST_HEADER_NAME_MAX) return false;
@@ -229,6 +275,7 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         strlen(config->language) > APP_CONFIG_LANGUAGE_MAX ||
         config->timeout_s < 1U ||
         config->timeout_s > YKV_LLM_TEST_TIMEOUT_MAX ||
+        !ykv_llm_test_system_prompt_valid(config->system_prompt) ||
         config->header_count > YKV_LLM_TEST_MAX_HEADERS ||
         !ykv_llm_test_extras_valid(config)) {
         return false;
@@ -479,6 +526,7 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     bool seen_url = false, seen_model = false, seen_voice = false;
     bool seen_language = false, seen_timeout = false, seen_headers = false;
     bool seen_silence = false, seen_extras = false;
+    bool seen_system_prompt = false;
     const cJSON *child = NULL;
     cJSON_ArrayForEach(child, root) {
         if (child->string == NULL) {
@@ -568,6 +616,19 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
             if (seen_extras) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", &result); break; }
             seen_extras = true;
             if (!apply_extras(child, candidate, error, &result)) break;
+        } else if (strcmp(child->string, "system_prompt") == 0) {
+            if (seen_system_prompt) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "system_prompt", &result); break; }
+            seen_system_prompt = true;
+            if (!cJSON_IsString(child) || child->valuestring == NULL) {
+                fail(error, YKV_CONFIG_INPUT_TYPE, "system_prompt", &result); break;
+            }
+            const size_t length = strlen(child->valuestring);
+            if (!ykv_llm_test_system_prompt_valid(child->valuestring) ||
+                !copy_string(candidate->system_prompt,
+                             sizeof(candidate->system_prompt),
+                             child->valuestring, length)) {
+                fail(error, YKV_CONFIG_INPUT_LENGTH, "system_prompt", &result); break;
+            }
         } else {
             fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown", &result);
             break;
@@ -639,6 +700,7 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
         (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
     }
     (void)cJSON_AddStringToObject(root, "language", config->language);
+    (void)cJSON_AddStringToObject(root, "system_prompt", config->system_prompt);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
     (void)cJSON_AddNumberToObject(root, "silence_ms", config->silence_ms);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {
@@ -678,6 +740,7 @@ bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
     (void)cJSON_AddStringToObject(root, "model_id", config->model_id);
     (void)cJSON_AddStringToObject(root, "voice_id", config->voice_id);
     (void)cJSON_AddStringToObject(root, "language", config->language);
+    (void)cJSON_AddStringToObject(root, "system_prompt", config->system_prompt);
     (void)cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s);
     (void)cJSON_AddNumberToObject(root, "silence_ms", config->silence_ms);
     for (size_t i = 0U; i < config->header_count && i < YKV_LLM_TEST_MAX_HEADERS; ++i) {

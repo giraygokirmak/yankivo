@@ -75,7 +75,8 @@ static bool extra_add(cJSON *root, const ykv_llm_test_extra_t *extra)
     }
 }
 
-size_t ykv_json_write_llm_request(const char *model, const char *transcript,
+size_t ykv_json_write_llm_request(const char *model, const char *system_prompt,
+                                  const char *transcript,
                                   const ykv_llm_test_extra_t *extras,
                                   size_t extra_count,
                                   char *output, size_t capacity)
@@ -84,16 +85,26 @@ size_t ykv_json_write_llm_request(const char *model, const char *transcript,
         (extras == NULL && extra_count != 0U) ||
         extra_count > YKV_LLM_TEST_MAX_EXTRAS ||
         !valid_utf8(transcript, 1330U)) return 0U;
+    const bool has_system = system_prompt != NULL && system_prompt[0] != '\0';
+    if (has_system && !ykv_llm_test_system_prompt_valid(system_prompt)) return 0U;
     cJSON *root = cJSON_CreateObject();
     cJSON *messages = cJSON_CreateArray();
     cJSON *message = cJSON_CreateObject();
-    if (root == NULL || messages == NULL || message == NULL) {
+    cJSON *system_message = has_system ? cJSON_CreateObject() : NULL;
+    if (root == NULL || messages == NULL || message == NULL ||
+        (has_system && system_message == NULL)) {
         cJSON_Delete(root);
         cJSON_Delete(messages);
         cJSON_Delete(message);
+        cJSON_Delete(system_message);
         return 0U;
     }
     cJSON_AddStringToObject(root, "model", model);
+    if (has_system) {
+        cJSON_AddStringToObject(system_message, "role", "system");
+        cJSON_AddStringToObject(system_message, "content", system_prompt);
+        cJSON_AddItemToArray(messages, system_message);
+    }
     cJSON_AddStringToObject(message, "role", "user");
     cJSON_AddStringToObject(message, "content", transcript);
     cJSON_AddItemToArray(messages, message);

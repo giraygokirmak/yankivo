@@ -139,6 +139,23 @@ unverified hardware-success claims.
   turn with the real LLM was executed (**NOT EXECUTED**). The chain uses the saved test settings
   (`llmtest`/`ttstest`), not the incomplete product `appcfg`.
 
+- **System prompt on every LLM request (2026-12-18).** The LLM test panel keeps its
+  `İstek metni` box as the user message and now also has a `Sistem istemi` textarea
+  (`#llm-system`, up to 2000 bytes). The value is stored in the `llmtest` NVS record under
+  `system_prompt`, returned by `GET /api/llm-test/config` (it is not a secret) and validated as
+  strict UTF-8 with only TAB/LF/CR as C0 controls. When non-empty it is sent as the leading
+  `{"role":"system","content":...}` message in every LLM request: the panel request, the
+  device STT->LLM->TTS pipeline (user content stays the unchanged STT transcript) and the
+  product `turn.c` path (`ykv_direct_chat`); an empty value sends no system message. The LLM
+  record JSON/NVS bound and the HTTP request buffer were raised to 12 KiB / 14 KiB to cover a
+  maximum record plus a maximum prompt. Host `ctest` 9/9 PASS (system prompt apply/round-trip/
+  encode/public/reject, exact request-body order, panel HTML ids). Device checks (firmware
+  `b1a2179-dirty`, real LLM): saving the prompt returned `saved:true` and GET echoed it; a panel
+  request returned HTTP 200 with `[SYS]` at the start of the answer, proving the system message
+  reached the model; the prompt was then cleared and GET returned `"system_prompt":""`.
+  Limits: the pipeline was not re-recorded with a new prompt (the same `ykv_llm_test_chat` path
+  already ran with LLM 200/TTS 200); ACOUSTIC remains **NOT EXECUTED**.
+
 - **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
   maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.
   When that session is archived, `/v1/chat/completions` answers 409 and the chain reports

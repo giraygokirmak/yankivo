@@ -546,6 +546,24 @@ static void test_llm_extra_fields_in_body(void)
     TEST_ASSERT_NOT_NULL(strstr(body, "\"max_completion_tokens\":900"));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"stream\":false"));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"content\":\"Merhaba\""));
+    TEST_ASSERT_NULL(strstr(body, "\"role\":\"system\""));
+
+    /* A saved system prompt is sent first; the user message stays the input. */
+    (void)snprintf(config.system_prompt, sizeof(config.system_prompt),
+                   "T\u00fcrk\u00e7e ve k\u0131sa yan\u0131t ver.");
+    s_client.response = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    s_client.response_length = strlen(s_client.response);
+    s_client.body_written = 0U;
+    answer[0] = '\0';
+    status = 0;
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_llm_test_chat(&config, true, "Merhaba", answer, sizeof(answer), &status));
+    TEST_ASSERT_EQUAL_STRING("ok", answer);
+    const char *system_body = (const char *)s_client.body;
+    TEST_ASSERT_NOT_NULL(strstr(system_body,
+        "\"messages\":[{\"role\":\"system\",\"content\":\"T\u00fcrk\u00e7e ve k\u0131sa yan\u0131t ver.\"},"
+        "{\"role\":\"user\",\"content\":\"Merhaba\"}]"));
+    TEST_ASSERT_NOT_NULL(strstr(system_body, "\"user\":\"yankivo/esp32/main\""));
 }
 
 /* STT extra fields are multipart text parts placed before the file part. */
