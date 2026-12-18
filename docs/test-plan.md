@@ -540,12 +540,15 @@ coverage (`tools/host-test`, 9/9 tests PASS, unsanitized MinGW GCC 16.2.0 build 
 `-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
 `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan pass is claimed) exercises
 the schema-4 parser, store mock, portal markup and protocol budgets. Device partial evidence from
-the COM7 flash (`yankivo.bin` `0xfb6e0`): first-setup save to `corpse` produced schema-4 generation
-1; boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready:
-192.168.2.117`; `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`,
-`ap_active:false`; `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false`, no
-secrets; headless Chrome against the device showed `#save` before the single bottom `#stt-test`,
-`#services` visible/enabled for the staged record, and zero `maxlength`. Captive-prompt, full
+the COM7 flash (`yankivo.bin` `0xfb700`, firmware `c0983d8`): first-setup save to `corpse` on the
+earlier `0xfb6e0` image produced schema-4 generation 1; boot logged `Verified Wi-Fi configuration
+generation 1; STA-only boot` and `STA ready: 192.168.2.117`; `GET /api/diagnostics` reported
+`firmware_version:"c0983d8"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+`portal_asset_bytes:12311`; `GET /api/config` reported `schema:4`, `wifi_ready:true`,
+`complete:false`, no secrets; headless Chrome against the device showed `#save` before the single
+bottom `#stt-test`, three separate `.service-settings` fieldsets visible/enabled for the staged
+record with each service's fields inside its own fieldset, no `id="services"`/combined
+`Hizmet ayarlar\u0131 (STT, LLM, TTS)` heading, and zero `maxlength`. Captive-prompt, full
 service-save, reboot/factory-reset, power-loss and mDNS-collision cases remain NOT EXECUTED /
 NOT MEASURED. The placeholders below must not be read as passing physical measurements.
 

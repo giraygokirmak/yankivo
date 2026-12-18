@@ -171,35 +171,42 @@ unverified hardware-success claims.
   with a fresh schema-4 generation 1 so an upgraded device can still join Wi-Fi; corrupt
   current-schema records still fail closed rather than being overwritten.
 
-- **First-setup layout, schema-4 provisioning and device verification (2026-12-18).**
-  The portal regression left the combined service fieldset (legend `Hizmet ayarları (STT, LLM,
-  TTS)`) visible above the Wi-Fi save button and showed STT-specific fields before the single
-  bottom `#stt-test` panel. Fix: the `#services` fieldset is `hidden disabled` in raw markup;
-  `setServices()` toggles `hidden`/`disabled` plus descendant inputs/selects; and `load()` enables
-  the service form when `wifi_ready&&connected` so a staged Wi-Fi-only record (`complete:false`)
-  can be completed after STA verification. Only the single bottom `#stt-test` panel carries
-  `stt-url`/`stt-model`/`stt-silence`. Host regression assertions were added in
-  `tools/host-test/test_provisioning.c` (markup, placement, single fieldset, STT-only IDs,
-  `wifi_ready&&connected`). `portal.html` is strict UTF-8 (47,296 bytes, sha256 `4e559a53...ac2246`,
-  zero `maxlength`); the embedded gzip asset is 12,279 bytes (sha256 `5fd7ccfb...351c9`) and serves
-  byte-equal. Host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW
-  reported `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). Firmware rebuilt to
-  `yankivo.bin` `0xfb6e0` (1,029,856 bytes, 44% app slot free) and flashed to COM7.
-  SERIAL-HIL: after the authorized first-setup save to `corpse` (host stayed on `bride`, never
-  joined `yankivo-setup`), boot logged `Verified Wi-Fi configuration generation 1; STA-only
-  boot`, `Free heap: 168384; largest: 110592; config generation: 1`, `STA ready: 192.168.2.117;
-  portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. NETWORK-HIL partial:
-  `GET /api/diagnostics` returned 200 (`generation:1`, `sta_connected:true`, `ap_active:false`,
-  `join_state:"connected"`, `last_error:""`, `portal_asset_bytes:12279`, firmware
-  `acc6b82-dirty`, RSSI -71..-85 dBm); `GET /api/config` returned 200 (`schema:4`,
-  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false`, no
-  secrets, ten missing STT/LLM/TTS fields). Headless Chrome against the real device showed the
-  status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the single
-  bottom `#stt-test`, `#services` visible/enabled for the staged record, one `#services`, one
-  `#stt-test`, zero `maxlength`. Limits: autonomous `appcfg` remains staged Wi-Fi-only
-  (`complete:false`, service endpoints empty); full-service save, captive OS prompts, BOOT30,
-  mDNS collision and power-loss wrap are NOT MEASURED; no pipeline was re-recorded on this
-  image; ACOUSTIC remains **NOT EXECUTED**.
+- **Separate service fieldsets, schema-4 provisioning and device verification (2026-12-18).**
+  The rejected `475418e` portal layout had a combined `#services` fieldset whose legend was
+  `Hizmet ayarları (STT, LLM, TTS)`. That shared grouping is gone: STT, LLM and TTS each keep their
+  settings in their own existing service fieldset with the original legends (`Konuşmayı metne
+  çevirme (STT)`, `Yanıt modeli (LLM)`, `Konuşma sentezi (TTS)`). All three fieldsets carry
+  `class="service-settings" hidden disabled` in raw markup so first setup does not expose service
+  settings above `#save`, and no field is duplicated. `setServices()` toggles `hidden`/`disabled`
+  on each `.service-settings` fieldset (native fieldset disabling covers descendants), and
+  `load()` enables them when `wifi_ready&&connected` so a staged Wi-Fi-only record
+  (`complete:false`) can be completed after STA verification. Only the single bottom `#stt-test`
+  panel carries `stt-url`/`stt-model`/`stt-silence`. Host regression assertions in
+  `tools/host-test/test_provisioning.c` enforce absence of `id="services"` and the combined heading,
+  the three exact hidden-disabled service fieldsets/legends, per-service field ownership and
+  uniqueness, ordering before `#save`, a single bottom `#stt-test`, and `wifi_ready&&connected`
+  activation. `portal.html` is strict UTF-8 (47,473 bytes, sha256 `21e422fa...b864908`, zero
+  `maxlength`); the embedded gzip asset is 12,311 bytes (sha256 `b4abbe2a...23365e9`) and serves
+  byte-equal. Host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW reported
+  `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). Firmware rebuilt to `yankivo.bin`
+  `0xfb700` (1,029,888 bytes, 44% app slot free), firmware `c0983d8`, and flashed to COM7.
+  Earlier SERIAL-HIL first-setup boot (image `0xfb6e0`, after the authorized save to `corpse`; host
+  stayed on `bride`, never joined `yankivo-setup`) logged `Verified Wi-Fi configuration generation
+  1; STA-only boot`, `Free heap: 168384; largest: 110592; config generation: 1`, `STA ready:
+  192.168.2.117; portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Current
+  `c0983d8` post-flash boot answered over LAN. NETWORK-HIL partial: `GET /api/diagnostics` returned
+  200 (`firmware_version:"c0983d8"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `join_state:"connected"`, `last_error:""`, `portal_asset_bytes:12311`, RSSI -71..-88 dBm);
+  `GET /api/config` returned 200 (`schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
+  `wifi_ready:true`, `complete:false`, no secrets, ten missing STT/LLM/TTS fields). Headless Chrome
+  against the real device showed the status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`,
+  `#save` before the single bottom `#stt-test`, no `id="services"` and no combined `Hizmet ayarları
+  (STT, LLM, TTS)` heading, three separate `.service-settings` fieldsets visible/enabled for the
+  staged record with each service's fields inside its own fieldset, one `#stt-test`, zero
+  `maxlength`. Limits: autonomous `appcfg` remains staged Wi-Fi-only (`complete:false`, service
+  endpoints empty); full-service save, captive OS prompts, BOOT30, mDNS collision and power-loss
+  wrap are NOT MEASURED; no pipeline was re-recorded on this image; ACOUSTIC remains **NOT
+  EXECUTED**.
 
 - **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
   maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.

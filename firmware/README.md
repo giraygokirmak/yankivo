@@ -156,10 +156,10 @@ blocked**.
   was evaluated and deliberately deferred; no acoustic measurement exists and full product
   STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; source size is **35912 bytes**. To stay inside the fixed 1 MiB app
+  font or external script; source size is **47,473 bytes**. To stay inside the fixed 1 MiB app
   partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
-  (`portal.html.gz`; current build 12,279 bytes served; earlier note recorded 9530 bytes) and
-  serves it with `Content-Encoding: gzip`.
+  (`portal.html.gz`; current build 12,311 bytes served, sha256 `b4abbe2a...23365e9`; earlier note
+  recorded 9530 bytes) and serves it with `Content-Encoding: gzip`.
   The source remains readable/editable; re-run CMake configure (idf.py does automatically via
   the configure dependency) after HTML edits.
 - Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
@@ -191,22 +191,28 @@ blocked**.
   `302 Found` with `Location: http://192.168.4.1/`; `/` returned the embedded portal (200,
   gzip portal asset) and unknown `/api/*` returned JSON 404. This is command-level device probe
   evidence, not confirmation that each OS auto-opened its captive-portal UI.
-- Schema-4 first-setup device verification (2026-12-18, firmware `0xfb6e0`, COM7): after the
-  authorized provisioning save to `corpse`, the boot log shows `Verified Wi-Fi configuration
+- Separate service fieldsets and schema-4 first-setup device verification (2026-12-18, firmware
+  `c0983d8`, `yankivo.bin` `0xfb700` = 1,029,888 bytes, COM7): the rejected combined `#services`
+  fieldset/legend is gone; STT, LLM and TTS settings live only in their own existing fieldsets
+  (`Konuşmayı metne çevirme (STT)`, `Yanıt modeli (LLM)`, `Konuşma sentezi (TTS)`),
+  each `class="service-settings" hidden disabled` in raw markup. After the authorized provisioning
+  save to `corpse`, the boot log (earlier image `0xfb6e0`) shows `Verified Wi-Fi configuration
   generation 1; STA-only boot`, `Free heap: 168384; largest: 110592; config generation: 1`,
   `STA ready: 192.168.2.117; portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`
   (SERIAL-HIL). Over LAN HTTP (`bride`; host never joined `yankivo-setup`):
-  `GET /api/diagnostics` returned 200 with `generation:1`, `sta_connected:true`,
-  `ap_active:false`, `portal_asset_bytes:12279`; `GET /api/config` returned 200 with
-  `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`,
-  `complete:false` and no secret values. The embedded portal gzip asset is 12,279 bytes
-  (sha256 `5fd7ccfb...351c9`) and decompresses byte-equal to `portal.html` (strict UTF-8
-  47,296 bytes, zero `maxlength`, single `#services` and single bottom `#stt-test`). Headless
-  Chrome against the device confirmed `#save` precedes `#stt-test`, `#services` is
-  visible/enabled for the staged `wifi_ready&&connected` record, and the status reads
-  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.` Host `ctest` 9/9 PASS is an
-  **unsanitized** MinGW GCC 16.2.0 build (`-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
-  `YKV_SANITIZER_RUNTIME_WORKS - Failed`), so no ASan/UBSan result is claimed.
+  `GET /api/diagnostics` returned 200 with `firmware_version:"c0983d8"`, `generation:1`,
+  `sta_connected:true`, `ap_active:false`, `portal_asset_bytes:12311`; `GET /api/config` returned
+  200 with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`,
+  `complete:false` and no secret values. The embedded portal gzip asset is 12,311 bytes
+  (sha256 `b4abbe2a...23365e9`) and decompresses byte-equal to `portal.html` (strict UTF-8
+  47,473 bytes, sha256 `21e422fa...b864908`, zero `maxlength`, three separate
+  `.service-settings` fieldsets, no `id="services"` and no combined `Hizmet ayarları (STT, LLM,
+  TTS)` heading, single bottom `#stt-test`). Headless Chrome against the device confirmed `#save`
+  precedes the single bottom `#stt-test`, the three service fieldsets are visible/enabled for the
+  staged `wifi_ready&&connected` record with each service's fields inside its own fieldset, and
+  the status reads `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.` Host `ctest` 9/9 PASS
+  is an **unsanitized** MinGW GCC 16.2.0 build (`-DYKV_HOST_SANITIZERS=OFF`; MinGW configure
+  reported `YKV_SANITIZER_RUNTIME_WORKS - Failed`), so no ASan/UBSan result is claimed.
 - Not yet device-verified: Android/iOS/Windows captive prompts, full-service save to
   `complete:true` and reboot persistence of services, real scan/join/recovery timing, BOOT30
   reset and LED indication, mDNS collision suffix, physical power-loss generation wrap. The
