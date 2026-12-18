@@ -34,13 +34,16 @@ Yankivo ESP32 firmware
 ```
 
 The OpenAI-compatible SDK-shaped exchange is **only an HTTP envelope**, not an SDK runtime dependency.
-Every request contains current transcript text in exactly one user message plus configured model and
+Every request contains the optional saved `system_prompt` as a leading system message (omitted
+when empty) and current transcript text in exactly one user message plus configured model and
 `stream:false`; no history, agent, conversation ID, tools or service-side context is used. The device
 must not call `/models`. Response Content-Type must be JSON and `choices[0].message.content` a
 nonempty string. Invalid JSON/shape/type, empty choices, tool replies, truncation and over-cap responses
-are rejected. Request/response working-allocation limits are 7,680/8,192 bytes, request-body limit is
-8,192 bytes, and mechanical response-body input cap is 16,384 bytes. These are design bounds, not
-memory measurements.
+are rejected. Text paths have no fixed character cap: request buffers are sized dynamically from the
+heap budget, prompt/config POST bodies are limited to 16 KiB (`YKV_LLM_TEST_REQUEST_BODY_MAX`), one
+optional test record is limited to the 12 KiB NVS/JSON budget, and the mechanical response-body input
+cap is 16,384 bytes (`YKV_HTTP_RESPONSE_MAX`). These are design budget bounds, not memory
+measurements.
 
 There is no Yankivo backend, Protocol A, Python assistant server, or separate service deployed by
 this project. Host-side scripts, mocks, serial capture tools, packet analysers, and audio-analysis
@@ -49,7 +52,7 @@ represented as deployed services.
 
 STT, TTS and the selected direct LLM service are existing external upstreams, not services deployed
 by this project. Their real base URLs, account/model/voice identifiers, and credentials remain
-unknown and must be entered on the device in later authorized work. Physical NVS schema 2 stores one
+unknown and must be entered on the device in later authorized work. Physical NVS schema 4 stores one
 opaque versioned `appcfg` blob in `submitted` and `active` keys plus `meta` with u32 generation and
 commit state. Logical settings include independent `{stt,tts,llm}.base_url`, model IDs and
 `{stt,tts,llm}.authorization_value`; the latter are NVS-only actual complete header values, not public
@@ -503,14 +506,14 @@ IDs in traceability are aliases, not a different H2b gate.
 | H2A-CAP-IOS | Repeat on iOS/iPadOS | Same fields, with actual captive-sheet/browser behaviour recorded |
 | H2A-CAP-WINDOWS | Repeat on Windows | Same fields, with actual NCSI/browser behaviour recorded |
 | H2A-AP-RETRY-001 | Enter wrong STA password during first provisioning, then retry correct credentials | Distinguishable join failure, AP/portal retained for retry; successful retry joins STA and closes AP; valid-credential reboot uses STA without AP |
-| H2A-SAVE-001 | Provision valid development settings, observe save and transition | Required Wi-Fi/STT/TTS/direct-LLM settings and three independently entered exact Authorization JSON values saved into schema-2 `appcfg`; active generation/commit matches; STA proceeds/AP closes; no secret is returned or logged |
+| H2A-SAVE-001 | Provision valid development settings, observe save and transition | Required Wi-Fi/STT/TTS/direct-LLM settings and three independently entered exact Authorization JSON values saved into schema-4 `appcfg`; active generation/commit matches; STA proceeds/AP closes; no secret is returned or logged |
 | H2A-SAVE-NEG | First setup: invalid SSID/password, oversized Unicode fields, malformed URL or Authorization JSON, missing required value; separately attempt an invalid post-setup write with valid saved config | Initial failure: field error/no partial active config/AP retry/no secret echo; reject non-HTTPS, userinfo/query/fragment/credentials/control/backslash, `/v1/`, extra path and invalid host/port. Post-setup: retain last active generation/AP retry under `PRV-001(b)`; no partial application/watchdog. Successful commit clears failure; ordinary Wi-Fi loss remains no-AP |
 | H2A-AP-ABUSE | Multiple clients, repeated captive probes, malformed HTTP/JSON, duplicate members, oversized bodies/headers, rapid saves | Bounded resources, no crash/reset/corruption, no secret/token echo or file/debug exposure; placeholder retains; no authentication/CSRF mechanism required |
-| H2A-POWERLOSS-001 | Interrupt power before/during complete `submitted` write, pending-generation record, `active` commit and final `meta.commit_marker`; exercise generation wrap | Only matching complete active schema-2 generation boots or fail closed; stale/incomplete pending cannot become active; no mixed fields or silent old-secret import |
-| H2A-CFG-FIELD-001 | Omit/invalidate each required logical field inside `appcfg`: `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s`, `llm.max_chars` (1..2048/default 1000) and independent STT/TTS fields | Named field error; no conversation loop or default/agent/chat identity; invalid timeout/max_chars and a missing secret fail closed; logical names are not independent NVS keys |
-| H2A-CFG-VERSION-001 | Exercise schema-2, schema-1, downgraded, unknown and corrupt `submitted`, `active` and `meta` generations | Version/length/integrity/generation/commit checks enforced; old/unknown configurations rejected with **no migration**. Legacy `cfg.*`, `oc.*`, `.api_key` values/secrets are neither read nor migrated |
+| H2A-POWERLOSS-001 | Interrupt power before/during complete `submitted` write, pending-generation record, `active` commit and final `meta.commit_marker`; exercise generation wrap | Only matching complete active schema-4 generation boots or fail closed; stale/incomplete pending cannot become active; no mixed fields or silent old-secret import |
+| H2A-CFG-FIELD-001 | Omit/invalidate each required logical field inside `appcfg`: `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s` and independent STT/TTS fields; verify removed `llm.max_chars`/`tts.max_chars` fields are rejected as unknown | Named field error; no conversation loop or default/agent/chat identity; invalid timeout and a missing secret fail closed; logical names are not independent NVS keys |
+| H2A-CFG-VERSION-001 | Exercise schema-4, schema-3/2/1, downgraded, unknown and corrupt `submitted`, `active` and `meta` generations, plus an explicit first-setup provisioning save against an incompatible-schema namespace | Version/length/integrity/generation/commit checks enforced; old/unknown configurations rejected at boot with **no migration**. Legacy `cfg.*`, `oc.*`, `.api_key` values/secrets are neither read nor migrated; an authorized provisioning save replaces an incompatible-schema namespace with fresh schema-4 generation 1, while corrupt current-schema data still fails closed |
 | H2A-PORTAL-ASSET-001 | Block WAN and load AP and STA portal on recorded devices | All assets device-local; no CDN/font/script; sizes recorded |
-| H2A-PORTAL-001 | After setup, read/write independent Wi-Fi/STT/TTS/direct-LLM values including host/model/timeout/max_chars and separate Authorization controls; inspect diagnostics | Valid updates persist only in active `appcfg` generation; GET returns nonsecret configuration plus `stt/tts/llm.headers_configured` and `password_configured`, never `.authorization_value` or `headers_json`; no conversation ID/agent field exists |
+| H2A-PORTAL-001 | After setup, read/write independent Wi-Fi/STT/TTS/direct-LLM values including host/model/timeout and separate Authorization controls; verify the portal has no `maxlength` on `#llm-system`/`#llm-input`/`#tts-input` and no character-cap fields; inspect diagnostics | Valid updates persist only in active `appcfg` generation; GET returns nonsecret configuration plus `stt/tts/llm.headers_configured` and `password_configured`, never `.authorization_value` or `headers_json`; no conversation ID/agent field exists |
 | H2A-PORTAL-SEC-001 | Inspect GET/HTML/UI/errors and rejected malformed/out-of-bounds/replay/rapid POSTs; exercise every exact token-parser case below | Secret is write-only/replaceable and never represented masked or generated. Missing/`""` service input keeps prior secret; password `null` clears only Wi-Fi. No secret/Authorization/token in HTML/URLs/redirects/logs; robustness only, not auth/CSRF |
 | H2A-MDNS-001 | Resolve/open same STA portal from a recorded phone and desktop; separately block mDNS | Stable documented mDNS name/port/address, usable HTTP portal; diagnostics/serial/status provide IP fallback while mDNS is blocked |
 | H2A-MDNS-AP-001 | Required: put two configured devices with the same mDNS label on one STA LAN. Optional diagnostic: observe AP discovery without treating it as the STA portal | Required: hostname stable/documented, collision gets deterministic suffix and both stay reachable. Optional: AP service naming is not misrepresented as the active STA portal; it is not an AP-exit condition |
@@ -530,11 +533,12 @@ secrets as write-only with no masked or generated representations. No silent moc
 selection or legacy secret migration is permitted (`CFG-001/002/005`). NVS remains unencrypted;
 best-effort portal buffer clearing is not encryption.
 
-### HOST-UNIT-PORTAL-CONFIG-001 — schema-2, URL and exact token parser (PLANNED, NOT EXECUTED)
+### HOST-UNIT-PORTAL-CONFIG-001 — schema-4, URL and exact token parser (HOST-UNIT partial; device HIL NOT EXECUTED)
 
-This is a future **HOST-UNIT** test list only. It has no build, run count or implementation evidence
-yet. Parent-session build/test execution may populate actual results later; the placeholders below
-must not be read as passing measurements.
+This **HOST-UNIT** test list is populated only from actual host build/test runs; the current host
+coverage (`tools/host-test`, 9/9 tests PASS) exercises the schema-4 parser, store mock and protocol
+budgets, while device/network/provisioning closure remains NOT EXECUTED. The placeholders below must
+not be read as passing physical measurements.
 
 | Case group | Planned inputs and required outcome | Execution record |
 |---|---|---|
@@ -545,9 +549,9 @@ must not be read as passing measurements.
 | GET and UI separation | Three separate POST inputs, GET responses and rendered HTML for configured/unconfigured combinations and rejected writes | GET has `{service}.headers_configured` and `password_configured` only; never actual, masked, generated or re-presented secret, `.authorization_value` or input `headers_json`; no shared service auth UI | NOT EXECUTED |
 | Base URL acceptance | `https://<service-host>/v1` template and reserved `https://configured-host.example/v1`, independently per service; valid DNS/IPv4, optional port | Accept exact absolute HTTPS `/v1` base only; construct only the specified three endpoint suffixes; no `/models` request | NOT EXECUTED |
 | Base URL rejection | HTTP/other schemes, missing/empty host, invalid DNS/IPv4/port, userinfo/embedded credentials, `/v1/`, additional path, query, fragment, whitespace/control/backslash and ambiguous encoded path | Reject before commit/networking; report field without secret details; no URL canonicalization into a prohibited alternate | NOT EXECUTED |
-| Schema-2 fields | Presence/type/range of `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s`, `llm.max_chars` 1..2048/default 1000; similar STT/TTS authorization fields; no agent/conversation ID | Validate independent service values and required secret/model presence; no plaintext build default | NOT EXECUTED |
-| Opaque blob generations | Only `appcfg` keys `submitted`, `active`, `meta`; schema marker=2; u32 generation equality, commit-marker-last, length/integrity, pending interruption, wrapped serial arithmetic | Recover last matching active or fail closed; never activate partial submitted data; submitted/active/meta consistency required | NOT EXECUTED |
-| Unknown old data | schema 1, downgrade, unknown future schema, torn blob, legacy individual keys including retired `oc.*` | Reject; **no migration** and no old gateway secret import; no deployed old schema claimed | NOT EXECUTED |
+| Schema-4 fields | Presence/type/range of `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s`; similar STT/TTS authorization fields; removed `llm.max_chars`/`tts.max_chars` rejected; no agent/conversation ID | Validate independent service values and required secret/model presence; no plaintext build default | HOST-UNIT PASS (`test_portal_config`, 9/9 ctest); SERIAL/NETWORK HIL NOT EXECUTED |
+| Opaque blob generations | Only `appcfg` keys `submitted`, `active`, `meta`; schema marker=4; u32 generation equality, commit-marker-last, length/integrity, pending interruption, wrapped serial arithmetic | Recover last matching active or fail closed; never activate partial submitted data; submitted/active/meta consistency required | HOST-UNIT mock PASS (`test_config_store_esp`); SERIAL-HIL power-loss NOT EXECUTED |
+| Unknown old data | schema 3/2/1, downgrade, unknown future schema, torn blob, legacy individual keys including retired `oc.*`; explicit first-setup save against incompatible-schema store; corrupt current-schema store | Boot rejects old/unknown data with **no migration** and no old gateway secret import; authorized provisioning replaces incompatible-schema namespace with fresh schema-4 generation 1; corrupt current-schema data still fails closed | HOST-UNIT mock PASS (`test_config_store_esp`: old-schema rejection/replacement, failed first-setup retry, corrupt schema-4 rejection); SERIAL/NETWORK HIL NOT EXECUTED |
 | RAM/NVS security posture | Portal temporary secret buffers and factory-reset behavior; artifact/log scan | Overwrite portal RAM copies as feasible; never claim NVS encryption, secure erasure of flash, auth or CSRF | NOT EXECUTED (physical reset remains NETWORK/SERIAL-HIL) |
 
 The initial AP retry rule is `PRV-001(b)/007`. A failed post-setup write preserves the previous
@@ -672,24 +676,26 @@ Verify:
   retained `llm.authorization_value`, never a bare/normalized/re-prefixed secret and never another
   service's secret or custom auth/session header. Evidence contains sanitized header names and an
   approved comparison result only, never the actual value.
-- Request is bounded UTF-8 JSON with exactly `model` = `llm.model_id`, `messages` = exactly one
+- Request is bounded UTF-8 JSON with `model` = `llm.model_id`, optional leading
+  `{"role":"system","content":<saved system_prompt>}` (omitted when empty), exactly one
   `{"role":"user","content":<current transcript>}` and `stream:false`. No default model, agent/chat
-  identity, system/assistant/tool/history message, audio, STT/TTS configuration, identity, hostname or
-  secret is forwarded. Current transcript >1,330 Unicode scalar values, model >64 ASCII bytes,
-  request body >8,192 B or working allocation >7,680 B fails locally; serializer never truncates text
-  into accepted JSON. Preserve ordinary UTF-8 and escape only required control/quote/backslash
-  characters: 1,330 x 4 B = 5,320 B, four maximally expanded bytes add 20 B, model escapes add <=320 B,
-  and fixed envelope is <100 B; worst case <=5,760 B. This is arithmetic, not heap proof.
-  `llm.timeout_s` covers the whole request.
-- Complete response body is capped at 16,384 B including over-declared Content-Length or cumulative
-  chunked bytes; working response allocation <=8,192 B needs a defined bounded parser layout. These
-  are unmeasured design caps. Chunked HTTP framing may be bounded, but SSE/data-event streaming is rejected.
+  identity, assistant/tool/history message, audio, STT/TTS configuration, identity, hostname or
+  secret is forwarded. There is no fixed transcript character limit: buffers are sized dynamically
+  from the actual content plus the JSON envelope (`ykv_json_llm_request_size`), and local requests
+  that do not fit the heap allocation budget fail without truncation. System prompt persistence is
+  bounded only by the 12 KiB `llmtest` JSON/NVS budget and prompt POST bodies by 16 KiB. Preserve
+  ordinary UTF-8 and escape only required control/quote/backslash characters. `llm.timeout_s` covers
+  the whole request.
+- Complete response body is capped at 16,384 B (`YKV_HTTP_RESPONSE_MAX`) including over-declared
+  Content-Length or cumulative chunked bytes. Parser buffers are bounded by that response body and
+  heap budget, not a fixed answer character cap. Chunked HTTP framing may be bounded, but
+  SSE/data-event streaming is rejected.
 - Response Content-Type is valid JSON (`application/json` with optional parameters or valid `+json`);
   wrong/missing text/HTML Content-Type rejects even with a plausible body. Complete bounded JSON has
   a top-level object and exactly one `choices` element, whose object `message.content` is a nonempty
-  JSON **string** with <=`llm.max_chars` Unicode scalar values (1..2048, default 1000). At the maximum,
-  conservative four-byte answer content is 8,192 B before escaping/envelope and remains mechanically
-  bounded by the 16,384 B response cap, without converting this into a measured RAM claim.
+  JSON **string**. There is no fixed answer character limit (`llm.max_chars` is removed); accepted
+  content is bounded by the 16,384 B response-body cap and dynamic heap buffers, without converting
+  this into a measured RAM claim.
 - Empty/missing/content wrong shape or type (null, array, object, number/bool), string choices or
   message, empty/all-whitespace content, multiple/empty `choices`, trailing second JSON, invalid UTF-8,
   malformed escapes, duplicate ambiguous parser members, over-cap content and oversize response all
@@ -718,11 +724,11 @@ compatibility. Parent-session implementation/test work may populate the record a
 
 | Case group | Planned input and required outcome | Pending result |
 |---|---|---|
-| Frozen request shape | Current transcript in exactly one user message; configured model and stream=false only | Exact fields/types/UTF-8 escaping; reject history, agent, conversation/session/tools and foreign configuration; no `/models` | NOT EXECUTED |
-| Request bounds | Transcript 1,330 Unicode scalar values; model 64 ASCII bytes max; boundary/multibyte/required-escape cases; body 8,192 B; working allocation 7,680 B | Reject transcript/model/body over-cap without network or pretending truncated JSON is valid; preserve ordinary UTF-8/escape required characters. Four-byte transcript maximum 5,340 B + escaped model <=384 B + envelope <100 B => <=5,760 B body, not heap proof | NOT EXECUTED |
-| Response content type/string success | Valid application/json or +json complete one-choice response with nonempty `message.content` string of 1/default-1000/configured cap | Accept only after full parse; trim only per documented downstream handling, not schema confusion | NOT EXECUTED |
-| Response shape rejection | Wrong Content-Type, `choices:[]`, multiple choices, wrong top-level/choices/message/content types, null/missing/empty/whitespace content, >2048 or >configured max | Reject whole response; no text to TTS; no truncation into success | NOT EXECUTED |
-| Streaming/truncation/size | SSE, partial JSON, early EOF, bad Content-Length/chunked end, boundary 16,384 B and +1, incomplete UTF-8/escape, oversized tool/metadata prefix | Reject mechanically while bounding working allocation <=8,192 B; never confuse accepted JSON parse with complete valid response | NOT EXECUTED |
+| Frozen request shape | Optional saved system prompt as leading system message, current transcript in exactly one user message; configured model and stream=false only | Exact fields/types/UTF-8 escaping; reject history, agent, conversation/session/tools and foreign configuration; no `/models` | HOST-UNIT PASS (request-body order/system/empty cases) |
+| Request bounds | Dynamic request sizing from transcript/system prompt/model including multibyte/required-escape cases; model 64 ASCII bytes max; no fixed character cap; prompt POST body 16 KiB and record 12 KiB budgets | Reject allocation/body overflow without network or pretending truncated JSON is valid; preserve ordinary UTF-8/escape required characters; exact buffer size includes NUL | HOST-UNIT PASS (`test_product_protocol`, `test_llm_test_config`) |
+| Response content type/string success | Valid application/json or +json complete one-choice response with nonempty `message.content` string of 1/ordinary/long uncapped values | Accept only after full parse; trim only per documented downstream handling, not schema confusion | HOST-UNIT PASS (uncapped extraction/validation); device mock NOT EXECUTED |
+| Response shape rejection | Wrong Content-Type, `choices:[]`, multiple choices, wrong top-level/choices/message/content types, null/missing/empty/whitespace content, over 16,384 B response cap | Reject whole response; no text to TTS; no truncation into success | HOST-UNIT PASS (shape/UTF-8 validation); device mock NOT EXECUTED |
+| Streaming/truncation/size | SSE, partial JSON, early EOF, bad Content-Length/chunked end, boundary 16,384 B and +1, incomplete UTF-8/escape, oversized tool/metadata prefix | Reject mechanically within the dynamic/heap budget and 16,384 B response cap; never confuse accepted JSON parse with complete valid response | HOST-UNIT transport/bounds PASS; device mock NOT EXECUTED |
 | Tool replies | `tool_calls`, function/tool messages, tool finish reason and tool-JSON-as-text fixtures | Reject; no request or execution of tools and no TTS answer; no legacy text-or-reject option | NOT EXECUTED |
 | Error/cancel/statelessness | Connect/read/overall timeouts, status errors, TLS/disconnect, cancel after partial receipt and two different turns | `YKV-E-LLM-HTTP/TIMEOUT/RESPONSE` mapping; close existing socket/no second request; next works; only current transcript persists transiently | NOT EXECUTED |
 
@@ -740,7 +746,9 @@ restarts the retired OpenClaw integration.
 ### DEV-TTS-MOCK-001 (legacy H2C-TTS-MOCK-001) — WAV handling and playback error paths
 
 Verify request JSON fields `model`, `voice`, `input`, `response_format=wav`, `speed`, with NVS-only
-model/voice. Test `tts.max_chars` overflow and record chosen sentence-splitting/truncation policy.
+model/voice. Verify there is no fixed `tts.max_chars` cap: input is split at sentence/word
+boundaries into ~180-scalar provider pieces with no piece-count cap and complete concatenated
+playback (no truncation). Verify over-body/over-heap inputs are rejected without truncation.
 Return development WAV variants: canonical PCM WAV, extra chunks, odd-byte padding, 16/24/48 kHz
 inputs, other channel counts, truncated `data`, inconsistent sizes, non-audio/compressed body, and
 oversized/chunked response if supported. Validate `fmt `/`data` chunks safely, bound allocations,

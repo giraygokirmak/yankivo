@@ -88,7 +88,11 @@ bool ykv_config_record_decode(ykv_config_record_t *record, const uint8_t *input,
 /* The portal serializes calls. Submit -> pending marker -> exactly matching
  * active generation -> final meta/active commit. Boot never selects a pending
  * candidate. A valid last active blob survives an interrupted new submission.
- * No old OpenClaw, schema-1/2, or per-key config migration is performed.
+ * No old OpenClaw, schema-1/2/3, or per-key config migration is performed:
+ * old schema records never load and their secrets are never decoded. An
+ * explicit provisioning save replaces an incompatible-schema appcfg store
+ * with a fresh schema-4 generation 1; corrupt current-schema data still fails
+ * closed rather than being overwritten.
  */
 ykv_config_store_status_t ykv_config_store_load(ykv_app_config_t *config,
                                                 uint32_t *generation,
@@ -97,7 +101,7 @@ ykv_config_store_status_t ykv_config_store_load(ykv_app_config_t *config,
 ykv_config_store_status_t ykv_config_store_save(
     const ykv_app_config_t *config, uint32_t *generation, const char **error);
 
-/* Saves either a complete schema-3 config or a Wi-Fi-only provisioning-stage
+/* Saves either a complete schema-4 config or a Wi-Fi-only provisioning-stage
  * config (complete=false, wifi_ready=true). A record marked complete still
  * requires every service field. */
 ykv_config_store_status_t ykv_config_store_save_stage(

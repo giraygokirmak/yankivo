@@ -362,16 +362,37 @@ static void test_json(void)
     CHECK(escaped_n != 0U);
     CHECK(strstr(output, "\"role\":\"system\",\"content\":\"Sat\u0131r 1\\n\\\"al\u0131nt\u0131\\\"\"") != NULL);
     CHECK(strstr(output, "\"role\":\"user\",\"content\":\"Merhaba\"") != NULL);
-    /* Invalid system prompts (bad UTF-8, C0 control, over length) are rejected. */
+    /* Invalid system prompts (bad UTF-8, C0 control) are rejected. There is no
+     * fixed character limit: request buffers are sized from the heap/memory
+     * budget via ykv_json_llm_request_size(). */
     CHECK(ykv_json_write_llm_request("model", "\xc0\x80", "Merhaba", NULL, 0U,
                                      output, sizeof(output)) == 0U);
     CHECK(ykv_json_write_llm_request("model", "a\x01" "b", "Merhaba", NULL, 0U,
                                      output, sizeof(output)) == 0U);
-    char too_long[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 2U];
-    memset(too_long, 's', YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1U);
-    too_long[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1U] = '\0';
-    CHECK(ykv_json_write_llm_request("model", too_long, "Merhaba", NULL, 0U,
-                                     output, sizeof(output)) == 0U);
+    const size_t needed = ykv_json_llm_request_size(
+        "model", "K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.", "Merhaba", NULL, 0U);
+    CHECK(needed == strlen(with_system) + 1U);
+    CHECK(ykv_json_write_llm_request("model", "K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.",
+                                     "Merhaba", NULL, 0U, output, needed) == needed - 1U);
+    CHECK(ykv_json_write_llm_request("model", "K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.",
+                                     "Merhaba", NULL, 0U, output, needed - 1U) == 0U);
+    char *long_prompt = (char *)malloc(3001U);
+    CHECK(long_prompt != NULL);
+    if (long_prompt != NULL) {
+        memset(long_prompt, 's', 3000U);
+        long_prompt[3000] = '\0';
+        const size_t long_needed = ykv_json_llm_request_size(
+            "model", long_prompt, "Merhaba", NULL, 0U);
+        char *long_output = (char *)malloc(long_needed);
+        CHECK(long_needed > 0U && long_output != NULL);
+        if (long_output != NULL) {
+            CHECK(ykv_json_write_llm_request("model", long_prompt, "Merhaba", NULL, 0U,
+                                             long_output, long_needed) == long_needed - 1U);
+            CHECK(strstr(long_output, "\"role\":\"system\"") != NULL);
+        }
+        free(long_output);
+        free(long_prompt);
+    }
     CHECK(ykv_json_write_llm_request("model", NULL, "Merhaba", NULL, 0U, output, 8U) == 0U);
     CHECK(ykv_json_write_llm_request("model", NULL, "", NULL, 0U, output, sizeof(output)) == 0U);
     CHECK(ykv_json_write_llm_request("model", NULL, "!!!", NULL, 0U, output, sizeof(output)) == 0U);
@@ -405,20 +426,41 @@ static void test_json(void)
     const char trailing[] = "{\"text\":\"a\"}x";
     CHECK(!ykv_json_extract_stt_text(trailing, sizeof(trailing) - 1U, output, sizeof(output)));
     const char answer[] = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Yan\u0131t\"},\"finish_reason\":\"stop\"}]}";
-    CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 100U));
+    CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output)));
     CHECK(strcmp(output, "Yan\u0131t") == 0);
     const char empty[] = "{\"choices\":[{\"message\":{\"content\":\"\"}}]}";
-    CHECK(!ykv_json_extract_llm_answer(empty, sizeof(empty) - 1U, output, sizeof(output), 100U));
+    CHECK(!ykv_json_extract_llm_answer(empty, sizeof(empty) - 1U, output, sizeof(output)));
     const char tool[] = "{\"choices\":[{\"message\":{\"content\":\"Yan\u0131t\",\"tool_calls\":[]}}]}";
-    CHECK(!ykv_json_extract_llm_answer(tool, sizeof(tool) - 1U, output, sizeof(output), 100U));
+    CHECK(!ykv_json_extract_llm_answer(tool, sizeof(tool) - 1U, output, sizeof(output)));
     const char multiple[] = "{\"choices\":[{\"message\":{\"content\":\"a\"}},{\"message\":{\"content\":\"b\"}}]}";
-    CHECK(!ykv_json_extract_llm_answer(multiple, sizeof(multiple) - 1U, output, sizeof(output), 100U));
-    CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 5U));
-    CHECK(!ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output), 1U));
+    CHECK(!ykv_json_extract_llm_answer(multiple, sizeof(multiple) - 1U, output, sizeof(output)));
+    /* Capacity bounds the answer, not an arbitrary character cap. */
+    CHECK(ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, sizeof(output)));
+    CHECK(!ykv_json_extract_llm_answer(answer, sizeof(answer) - 1U, output, 3U));
+    /* A long answer (over 2048 bytes) extracts intact when the buffer fits. */
+    char *long_answer_json = (char *)malloc(4096U);
+    CHECK(long_answer_json != NULL);
+    if (long_answer_json != NULL) {
+        const char *prefix = "{\"choices\":[{\"message\":{\"content\":\"";
+        const size_t plen = strlen(prefix);
+        memcpy(long_answer_json, prefix, plen);
+        memset(long_answer_json + plen, 'a', 3000U);
+        memcpy(long_answer_json + plen + 3000U, "\"}}]}", 5U);
+        const size_t json_len = plen + 3000U + 5U;
+        char *long_answer = (char *)malloc(3001U);
+        CHECK(long_answer != NULL);
+        if (long_answer != NULL) {
+            CHECK(ykv_json_extract_llm_answer(long_answer_json, json_len, long_answer,
+                                              3001U));
+            CHECK(strlen(long_answer) == 3000U);
+        }
+        free(long_answer);
+        free(long_answer_json);
+    }
 
     /* Providers may stream SSE even with stream:false; auto handles both. */
     CHECK(ykv_json_extract_llm_answer_auto(answer, sizeof(answer) - 1U, output,
-                                           sizeof(output), 100U));
+                                           sizeof(output)));
     CHECK(strcmp(output, "Yan\u0131t") == 0);
     const char sse[] =
         "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n"
@@ -426,49 +468,74 @@ static void test_json(void)
         "data:{\"choices\":[{\"delta\":{\"content\":\"haba\"},\"finish_reason\":\"stop\"}]}\n\n"
         "data: [DONE]\n\n";
     CHECK(ykv_json_extract_llm_answer_auto(sse, sizeof(sse) - 1U, output,
-                                           sizeof(output), 100U));
+                                           sizeof(output)));
     CHECK(strcmp(output, "Merhaba") == 0);
     CHECK(ykv_json_extract_llm_sse_answer(sse, sizeof(sse) - 1U, output,
-                                          sizeof(output), 100U));
+                                          sizeof(output)));
     CHECK(strcmp(output, "Merhaba") == 0);
-    CHECK(!ykv_json_extract_llm_sse_answer(sse, sizeof(sse) - 1U, output,
-                                           sizeof(output), 2U));
+    CHECK(!ykv_json_extract_llm_sse_answer(sse, sizeof(sse) - 1U, output, 3U));
     const char sse_truncated[] = "data: {\"choices\":[{\"delta\":{\"content\":\"abcd\"}}]}";
     CHECK(!ykv_json_extract_llm_sse_answer(sse_truncated, sizeof(sse_truncated) - 1U,
-                                           output, 4U, 100U));
+                                           output, 4U));
     const char sse_tool[] =
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n";
     CHECK(!ykv_json_extract_llm_sse_answer(sse_tool, sizeof(sse_tool) - 1U,
-                                           output, sizeof(output), 100U));
+                                           output, sizeof(output)));
     const char sse_bad[] = "data: not-json\n\n";
     CHECK(!ykv_json_extract_llm_sse_answer(sse_bad, sizeof(sse_bad) - 1U,
-                                           output, sizeof(output), 100U));
+                                           output, sizeof(output)));
     const char sse_empty[] = "data: [DONE]\n\n";
     CHECK(!ykv_json_extract_llm_sse_answer(sse_empty, sizeof(sse_empty) - 1U,
-                                           output, sizeof(output), 100U));
+                                           output, sizeof(output)));
 }
 
 static void test_tts_and_multipart(void)
 {
     char text[4096];
-    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1000U,
-                                     NULL, 0U, text, sizeof(text)) > 0U);
+    const size_t tts_needed = ykv_json_tts_request_size(
+        "tts", "voice", "Merhaba", 100U, NULL, 0U);
+    CHECK(tts_needed > 0U && tts_needed <= sizeof(text));
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, NULL, 0U,
+                                     text, sizeof(text)) > 0U);
     CHECK(strstr(text, "\"response_format\":\"wav\"") != NULL);
     CHECK(strstr(text, "\"speed\":1") != NULL);
-    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 49, 1000U,
-                                     NULL, 0U, text, sizeof(text)) == 0U);
-    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 201, 1000U,
-                                     NULL, 0U, text, sizeof(text)) == 0U);
-    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1U,
-                                     NULL, 0U, text, sizeof(text)) == 0U);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, NULL, 0U,
+                                     text, tts_needed - 1U) == 0U);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 49, NULL, 0U,
+                                     text, sizeof(text)) == 0U);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 201, NULL, 0U,
+                                     text, sizeof(text)) == 0U);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "", 100, NULL, 0U,
+                                     text, sizeof(text)) == 0U);
     const ykv_llm_test_extra_t tts_extras[] = {
         {.name = "instructions", .value = "F\u0131s\u0131lda", .type = YKV_LLM_TEST_EXTRA_STRING},
         {.name = "seed", .value = "7", .type = YKV_LLM_TEST_EXTRA_NUMBER},
     };
-    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, 1000U,
+    CHECK(ykv_json_tts_request_size("tts", "voice", "Merhaba", 100U,
+                                    tts_extras, 2U) > tts_needed);
+    CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100,
                                      tts_extras, 2U, text, sizeof(text)) > 0U);
     CHECK(strstr(text, "\"instructions\":\"F\u0131s\u0131lda\"") != NULL);
     CHECK(strstr(text, "\"seed\":7") != NULL);
+    /* Long TTS text is written when the caller sizes the buffer; there is no
+     * fixed character limit in the protocol writer. */
+    char *long_tts = (char *)malloc(10001U);
+    CHECK(long_tts != NULL);
+    if (long_tts != NULL) {
+        memset(long_tts, 'a', 10000U);
+        long_tts[10000] = '\0';
+        const size_t long_needed = ykv_json_tts_request_size(
+            "tts", "voice", long_tts, 100U, NULL, 0U);
+        char *long_json = (char *)malloc(long_needed);
+        CHECK(long_needed > 0U && long_json != NULL);
+        if (long_json != NULL) {
+            CHECK(ykv_json_write_tts_request("tts", "voice", long_tts, 100U, NULL, 0U,
+                                             long_json, long_needed) == long_needed - 1U);
+            CHECK(strlen(long_json) > 10000U);
+        }
+        free(long_json);
+        free(long_tts);
+    }
     unsigned char wav[32];
     memset(wav, 0xa5, sizeof(wav));
     unsigned char joined[1024];

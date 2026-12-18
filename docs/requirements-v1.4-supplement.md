@@ -69,8 +69,9 @@ Historical test requirements and evidence are not rewritten into passes.
 
 - This narrows the earlier "no streamed LLM event" and "bounded HTTP response" notes for the test
   chain only: a completed STT panel recording now triggers, on the device, the saved `llmtest`
-  settings (chat completion, answer text bounded by `APP_CONFIG_TEXT_MAX`), then the saved `ttstest`
-  settings (chunked TTS stream), decoded incrementally by `ykv_wav_stream_*` directly to I2S. The
+  settings (chat completion; answer text held in heap and bounded only by `YKV_HTTP_RESPONSE_MAX`),
+  then the saved `ttstest` settings (chunked TTS stream, ~180-scalar pieces with no piece-count
+  cap), decoded incrementally by `ykv_wav_stream_*` directly to I2S. The
   product turn path (`turn.c`) and the 192 KiB product TTS buffer are unchanged.
 - The incremental decoder accepts streaming headers with `0xFFFFFFFF` RIFF/data sizes up to EOF
   (`ykv_wav_stream_init_unknown`); the whole-buffer parser remains strict. Headers and secrets are
@@ -91,17 +92,30 @@ Historical test requirements and evidence are not rewritten into passes.
 
 ## Implementation update (2026-12-18): system prompt in the LLM test record
 
-- The `llmtest` NVS record gains `system_prompt` (0-2000 bytes, strict UTF-8, C0 controls only
-  TAB/LF/CR). `POST /api/llm-test/config` accepts it (omitting retains, `""` clears), `GET`
-  returns it (not a secret) and NVS encode/decode round-trips it. `YKV_LLM_TEST_JSON_MAX` /
-  `YKV_LLM_TEST_PUBLIC_JSON_MAX` are 12 KiB; `YKV_HTTP_REQUEST_MAX` is 14 KiB.
+- The `llmtest` NVS record gains `system_prompt` (heap-owned, no fixed character cap; strict
+  UTF-8, C0 controls only TAB/LF/CR, DEL rejected). `POST /api/llm-test/config` accepts it
+  (omitting retains, `""` clears, duplicates rejected, non-string rejected), `GET` returns it
+  (not a secret) and NVS encode/decode round-trips it. Persistence is bounded only by the NVS/JSON
+  budget `YKV_LLM_TEST_JSON_MAX` = 12 KiB (3 NVS pages); the secret-free GET view allows
+  `YKV_LLM_TEST_PUBLIC_JSON_MAX` = 12.25 KiB, and prompt request bodies are bounded by
+  `YKV_LLM_TEST_REQUEST_BODY_MAX` = 16 KiB (HTTP/heap budget). Outgoing LLM/TTS request buffers
+  are sized dynamically per request (`ykv_json_llm_request_size`/`ykv_json_tts_request_size`).
 - `ykv_json_write_llm_request()` now takes an optional system prompt and emits the system-role
   message before the single user message when non-empty; empty/NULL keeps the previous body
   byte-for-byte. `ykv_llm_test_chat()` (panel request and device STT->LLM->TTS pipeline) and
   `ykv_direct_chat()` (product `turn.c` path, which loads the prompt from the stored record per
   turn) use it. In the pipeline the user content remains the unchanged STT transcript.
-- `portal.html` adds `#llm-system` beside the existing `#llm-input` request textarea, loads it
-  in `loadLlmTest()` and saves it in the `#llm-save` body.
+- `portal.html` adds `#llm-system` (`Sistem istemi (system rolü; boşsa gönderilmez)`) beside the
+  existing `#llm-input` request textarea, with no `maxlength`; it loads in `loadLlmTest()` and
+  saves in the `#llm-save` body alongside the unchanged default `#llm-input` text.
+- **Budget-derived limits; schema 4.** All arbitrary character limits were removed: the portal
+  `#lmax`/`#tmax` controls and `appcfg` `tts.max_chars`/`llm.max_chars` are gone
+  (`APP_CONFIG_SCHEMA_VERSION` = 4; older schemas never load or migrate, while an explicit
+  first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh
+  schema-4 generation 1), answer and
+  transcript buffers are heap-owned and bounded only by `YKV_HTTP_RESPONSE_MAX` (16 KiB), and
+  JSON/STT/TTS request/response writers no longer enforce character caps. TTS provider input is
+  split at sentence/word boundaries (~180 Unicode scalars) with no piece-count cap.
 - Evidence: host `ctest` 9/9 PASS (HOST-UNIT), firmware build and COM7 flash. Device (real LLM):
   `POST /api/llm-test/config` with a system prompt -> `saved:true`, GET echoed it; a panel
   request returned HTTP 200 with the prompt marker at the start of the answer; clearing the

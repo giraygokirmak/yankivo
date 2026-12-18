@@ -208,6 +208,82 @@ static void test_fault_after_every_commit_restores_or_rejects(void)
     }
 }
 
+static void test_old_schema_rejected_then_first_setup_replaces(void)
+{
+    ykv_app_config_t saved, stage, readback;
+    uint32_t generation = 0;
+    complete_config(&saved, "old-schema-ssid");
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_save(&saved, &generation, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1U, generation);
+    const int meta_index = entry_find(YKV_CONFIG_STORE_META_KEY);
+    TEST_ASSERT_GREATER_THAN(-1, meta_index);
+    ykv_config_store_meta_t *meta = (ykv_config_store_meta_t *)entries[meta_index].bytes;
+    meta->schema = 3U; /* Simulate a pre-schema-4 device record. */
+
+    const char *error = NULL;
+    memset(&readback, 0, sizeof(readback));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_BAD_SCHEMA,
+                      ykv_config_store_load(&readback, &generation, &error));
+    TEST_ASSERT_NOT_NULL(error);
+    TEST_ASSERT_EQUAL(0, strcmp("bad_schema", error));
+
+    ykv_app_config_defaults(&stage);
+    snprintf(stage.network.ssid, sizeof(stage.network.ssid), "%s", "first-setup-ssid");
+    strcpy(stage.network.password, "first-setup-password");
+    generation = 99U;
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK,
+                      ykv_config_store_save_stage(&stage, &generation, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1U, generation);
+    memset(&readback, 0, sizeof(readback));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_load(&readback, &generation, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1U, generation);
+    TEST_ASSERT_EQUAL_STRING("first-setup-ssid", readback.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("first-setup-password", readback.network.password);
+    TEST_ASSERT_FALSE(ykv_app_config_complete(&readback, NULL, 0U));
+}
+
+static void test_failed_first_setup_write_does_not_poison_retry(void)
+{
+    ykv_app_config_t saved, readback;
+    uint32_t generation = 0;
+    complete_config(&saved, "first-setup-retry");
+    write_commits = 0;
+    fail_write_commit = 2; /* Fail the pending meta commit during first save. */
+    const char *error = NULL;
+    TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_STORE_OK,
+                          ykv_config_store_save(&saved, &generation, &error));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_NOT_FOUND,
+                      ykv_config_store_load(&readback, NULL, NULL));
+    fail_write_commit = -1;
+    write_commits = 0;
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_save(&saved, &generation, NULL));
+    TEST_ASSERT_EQUAL_UINT32(1U, generation);
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_load(&readback, NULL, NULL));
+    TEST_ASSERT_EQUAL_STRING("first-setup-retry", readback.network.ssid);
+}
+
+static void test_corrupt_current_schema_is_not_overwritten(void)
+{
+    ykv_app_config_t saved, stage, readback;
+    uint32_t generation = 0;
+    complete_config(&saved, "current-schema");
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_OK, ykv_config_store_save(&saved, &generation, NULL));
+    const int meta_index = entry_find(YKV_CONFIG_STORE_META_KEY);
+    TEST_ASSERT_GREATER_THAN(-1, meta_index);
+    ykv_config_store_meta_t *meta = (ykv_config_store_meta_t *)entries[meta_index].bytes;
+    meta->pending_generation = 2U; /* Schema 4 but not a committed meta record. */
+
+    ykv_app_config_defaults(&stage);
+    snprintf(stage.network.ssid, sizeof(stage.network.ssid), "%s", "must-not-replace");
+    const char *error = NULL;
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_BAD_SCHEMA,
+                      ykv_config_store_save_stage(&stage, &generation, &error));
+    TEST_ASSERT_EQUAL(0, strcmp("bad_schema", error));
+    memset(&readback, 0, sizeof(readback));
+    TEST_ASSERT_EQUAL(YKV_CONFIG_STORE_BAD_SCHEMA,
+                      ykv_config_store_load(&readback, NULL, NULL));
+}
+
 static void test_pending_and_clear(void)
 {
     ykv_app_config_t saved, readback;
@@ -281,6 +357,9 @@ int main(void)
     RUN_TEST(test_save_load_and_wrong_length);
     TEST_ASSERT_GREATER_THAN(0, close_count);
     RUN_TEST(test_fault_after_every_commit_restores_or_rejects);
+    RUN_TEST(test_old_schema_rejected_then_first_setup_replaces);
+    RUN_TEST(test_failed_first_setup_write_does_not_poison_retry);
+    RUN_TEST(test_corrupt_current_schema_is_not_overwritten);
     RUN_TEST(test_pending_and_clear);
     RUN_TEST(test_stage_save_attempt_and_clear);
     puts("HOST-MOCK NVS: no physical power-cut or device acceptance");

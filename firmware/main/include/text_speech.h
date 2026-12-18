@@ -29,8 +29,6 @@
  *
  * Both write a NUL-terminated string, never read past the input NUL and return
  * false when the output bound is exceeded or nothing printable remains. */
-#define YKV_TEXT_SPOKEN_MAX 6144U
-
 bool ykv_text_json_safe(const char *input, char *output, size_t output_size);
 bool ykv_text_spoken(const char *input, char *output, size_t output_size);
 

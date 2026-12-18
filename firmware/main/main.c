@@ -96,7 +96,10 @@ void app_main(void)
     const ykv_config_store_status_t loaded =
         ykv_config_store_load(g_config, &g_generation, NULL);
     if (loaded != YKV_CONFIG_STORE_OK) {
-        uart_bridge_logf("No committed schema-3 configuration; opening setup AP");
+        uart_bridge_logf("No committed schema-4 configuration; opening setup AP");
+        if (loaded == YKV_CONFIG_STORE_BAD_SCHEMA) {
+            uart_bridge_logf("Incompatible appcfg schema; provisioning will replace it");
+        }
         ykv_app_config_defaults(g_config);
         g_generation = 0U;
     }

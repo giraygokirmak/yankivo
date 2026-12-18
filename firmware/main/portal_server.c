@@ -105,13 +105,14 @@ static esp_err_t request_error(httpd_req_t *request, const char *status,
 }
 
 /* Sends the transport error itself and returns false on failure. */
-static bool read_json_body(httpd_req_t *request, char **body_out, size_t *used_out)
+static bool read_json_body_max(httpd_req_t *request, size_t maximum,
+                               char **body_out, size_t *used_out)
 {
     if (request->content_len == 0U) {
         (void)request_error(request, "411 Length Required", "body_required", "body");
         return false;
     }
-    if (request->content_len > APP_CONFIG_POST_MAX) {
+    if ((uint64_t)request->content_len > (uint64_t)maximum) {
         (void)request_error(request, "413 Content Too Large", "too_large", "body");
         return false;
     }
@@ -147,6 +148,11 @@ static bool read_json_body(httpd_req_t *request, char **body_out, size_t *used_o
     *body_out = body;
     *used_out = used;
     return true;
+}
+
+static bool read_json_body(httpd_req_t *request, char **body_out, size_t *used_out)
+{
+    return read_json_body_max(request, APP_CONFIG_POST_MAX, body_out, used_out);
 }
 
 static esp_err_t publish_candidate(httpd_req_t *request, const ykv_app_config_t *candidate,
@@ -357,16 +363,21 @@ static esp_err_t test_config_get(httpd_req_t *request, const char *key)
 {
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    char *json = (char *)malloc(YKV_LLM_TEST_PUBLIC_JSON_MAX);
-    if (config == NULL || json == NULL) {
-        free(config);
-        free(json);
+    if (config == NULL) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     ykv_llm_test_defaults(config);
     (void)ykv_llm_test_store_load_key(key, config, NULL);
-    const bool ok = ykv_llm_test_public_json(config, json,
-                                             YKV_LLM_TEST_PUBLIC_JSON_MAX);
+    const size_t json_size = ykv_llm_test_json_size(config, true);
+    char *json = json_size != 0U
+        ? (char *)malloc(json_size)
+        : NULL;
+    if (json == NULL) {
+        ykv_llm_test_wipe(config);
+        free(config);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    const bool ok = ykv_llm_test_public_json(config, json, json_size);
     ykv_llm_test_wipe(config);
     free(config);
     const esp_err_t result = ok
@@ -381,7 +392,7 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
 {
     char *body = NULL;
     size_t used = 0U;
-    if (!read_json_body(request, &body, &used)) return ESP_OK;
+    if (!read_json_body_max(request, YKV_LLM_TEST_JSON_MAX, &body, &used)) return ESP_OK;
     ykv_llm_test_config_t *current =
         (ykv_llm_test_config_t *)malloc(sizeof(*current));
     ykv_llm_test_config_t *candidate =
@@ -392,6 +403,7 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
         return request_error(request, "503 Service Unavailable", "memory", NULL);
     }
     ykv_llm_test_defaults(current);
+    ykv_llm_test_defaults(candidate);
     (void)ykv_llm_test_store_load_key(key, current, NULL);
     const bool allow = current_allow_insecure();
     ykv_config_input_error_t error = {0};
@@ -511,32 +523,34 @@ static esp_err_t llm_test_request_post(httpd_req_t *request)
 {
     char *body = NULL;
     size_t used = 0U;
-    if (!read_json_body(request, &body, &used)) return ESP_OK;
-    char *prompt = (char *)malloc(YKV_LLM_TEST_PROMPT_MAX + 1U);
+    if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
+    const size_t prompt_size = used + 1U;
+    char *prompt = (char *)malloc(prompt_size);
     if (prompt == NULL) {
         memset(body, 0, used);
         free(body);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     const bool parsed_prompt = ykv_llm_test_parse_prompt(body, used, prompt,
-                                                         YKV_LLM_TEST_PROMPT_MAX + 1U);
+                                                         prompt_size);
     memset(body, 0, used);
     free(body);
     if (!parsed_prompt) {
-        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         free(prompt);
         return request_error(request, "400 Bad Request", "invalid_input", "input");
     }
     if (!wifi_mgmt_sta_connected()) {
-        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         free(prompt);
         return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
     }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    char *answer = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;
+    char *answer = (char *)malloc(answer_size);
     if (config == NULL || answer == NULL) {
-        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         free(prompt); free(config); free(answer);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
@@ -546,22 +560,21 @@ static esp_err_t llm_test_request_post(httpd_req_t *request)
     const bool allow = current_allow_insecure();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_llm_test_config_valid(config, allow)) {
-        memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         ykv_llm_test_wipe(config);
-        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(answer, 0, answer_size);
         free(prompt); free(config); free(answer);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
     int upstream_status = 0;
     const esp_err_t result = ykv_llm_test_chat(config, allow, prompt, answer,
-                                               APP_CONFIG_TEXT_MAX + 1U,
-                                               &upstream_status);
-    memset(prompt, 0, YKV_LLM_TEST_PROMPT_MAX + 1U);
+                                               answer_size, &upstream_status);
+    memset(prompt, 0, prompt_size);
     ykv_llm_test_wipe(config);
     free(prompt);
     free(config);
     if (result != ESP_OK) {
-        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(answer, 0, answer_size);
         free(answer);
         return send_upstream_error(request, upstream_status);
     }
@@ -571,12 +584,12 @@ static esp_err_t llm_test_request_post(httpd_req_t *request)
     char *response = (char *)malloc(escaped_size + 96U);
     if (escaped == NULL || response == NULL) {
         free(escaped); free(response);
-        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(answer, 0, answer_size);
         free(answer);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     const bool escaped_ok = ykv_json_escape(answer, escaped, escaped_size);
-    memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+    memset(answer, 0, answer_size);
     free(answer);
     if (!escaped_ok) {
         free(escaped); free(response);
@@ -694,31 +707,32 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
 {
     char *body = NULL;
     size_t used = 0U;
-    if (!read_json_body(request, &body, &used)) return ESP_OK;
-    char *prompt = (char *)malloc(YKV_TTS_TEST_PROMPT_MAX + 1U);
+    if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
+    const size_t prompt_size = used + 1U;
+    char *prompt = (char *)malloc(prompt_size);
     if (prompt == NULL) {
         memset(body, 0, used);
         free(body);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     const bool parsed_prompt = ykv_tts_test_parse_prompt(body, used, prompt,
-                                                         YKV_TTS_TEST_PROMPT_MAX + 1U);
+                                                         prompt_size);
     memset(body, 0, used);
     free(body);
     if (!parsed_prompt) {
-        memset(prompt, 0, YKV_TTS_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         free(prompt);
         return request_error(request, "400 Bad Request", "invalid_input", "input");
     }
     if (!wifi_mgmt_sta_connected()) {
-        memset(prompt, 0, YKV_TTS_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         free(prompt);
         return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
     }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     if (config == NULL) {
-        memset(prompt, 0, YKV_TTS_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         free(prompt);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
@@ -728,7 +742,7 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     const bool allow = current_allow_insecure();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_tts_test_config_valid(config, allow)) {
-        memset(prompt, 0, YKV_TTS_TEST_PROMPT_MAX + 1U);
+        memset(prompt, 0, prompt_size);
         ykv_llm_test_wipe(config);
         free(prompt); free(config);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
@@ -745,7 +759,7 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     const esp_err_t result = ykv_tts_test_stream(
         config, allow, prompt, &upstream_status,
         tts_stream_start, tts_stream_write, &context);
-    memset(prompt, 0, YKV_TTS_TEST_PROMPT_MAX + 1U);
+    memset(prompt, 0, prompt_size);
     ykv_llm_test_wipe(config);
     free(prompt);
     free(config);
@@ -840,7 +854,8 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
     }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    const size_t text_size = YKV_HTTP_RESPONSE_MAX + 1U;
+    char *text = (char *)malloc(text_size);
     if (config == NULL || text == NULL) {
         free(config);
         free(text);
@@ -861,11 +876,11 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
     int upstream_status = 0;
     const esp_err_t result = ykv_stt_test_transcribe(
         config, allow, (size_t)request->content_len, stt_request_read, &ctx,
-        text, APP_CONFIG_TEXT_MAX + 1U, &upstream_status);
+        text, text_size, &upstream_status);
     ykv_llm_test_wipe(config);
     free(config);
     if (result != ESP_OK) {
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(text, 0, text_size);
         free(text);
         if (ctx.invalid_wav) {
             return request_error(request, "400 Bad Request", "invalid_wav", "body");
@@ -879,12 +894,12 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
     if (escaped == NULL || response == NULL) {
         free(escaped);
         free(response);
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(text, 0, text_size);
         free(text);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size);
-    memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+    memset(text, 0, text_size);
     free(text);
     if (!escaped_ok) {
         free(escaped);
@@ -951,6 +966,37 @@ typedef enum {
     STT_RECORD_END_NO_SPEECH,
 } stt_record_end_t;
 
+/* Dynamic text ownership for the STT transcript and pipeline answer. Every
+ * read/write happens under s_record_lock; replacing a value allocates the new
+ * copy first and wipes/frees the old one only after the swap. */
+static void text_release(char **slot)
+{
+    if (slot == NULL || *slot == NULL) return;
+    memset(*slot, 0, strlen(*slot));
+    free(*slot);
+    *slot = NULL;
+}
+
+static bool text_set(char **slot, const char *source, size_t length)
+{
+    char *copy = (char *)malloc(length + 1U);
+    if (copy == NULL) return false;
+    if (length != 0U) memcpy(copy, source, length);
+    copy[length] = '\0';
+    text_release(slot);
+    *slot = copy;
+    return true;
+}
+
+static char *text_copy(const char *source)
+{
+    if (source == NULL) source = "";
+    const size_t length = strlen(source);
+    char *copy = (char *)malloc(length + 1U);
+    if (copy != NULL) memcpy(copy, source, length + 1U);
+    return copy;
+}
+
 typedef struct {
     stt_record_state_t state;
     volatile unsigned captured;
@@ -959,7 +1005,7 @@ typedef struct {
     volatile bool speech;
     int upstream_status;
     const char *error;
-    char text[APP_CONFIG_TEXT_MAX + 1U];
+    char *text;
 } stt_record_status_t;
 
 /* Single-producer/single-consumer byte ring. The capture callback is the only
@@ -1075,7 +1121,7 @@ typedef struct {
     int tts_status;
     unsigned bytes;
     unsigned samples;
-    char answer[APP_CONFIG_TEXT_MAX + 1U];
+    char *answer;
 } pipeline_status_t;
 
 static pipeline_status_t s_pipeline;
@@ -1215,14 +1261,15 @@ static void stt_record_net(void *argument)
     int upstream_status = 0;
     size_t pcm_bytes = 0U;
     esp_err_t result = ESP_ERR_INVALID_STATE;
+    const size_t text_size = YKV_HTTP_RESPONSE_MAX + 1U;
     if (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES) {
-        text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+        text = (char *)malloc(text_size);
         if (text == NULL) {
             result = ESP_ERR_NO_MEM;
         } else {
             result = ykv_stt_test_transcribe_stream(
                 ctx->config, ctx->allow_insecure, stt_record_read, ctx, text,
-                APP_CONFIG_TEXT_MAX + 1U, &upstream_status, &pcm_bytes);
+                text_size, &upstream_status, &pcm_bytes);
         }
     }
     const bool failed = result != ESP_OK;
@@ -1246,24 +1293,28 @@ static void stt_record_net(void *argument)
             s_record.elapsed_ms = (unsigned)pcm_bytes / STT_RECORD_BYTES_PER_MS;
             s_record.upstream_status = upstream_status;
             if (!failed) {
-                const size_t length = strlen(text);
-                memcpy(s_record.text, text, length + 1U);
-                s_record.error = NULL;
-                s_record.state = STT_RECORD_DONE;
-                /* Publish the LLM stage together with the transcript so a new
-                 * record request cannot slip in before the chain starts. */
-                s_pipeline.state = PIPELINE_LLM;
-                s_pipeline.failed_at = PIPELINE_IDLE;
-                s_pipeline.error = NULL;
-                s_pipeline.error_status = 0;
-                s_pipeline.llm_status = 0;
-                s_pipeline.tts_status = 0;
-                s_pipeline.bytes = 0U;
-                s_pipeline.samples = 0U;
-                s_pipeline.answer[0] = '\0';
-                run_pipeline = true;
+                if (text_set(&s_record.text, text, strlen(text))) {
+                    s_record.error = NULL;
+                    s_record.state = STT_RECORD_DONE;
+                    /* Publish the LLM stage together with the transcript so a
+                     * new record request cannot slip in before the chain starts. */
+                    s_pipeline.state = PIPELINE_LLM;
+                    s_pipeline.failed_at = PIPELINE_IDLE;
+                    s_pipeline.error = NULL;
+                    s_pipeline.error_status = 0;
+                    s_pipeline.llm_status = 0;
+                    s_pipeline.tts_status = 0;
+                    s_pipeline.bytes = 0U;
+                    s_pipeline.samples = 0U;
+                    text_release(&s_pipeline.answer);
+                    run_pipeline = true;
+                } else {
+                    text_release(&s_record.text);
+                    s_record.error = "memory";
+                    s_record.state = STT_RECORD_FAILED;
+                }
             } else {
-                s_record.text[0] = '\0';
+                text_release(&s_record.text);
                 s_record.error = result == ESP_ERR_NO_MEM
                     ? "memory" : stt_upstream_error_name(upstream_status);
                 s_record.state = STT_RECORD_FAILED;
@@ -1279,7 +1330,7 @@ static void stt_record_net(void *argument)
     free(ctx);
     if (run_pipeline && text != NULL) pipeline_run(text);
     if (text != NULL) {
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
+        memset(text, 0, text_size);
         free(text);
     }
     vTaskDelete(NULL);
@@ -1289,7 +1340,7 @@ static void stt_record_fail(const char *error)
 {
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_record.error = error;
-    s_record.text[0] = '\0';
+    text_release(&s_record.text);
     s_record.state = STT_RECORD_FAILED;
     (void)xSemaphoreGive(s_record_lock);
 }
@@ -1349,7 +1400,7 @@ static void stt_record_worker(void *argument)
     if (error != NULL) {
         ctx->capture_failed = true;
         s_record.error = error;
-        s_record.text[0] = '\0';
+        text_release(&s_record.text);
         s_record.state = STT_RECORD_FAILED;
     } else if (!ctx->abort) {
         s_record.state = STT_RECORD_TRANSCRIBING;
@@ -1422,7 +1473,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     s_record.speech = false;
     s_record.upstream_status = 0;
     s_record.error = NULL;
-    s_record.text[0] = '\0';
+    text_release(&s_record.text);
     s_record_stop = false;
     s_pipeline.state = PIPELINE_IDLE;
     s_pipeline.failed_at = PIPELINE_IDLE;
@@ -1432,7 +1483,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     s_pipeline.tts_status = 0;
     s_pipeline.bytes = 0U;
     s_pipeline.samples = 0U;
-    s_pipeline.answer[0] = '\0';
+    text_release(&s_pipeline.answer);
     (void)xSemaphoreGive(s_record_lock);
     /* The capture and the chain that follows must own the I2S device. */
     wake_set_enabled(false);
@@ -1444,7 +1495,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         s_record.state = STT_RECORD_IDLE;
         s_pipeline.state = PIPELINE_IDLE;
-        s_pipeline.answer[0] = '\0';
+        text_release(&s_pipeline.answer);
         (void)xSemaphoreGive(s_record_lock);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
@@ -1481,16 +1532,6 @@ bool portal_pipeline_busy(void)
 
 static esp_err_t stt_test_record_status_get(httpd_req_t *request)
 {
-    char *text = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
-    if (text == NULL) {
-        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
-    }
-    char *answer = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
-    if (answer == NULL) {
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-        free(text);
-        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
-    }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const stt_record_state_t state = s_record.state;
     const unsigned captured = s_record.captured;
@@ -1499,67 +1540,76 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     const bool speech = s_record.speech;
     const int upstream_status = s_record.upstream_status;
     const char *error = s_record.error;
-    const pipeline_status_t pipeline = s_pipeline;
+    const pipeline_state_t pipeline_state = s_pipeline.state;
+    const pipeline_state_t failed_at = s_pipeline.failed_at;
+    const char *pipeline_error = s_pipeline.error;
+    const int error_status = s_pipeline.error_status;
+    const int llm_status = s_pipeline.llm_status;
+    const int tts_status = s_pipeline.tts_status;
+    const unsigned bytes = s_pipeline.bytes;
+    const unsigned samples = s_pipeline.samples;
     const bool thinking = ykv_thinking_active();
     const unsigned think_level = ykv_thinking_level();
-    if (state == STT_RECORD_DONE) {
-        const size_t length = strlen(s_record.text);
-        memcpy(text, s_record.text, length + 1U);
-        memcpy(answer, s_pipeline.answer, strlen(s_pipeline.answer) + 1U);
-    } else {
-        text[0] = '\0';
-        answer[0] = '\0';
-    }
+    char *text = state == STT_RECORD_DONE ? text_copy(s_record.text) : NULL;
+    char *answer = state == STT_RECORD_DONE ? text_copy(s_pipeline.answer) : NULL;
     (void)xSemaphoreGive(s_record_lock);
+
     if (state == STT_RECORD_DONE) {
+        if (text == NULL || answer == NULL) {
+            text_release(&text);
+            text_release(&answer);
+            return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+        }
         const size_t text_length = strlen(text);
         const size_t answer_length = strlen(answer);
+        if (text_length > (SIZE_MAX - 1U) / 6U ||
+            answer_length > (SIZE_MAX - 1U) / 6U) {
+            text_release(&text);
+            text_release(&answer);
+            return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
+        }
         const size_t escaped_size = text_length * 6U + 1U;
         const size_t answer_escaped_size = answer_length * 6U + 1U;
+        const size_t response_size = escaped_size + answer_escaped_size + 320U;
         char *escaped = (char *)malloc(escaped_size);
         char *answer_escaped = (char *)malloc(answer_escaped_size);
-        const size_t response_size = escaped_size + answer_escaped_size + 320U;
         char *response = (char *)malloc(response_size);
         if (escaped == NULL || answer_escaped == NULL || response == NULL) {
             free(escaped);
             free(answer_escaped);
             free(response);
-            memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-            memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
-            free(text);
-            free(answer);
+            text_release(&text);
+            text_release(&answer);
             return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
         }
         const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size) &&
                                 ykv_json_escape(answer, answer_escaped,
                                                 answer_escaped_size);
-        memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-        memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
-        free(text);
-        free(answer);
+        text_release(&text);
+        text_release(&answer);
         if (!escaped_ok) {
             free(escaped);
             free(answer_escaped);
             free(response);
             return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
         }
-        if (pipeline.state == PIPELINE_LLM || pipeline.state == PIPELINE_TTS) {
+        if (pipeline_state == PIPELINE_LLM || pipeline_state == PIPELINE_TTS) {
             (void)snprintf(response, response_size,
                            "{\"state\":\"pipeline\",\"ok\":true,\"stage\":\"%s\","
                            "\"status\":%d,\"ms\":%u,\"text\":\"%s\",\"answer\":\"%s\","
                            "\"thinking\":%s,\"think_level\":%u}",
-                           pipeline_state_name(pipeline.state), upstream_status,
+                           pipeline_state_name(pipeline_state), upstream_status,
                            captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped,
                            thinking ? "true" : "false", think_level);
-        } else if (pipeline.state == PIPELINE_FAILED) {
-            const char *stage_name = pipeline.failed_at == PIPELINE_LLM
+        } else if (pipeline_state == PIPELINE_FAILED) {
+            const char *stage_name = failed_at == PIPELINE_LLM
                 ? "llm" : "tts";
             (void)snprintf(response, response_size,
                            "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\","
                            "\"stage\":\"%s\",\"status\":%d,\"ms\":%u,\"text\":\"%s\","
                            "\"answer\":\"%s\"}",
-                           pipeline.error != NULL ? pipeline.error : "request_failed",
-                           stage_name, pipeline.error_status,
+                           pipeline_error != NULL ? pipeline_error : "request_failed",
+                           stage_name, error_status,
                            captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped);
         } else {
             (void)snprintf(response, response_size,
@@ -1567,8 +1617,8 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
                            "\"text\":\"%s\",\"answer\":\"%s\",\"llm_status\":%d,"
                            "\"tts_status\":%d,\"bytes\":%u,\"samples\":%u}",
                            upstream_status, captured / STT_RECORD_BYTES_PER_MS,
-                           escaped, answer_escaped, pipeline.llm_status,
-                           pipeline.tts_status, pipeline.bytes, pipeline.samples);
+                           escaped, answer_escaped, llm_status,
+                           tts_status, bytes, samples);
         }
         const esp_err_t sent = send_json(request, "200 OK", response);
         memset(escaped, 0, escaped_size);
@@ -1579,10 +1629,6 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
         free(response);
         return sent;
     }
-    memset(text, 0, APP_CONFIG_TEXT_MAX + 1U);
-    memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
-    free(text);
-    free(answer);
     char json[256];
     if (state == STT_RECORD_FAILED) {
         (void)snprintf(json, sizeof(json),
@@ -1768,7 +1814,8 @@ static void pipeline_run(char *transcript)
     const bool allow = current_allow_insecure();
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    char *answer = (char *)malloc(APP_CONFIG_TEXT_MAX + 1U);
+    const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;
+    char *answer = (char *)malloc(answer_size);
     if (config == NULL || answer == NULL) {
         free(config);
         free(answer);
@@ -1794,7 +1841,7 @@ static void pipeline_run(char *transcript)
         failed_stage = PIPELINE_LLM;
     } else {
         const esp_err_t result = ykv_llm_test_chat(
-            config, allow, transcript, answer, APP_CONFIG_TEXT_MAX + 1U,
+            config, allow, transcript, answer, answer_size,
             &llm_status);
         if (result != ESP_OK) {
             error = result == ESP_ERR_NO_MEM ? "memory"
@@ -1809,23 +1856,33 @@ static void pipeline_run(char *transcript)
     ykv_llm_test_wipe(config);
     if (failed_stage != PIPELINE_IDLE) {
         free(config);
+        memset(answer, 0, answer_size);
         free(answer);
         pipeline_fail(failed_stage, error, error_status);
         return;
     }
+    bool answer_published = false;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    {
-        const size_t length = strlen(answer);
-        memcpy(s_pipeline.answer, answer, length + 1U);
+    answer_published = text_set(&s_pipeline.answer, answer, strlen(answer));
+    if (answer_published) {
+        s_pipeline.llm_status = llm_status;
+        s_pipeline.state = PIPELINE_TTS;
     }
-    s_pipeline.llm_status = llm_status;
-    s_pipeline.state = PIPELINE_TTS;
     (void)xSemaphoreGive(s_record_lock);
+    if (!answer_published) {
+        ykv_llm_test_wipe(config);
+        free(config);
+        memset(answer, 0, answer_size);
+        free(answer);
+        pipeline_fail(PIPELINE_LLM, "memory", 0);
+        return;
+    }
     uart_bridge_logf("PIPE: llm done status=%d chars=%u", llm_status,
                      (unsigned)strlen(answer));
 
     /* TTS stage. The streamed WAV has 0xFFFFFFFF RIFF/data sizes and is
      * decoded incrementally straight into the Voice HAT. */
+    ykv_llm_test_wipe(config);
     ykv_llm_test_defaults(config);
     pipeline_decode_t decode;
     memset(&decode, 0, sizeof(decode));
@@ -1880,7 +1937,7 @@ static void pipeline_run(char *transcript)
     }
     ykv_llm_test_wipe(config);
     free(config);
-    memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
+    memset(answer, 0, answer_size);
     free(answer);
     if (tts_ran) {
         uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",

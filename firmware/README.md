@@ -18,8 +18,10 @@ blocked**.
 
 - Boot stages: no valid Wi-Fi config opens the open `yankivo-setup` AP and portal; a Wi-Fi-ready
   config whose `appcfg` generation is unverified starts APSTA validation (AP remains open while
-  the STA join is attempted); a verified config boots STA-only.
-- The portal first accepts only the strict Wi-Fi object via `POST /api/wifi` (a staged schema-3
+  the STA join is attempted); a verified config boots STA-only. A pre-schema-4 `appcfg` never
+  loads and is never migrated; the first authorized provisioning save replaces the incompatible
+  namespace with a fresh schema-4 generation 1 (corrupt current-schema records still fail closed).
+- The portal first accepts only the strict Wi-Fi object via `POST /api/wifi` (a staged schema-4
   record with `complete=false`). After the Wi-Fi join is verified and the AP closes, the portal
   over STA accepts the full settings form via `POST /api/config`. `GET /api/config` reports
   `wifi_ready`, `complete` and missing fields without secrets.
@@ -60,7 +62,9 @@ blocked**.
   endpoint (base URL, model, voice id, timeout, up to 8 custom headers such as `Authorization`)
   stored as plaintext JSON under the `appcfg` namespace key `ttstest` (erased by factory reset;
   GET returns header names only, never values). `POST /api/tts-test/request` accepts the same
-  `{"input":"..."}` envelope (up to 2048 chars, enough for a full LLM answer), calls
+  `{"input":"..."}` envelope with no fixed character cap (bounded only by the 16 KiB request
+  body/heap budget; longer text is spoken in ~180-scalar sentence/word pieces with no piece-count
+  cap), calls
   `{base_url}/audio/speech` with custom headers and CA validation, and streams the chunked WAV
   response incrementally through `httpd_resp_send_chunk` without retaining the full audio in
   RAM. A non-2xx upstream status is `upstream_status`; a 2xx body that does not begin with a
@@ -174,7 +178,7 @@ blocked**.
   `192.168.4.1` and option 114 `http://192.168.4.1/`; the UDP/53 responder returns A
   `192.168.4.1` and NOERROR/NODATA for other IN types so dual-stack resolvers do not stall.
 - Device boot smoke (2026-12-16, COM7): after flash/reset, boot reaches `app_main`, logs
-  `No committed schema-3 configuration; opening setup AP` and `Setup AP ready at
+  `No committed schema-4 configuration; opening setup AP` and `Setup AP ready at
   http://192.168.4.1`; a Windows WLAN scan lists open SSID `yankivo-setup`. `audio_init()`
   currently returns `ESP_ERR_NO_MEM` (257) because its 192044-byte contiguous arena exceeds the
   largest internal free block (131072 bytes), so the portal starts without turn/wake; the portal

@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define APP_CONFIG_SCHEMA_VERSION 3U
+#define APP_CONFIG_SCHEMA_VERSION 4U
 #define APP_CONFIG_BASE_URL_MAX 192U
 #define APP_CONFIG_MODEL_ID_MAX 64U
 #define APP_CONFIG_VOICE_ID_MAX 64U
@@ -30,8 +30,6 @@ extern "C" {
 #define APP_CONFIG_STT_UPLOAD_MAX 192044U
 #define APP_CONFIG_STT_UPLOAD_DEFAULT APP_CONFIG_STT_UPLOAD_MAX
 #define APP_CONFIG_STT_UPLOAD_STEP 320U
-#define APP_CONFIG_TEXT_MAX 2048U
-#define APP_CONFIG_TEXT_DEFAULT 1000U
 #define APP_CONFIG_MISSING_MAX 192U
 #define APP_CONFIG_POST_MAX 7680U
 
@@ -61,10 +59,8 @@ typedef struct {
     char language[APP_CONFIG_LANGUAGE_MAX + 1U];
     uint32_t stt_max_upload_bytes;
     ykv_service_config_t llm;
-    uint16_t llm_max_chars;
     ykv_service_config_t tts;
     char voice_id[APP_CONFIG_VOICE_ID_MAX + 1U];
-    uint16_t tts_max_chars;
     uint16_t tts_speed_x100;
 } ykv_app_config_t;
 

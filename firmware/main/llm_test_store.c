@@ -29,6 +29,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
 {
     if (error != NULL) *error = NULL;
     if (key == NULL || config == NULL) return YKV_LLM_TEST_STORE_IO;
+    ykv_llm_test_wipe(config);
     ykv_llm_test_defaults(config);
     nvs_handle_t handle;
     esp_err_t opened = open_store(&handle, NVS_READONLY);
@@ -63,31 +64,24 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
     size_t actual = length;
     result = nvs_get_blob(handle, key, blob, &actual);
     nvs_close(handle);
-    ykv_llm_test_config_t *candidate =
-        (ykv_llm_test_config_t *)malloc(sizeof(*candidate));
-    if (candidate == NULL) {
-        wipe(blob, length);
-        free(blob);
-        if (error != NULL) *error = "memory";
-        return YKV_LLM_TEST_STORE_MEMORY;
-    }
+    ykv_llm_test_config_t loaded;
+    ykv_llm_test_defaults(&loaded);
     ykv_config_input_error_t input_error = {0};
     const bool parsed = result == ESP_OK && actual == length &&
-        ykv_llm_test_apply_json(config, blob, length, true, candidate, &input_error) ==
+        ykv_llm_test_apply_json(&loaded, blob, length, true, &loaded, &input_error) ==
             YKV_CONFIG_INPUT_OK &&
-        ykv_llm_test_config_valid(candidate, true);
+        ykv_llm_test_config_valid(&loaded, true);
     wipe(blob, length);
     free(blob);
     if (!parsed) {
-        ykv_llm_test_wipe(candidate);
-        free(candidate);
+        ykv_llm_test_wipe(&loaded);
+        ykv_llm_test_wipe(config);
         ykv_llm_test_defaults(config);
         if (error != NULL) *error = "bad_schema";
         return YKV_LLM_TEST_STORE_BAD_SCHEMA;
     }
-    *config = *candidate;
-    ykv_llm_test_wipe(candidate);
-    free(candidate);
+    ykv_llm_test_wipe(config);
+    *config = loaded;
     return YKV_LLM_TEST_STORE_OK;
 }
 
@@ -99,12 +93,18 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save_key(
         if (error != NULL) *error = "invalid";
         return YKV_LLM_TEST_STORE_IO;
     }
-    char *json = (char *)malloc(YKV_LLM_TEST_JSON_MAX);
+    const size_t size = ykv_llm_test_json_size(config, false);
+    if (size == 0U || size > YKV_LLM_TEST_JSON_MAX) {
+        if (error != NULL) *error = "too_large";
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    char *json = (char *)malloc(size);
     if (json == NULL) {
         if (error != NULL) *error = "memory";
         return YKV_LLM_TEST_STORE_MEMORY;
     }
-    if (!ykv_llm_test_encode_json(config, json, YKV_LLM_TEST_JSON_MAX)) {
+    if (!ykv_llm_test_encode_json(config, json, size)) {
+        wipe(json, size);
         free(json);
         if (error != NULL) *error = "serialization";
         return YKV_LLM_TEST_STORE_IO;
@@ -112,7 +112,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save_key(
     nvs_handle_t handle;
     esp_err_t opened = open_store(&handle, NVS_READWRITE);
     if (opened != ESP_OK) {
-        wipe(json, YKV_LLM_TEST_JSON_MAX);
+        wipe(json, size);
         free(json);
         if (error != NULL) *error = "store_open";
         return YKV_LLM_TEST_STORE_IO;
@@ -120,7 +120,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save_key(
     esp_err_t result = nvs_set_blob(handle, key, json, strlen(json));
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
-    wipe(json, YKV_LLM_TEST_JSON_MAX);
+    wipe(json, size);
     free(json);
     if (result != ESP_OK) {
         if (error != NULL) *error = "store_write";

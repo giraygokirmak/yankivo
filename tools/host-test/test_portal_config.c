@@ -277,8 +277,9 @@ static void test_numeric_bounds(void)
     const char *bad[] = {
         "{\"stt\":{\"timeout_s\":0}}",
         "{\"stt\":{\"timeout_s\":121}}",
-        "{\"llm\":{\"max_chars\":0}}",
-        "{\"llm\":{\"max_chars\":2049}}",
+        /* Character caps were removed; these unknown fields must be rejected. */
+        "{\"llm\":{\"max_chars\":1}}",
+        "{\"tts\":{\"max_chars\":1}}",
         "{\"tts\":{\"speed\":49}}",
         "{\"tts\":{\"speed\":201}}",
         "{\"stt\":{\"max_upload_bytes\":1048577}}",
@@ -289,11 +290,13 @@ static void test_numeric_bounds(void)
                               ykv_app_config_apply_json(&current, bad[i], strlen(bad[i]),
                                                         &candidate, &error));
     }
-    apply_ok(&current, "{\"stt\":{\"timeout_s\":1},\"llm\":{\"max_chars\":2048},"
-             "\"tts\":{\"speed\":50}}", &candidate);
+    apply_ok(&current, "{\"stt\":{\"timeout_s\":1},\"tts\":{\"speed\":50}}",
+             &candidate);
     TEST_ASSERT_EQUAL_UINT16(1, candidate.stt.timeout_s);
-    TEST_ASSERT_EQUAL_UINT16(2048, candidate.llm_max_chars);
     TEST_ASSERT_EQUAL_UINT16(50, candidate.tts_speed_x100);
+    /* The authoritative schema is version 4 (character-cap fields removed). */
+    TEST_ASSERT_EQUAL_UINT32(4U, APP_CONFIG_SCHEMA_VERSION);
+    TEST_ASSERT_EQUAL_UINT32(4U, candidate.version);
 }
 
 static void test_body_limits_and_no_error_pointer(void)

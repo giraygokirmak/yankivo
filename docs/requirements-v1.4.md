@@ -70,7 +70,7 @@ not alternative implementations:
 | v1.3 server environment and Python client | Environment-held settings and `OpenAI()` client | Settings come from NVS; HTTPS is implemented by the device. No SDK runtime is required. |
 | v1.3 server-held secrets | Keys exist only on the server | Device-held plaintext NVS secrets remain an accepted physical-exposure risk in §6. No encryption is claimed. |
 | v1.4 direct OpenClaw Gateway | `oc.base_url` + agent/conversation identity; gateway may own multi-turn context | Retired in full. Direct stateless `/chat/completions` uses only `llm.*`; no conversation ID, agent, gateway session or history is allowed. |
-| v1.4 legacy configuration fields | Individual versioned NVS keys including `cfg.version`, `oc.api_key`, `stt.api_key`, `tts.api_key` | Retired. Physical format is schema-2 opaque `appcfg`; independent `stt/tts/llm.authorization_value` fields and atomic generations apply below. |
+| v1.4 legacy configuration fields | Individual versioned NVS keys including `cfg.version`, `oc.api_key`, `stt.api_key`, `tts.api_key` | Retired. Physical format is schema-4 opaque `appcfg`; independent `stt/tts/llm.authorization_value` fields and atomic generations apply below. |
 | v1.4 old-schema migration and headers | Migrate `oc.*`; retain no-legacy-header rule by renaming it | Retired. Old or unknown configurations fail closed. `YKV-OC-005` is not a header-translation rule to rename. |
 
 The complete new requirements supersede all active v1.4 clauses where wording differs. Old
@@ -151,12 +151,12 @@ mandatory. Criteria are written so a test can fail them.
 | YKV-NET-004 | mDNS failure has a documented fallback (device IP shown in diagnostics/serial, and status indication). | H2a | Test with mDNS blocked still yields a reachable portal. |
 | YKV-NET-005 | A conversation turn never starts while the STA link is down. | H4 | Disconnect during idle leaves device idle; no provider request is attempted. |
 
-### 4.5 Configuration model (NVS physical schema 2)
+### 4.5 Configuration model (NVS physical schema 4)
 
 NVS is the persistent authoritative source. The device has no compiled defaults for any value
 marked **required**. Missing or invalid required values fail closed and are reported in the portal.
 
-#### Physical NVS layout: schema 2
+#### Physical NVS layout: schema 4
 
 There is exactly one NVS namespace-owned binary value for each generation slot, not separately
 persisted public `cfg.*` fields. All logical dot-separated names below are fields decoded inside
@@ -164,9 +164,9 @@ that opaque blob; they are not NVS string keys.
 
 | NVS namespace | NVS key | Type | Meaning |
 |---|---|---|---|
-| `appcfg` | `submitted` | binary blob | Last completely written candidate, including an internal schema marker = 2 and `generation` u32. |
-| `appcfg` | `active` | binary blob | Last committed complete configuration, including schema = 2 and the same `generation` as its commit record. |
-| `appcfg` | `meta` | binary metadata | `schema` u16 = 2, `active_generation` u32, `pending_generation` u32, `commit_marker` u32 and protected lengths/integrity metadata. Implementation records the exact fixed-width encoding and integrity algorithm before implementation. |
+| `appcfg` | `submitted` | binary blob | Last completely written candidate, including an internal schema marker = 4 and `generation` u32. |
+| `appcfg` | `active` | binary blob | Last committed complete configuration, including schema = 4 and the same `generation` as its commit record. |
+| `appcfg` | `meta` | binary metadata | `schema` u16 = 4, `active_generation` u32, `pending_generation` u32, `commit_marker` u32 and protected lengths/integrity metadata. Implementation records the exact fixed-width encoding and integrity algorithm before implementation. |
 
 A submit validates and writes the entire `submitted` blob and its integrity metadata before
 recording `pending_generation`. Commit then copies/activates exactly that complete generation into
@@ -177,11 +177,14 @@ active generation or fails closed: no partly decoded candidate or default substi
 Generation comparison uses explicit u32 serial arithmetic including wrap handling; there is no
 assumption that a larger wrapped integer is newer. A factory reset erases both blobs and metadata.
 
-No deployment with an older schema exists in this project and no migration is required or supplied.
-A schema-1/unknown `appcfg`, any old individual NVS configuration including retired `oc.*`, and any
-unknown version are rejected, not migrated. This explicitly prevents reuse of old gateway secrets.
+No migration is supplied. A schema-1/2/3 or unknown `appcfg`, any old individual NVS configuration
+including retired `oc.*`, and any unknown version are rejected at boot and never decoded, migrated
+or reused. This explicitly prevents reuse of old gateway secrets. An explicit authorized
+first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh
+schema-4 generation 1 so an upgraded device can provision Wi-Fi again; corrupt current-schema
+records still fail closed and are never silently overwritten.
 
-| Logical field inside appcfg schema 2 | Type | Required | Meaning |
+| Logical field inside appcfg schema 4 | Type | Required | Meaning |
 |---|---|---|---|
 | `wifi.ssid` | string <=32 bytes | yes | Station SSID. |
 | `wifi.password_value` | secret string <=64 bytes | yes* | Separate Wi-Fi password; public `wifi.password` JSON `null` clears it for open Wi-Fi; missing/empty string retains it. Never returned by GET. |
@@ -196,15 +199,22 @@ unknown version are rejected, not migrated. This explicitly prevents reuse of ol
 | `tts.model_id` | string <=64 bytes | yes | Value sent as `model`. |
 | `tts.voice_id` | string <=64 bytes | yes | Value sent as `voice`. |
 | `tts.authorization_value` | secret string <=192 bytes | yes | Complete retained HTTP `Authorization` header value; NVS-only write-only logical field. |
-| `tts.max_chars` | u16 | no | Input text cap. |
 | `tts.speed` | u16 (x100) | no | Playback speed factor. |
 | `tts.timeout_s` | u16 | no | Request timeout. |
 | `llm.base_url` | string <=192 bytes | yes | Independently configured absolute HTTPS origin plus exactly `/v1`; no trailing slash. |
 | `llm.model_id` | string <=64 bytes | yes | Exact outbound `model` value; no default model, agent or chat identity. |
 | `llm.authorization_value` | secret string <=192 bytes | yes | Complete retained HTTP `Authorization` header value; NVS-only write-only logical field. |
 | `llm.timeout_s` | u16 1..120; default 30 | no | Whole-request timeout including DNS, connect/TLS, send and response receive. |
-| `llm.max_chars` | u16 1..2048; default 1000 | no | Maximum accepted decoded answer UTF-8 Unicode scalar values, as frozen below. It is not a request-transcript input limit. |
 | `sys.log_level` | u8 | no | Must never enable secret or conversation-content logging. |
+
+There are no `llm.max_chars` or `tts.max_chars` fields in schema 4. Text limits are derived
+only from device memory, HTTP, NVS and heap budgets, not from arbitrary character counts:
+system prompt, transcript, answer and TTS input have no fixed character cap. Persisted optional
+test records (`llmtest`/`ttstest`/`stttest`) are bounded by the NVS/JSON budget
+(`YKV_LLM_TEST_JSON_MAX` = 12 KiB, three 4 KiB NVS pages), prompt/config POST bodies by
+`YKV_LLM_TEST_REQUEST_BODY_MAX` = 16 KiB, LLM/TTS/STT responses/requests by
+`YKV_HTTP_RESPONSE_MAX` (16 KiB) or the measured heap budget, and TTS input is spoken in
+sentence/word-boundary ~180-scalar provider pieces with no piece-count cap.
 
 #### Base URL and portal secret-input rules
 
@@ -253,11 +263,11 @@ Rules:
 
 | ID | Requirement | Acceptance criterion |
 |---|---|---|
-| YKV-CFG-001 | All runtime configuration is decoded from a valid schema-2 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Repository and binary string audit finds none; only logical field names and approved placeholders appear. |
+| YKV-CFG-001 | All runtime configuration is decoded from a valid schema-4 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Repository and binary string audit finds none; only logical field names and approved placeholders appear. |
 | YKV-CFG-002 | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Boot with a required secret removed shows the field name and stays in a safe state. |
-| YKV-CFG-003 | Schema-2 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. |
+| YKV-CFG-003 | Schema-4 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. |
 | YKV-CFG-004 | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Exact grammar, duplicate/other headers, ASCII/bounds, no-echo/readback and all retain/password-clear cases pass. |
-| YKV-CFG-005 | Schema changes use schema 2 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. | Unknown/old submitted and active data are rejected without silently migrating or entering a turn. |
+| YKV-CFG-005 | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; an explicit authorized provisioning save replaces an incompatible-schema namespace with fresh schema-4 generation 1, while corrupt schema-4 records fail closed. |
 
 ### 4.6 Security posture and accepted risks
 
@@ -302,7 +312,7 @@ Rules:
 |---|---|---|---|
 | YKV-TTS-001 | TTS is called directly at `{tts.base_url}/audio/speech` over HTTPS. | H4 | Request observed at the configured host; no intermediate service. |
 | YKV-TTS-002 | Request fields: `model`, `voice`, `input`, `response_format=wav`, `speed`. Model and voice come from NVS. | H4 | Mock endpoint validates the JSON body. |
-| YKV-TTS-003 | Input text is capped by `tts.max_chars`; longer text is split at sentence boundaries or truncated by a documented policy. | H4 | Long-text test shows the chosen policy. |
+| YKV-TTS-003 | Input text has no fixed character cap; it is split at sentence/word boundaries into ~180-scalar pieces for the upstream provider with no piece-count cap, and limited only by the request/heap budget. | H4 | Long-text test shows complete concatenated playback with no truncation. |
 | YKV-TTS-004 | Only WAV output is accepted. Compressed formats are not supported in Phase 1. | H4 | Non-WAV response is rejected with a clear error. |
 | YKV-TTS-005 | WAV `fmt ` and `data` chunks are validated before playback; malformed or truncated audio is rejected. | H4 | Corrupt-header and truncated-body tests fail cleanly. |
 | YKV-TTS-006 | Playback is streamed: audio is consumed and played in bounded chunks, not buffered as a whole response. | H4 | Peak heap during playback stays within the H2c budget. |
@@ -315,62 +325,47 @@ Rules:
 | ID | Requirement | Phase | Acceptance criterion |
 |---|---|---|---|
 | YKV-LLM001 | The device calls only `{llm.base_url}/chat/completions` directly over validated HTTPS. It sends the exact retained `llm.authorization_value` as the sole `Authorization` header value, with no other custom authentication/session/gateway header and no credential in URL/body. | H4 | Sanitized header-name/body audit proves exact path, retained-value use without transformation, no additional auth identity and no intermediate service. |
-| YKV-LLM002 | Request and response are bounded non-streaming JSON using the frozen envelope below, transcript cap 1,330 Unicode scalar values, request body <=8,192 B and mechanical response-body cap 16,384 B. Response Content-Type must be JSON and `choices[0].message.content` a nonempty string within `llm.max_chars`. Wrong Content-Type, empty or multi-element `choices`, wrong shapes/types, malformed JSON, streaming, truncation, oversized content or responses exceeding the cap are rejected; no partial answer reaches TTS. | H4 | Planned host parser and device mock cases distinguish parse acceptance from truncation/cap rejection for each listed invalid shape. |
+| YKV-LLM002 | Request and response are bounded non-streaming JSON using the frozen envelope below, with buffers sized dynamically from the request/heap budget (no fixed transcript character cap) and a mechanical 16,384 B complete response-body input cap. Response Content-Type must be JSON and `choices[0].message.content` a nonempty string with no fixed character cap. Wrong Content-Type, empty or multi-element `choices`, wrong shapes/types, malformed JSON, streaming, truncation, oversized content or responses exceeding the cap are rejected; no partial answer reaches TTS. | H4 | Host parser and device mock cases distinguish parse acceptance from truncation/cap rejection for each listed invalid shape. |
 | YKV-LLM003 | Outbound `model` is exactly `llm.model_id`; there is no compiled/default model, agent, chat identity, conversation ID, automatic model discovery or `/models` call. | H4 | Request/config audit shows only configured `model`; no management request or fallback identity. |
 | YKV-LLM004 | No tools, tool choices, function calls or execution are requested or performed. Tool-related messages and replies (`tool_calls`, tool/function messages, finish reasons requiring a tool, or non-text tool JSON) are rejected, never treated as an answer. | H4 | Tool-shaped request/response fixtures are rejected without tool execution or TTS text forwarding. |
 | YKV-LLM005 | Cancellation closes the existing HTTP socket, releases request resources and starts no second HTTP cancellation or replacement request. | H4 | Cancel test shows one request/socket close and no subsequent request for that turn; next turn can use a fresh socket. |
-| YKV-LLM006 | Each request carries text only: current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no system/assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | Body audit finds exactly the frozen fields, one current user message and no foreign configuration or secret. |
+| YKV-LLM006 | Each request carries text only: the saved optional `system_prompt` as the leading `role=system` message (omitted when empty) followed by current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | Body audit finds the frozen fields, optional system message, one current user message and no foreign configuration or secret. |
 | YKV-LLM007 | Upstream connect/read/overall timeout, HTTP status error, TLS failure, disconnect or response validation failure ends the turn safely with an error indication and idle/recoverable state; the next valid turn works. | H4 | Controlled fault matrix shows bounded failure, no hang/reboot/amplifier enable/partial TTS and next-turn recovery. |
 | YKV-LLM008 | No transcript, answer or request history is persisted on the device or sent in later turns. Each request is stateless and contains current transcript only; no remote conversation context or service-side memory is assumed or claimed. | H4 | Consecutive-turn sanitized request comparison and NVS/RAM review show no transcript/answer history or conversation identifier and no history-dependent second body. |
 | YKV-LLM009 | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. |
 
-The frozen LLM request is a UTF-8 JSON object with exactly `model` (from `llm.model_id`),
-`messages` (one object exactly `{"role":"user","content":<current STT text>}`) and
-`stream:false`. **OpenAI SDK compatible is this HTTP envelope only, not an SDK runtime requirement.**
-Outbound headers are HTTP framing/TLS essentials as needed, `Content-Type: application/json`,
-optional `Accept: application/json`, and exactly the configured `Authorization` value. SDK-specific,
-agent, conversation, gateway session, and arbitrary custom authentication headers are prohibited.
+The frozen LLM request is a UTF-8 JSON object with `model` (from `llm.model_id`),
+`messages` (an optional `{"role":"system","content":<saved system_prompt>}` first message when
+the saved prompt is non-empty, followed by exactly one
+`{"role":"user","content":<current STT text>}` message) and `stream:false`. **OpenAI SDK
+compatible is this HTTP envelope only, not an SDK runtime requirement.** Outbound headers are HTTP
+framing/TLS essentials as needed, `Content-Type: application/json`, optional `Accept:
+application/json`, and exactly the configured `Authorization` value. SDK-specific, agent,
+conversation, gateway session, and arbitrary custom authentication headers are prohibited.
 
-The **mechanical response-byte cap is 16,384 bytes for the entire HTTP response body**. A declared
-`Content-Length` above the cap, cumulative received bytes above the cap, EOF before complete JSON,
-declared-length mismatch, premature termination or any truncation is a parse failure. The device may
-receive a bounded chunked body but never treats streaming SSE/chat events as a response. This cap is
-a frozen parser/input bound, **not a measured memory claim** about WROOM capacity.
+The **mechanical response-byte cap is 16,384 bytes (`YKV_HTTP_RESPONSE_MAX`) for the entire HTTP
+response body**. A declared `Content-Length` above the cap, cumulative received bytes above the cap,
+EOF before complete JSON, declared-length mismatch, premature termination or any truncation is a
+parse failure. The device may receive a bounded chunked body but never treats streaming SSE/chat
+events as a response. This cap is a frozen parser/input bound, **not a measured memory claim** about
+WROOM capacity.
 
-The frozen LLM request-allocation budget is **7,680 bytes** and the response-allocation budget is
-**8,192 bytes**, each a design ceiling rather than measured available RAM. Bounded streaming receipt
-and parsing must reconcile the 16,384-byte mechanical input cap with this response allocation instead
-of implying a 16,384-byte contiguous allocation; H2c must document and measure actual allocations and
-headroom before integration closure.
-
-For the request bound, the entire serialized request body must be **at most 8,192 bytes**, checked
-before networking; local over-cap requests are rejected rather than truncated into JSON. The
-configured `llm.model_id` may be up to 64 ASCII bytes (maximum six-byte JSON escape expansion each).
-The current transcript is capped at **1,330 UTF-8 Unicode scalar values** before serialization, with
-invalid UTF-8 rejected. JSON escapes control characters and quote/backslash as required; ordinary
-UTF-8 is preserved, never gratuitously converted to `\uXXXX`. This permits worst-case 1,330 x 4-byte
-transcript input (5,320 bytes) plus six-byte escapes for four control/quote/backslash bytes
-(5,320 - 4 + 24 = 5,340 bytes), a 384-byte escaped model and a sub-100-byte fixed envelope within
-8,448 bytes. If the transcript consists entirely of 2,048 or fewer ASCII characters, full six-byte
-escape expansion also remains below 8,192 bytes. All other combinations are checked against the hard
-8,192-byte serialized body limit; `llm.max_chars` applies to accepted response content only. Even at
-2,048, conservative four-byte answer content is 8,192 bytes before the smaller JSON response envelope,
-so its full body remains below the 16,384-byte response cap.
-
-The serializer uses bounded incremental escaping within the 7,680-byte request working/allocation
-ceiling; it cannot stage a full worst-case escaped body in that budget and rejects if its allocation
-or serialized body bound is exceeded. The frozen response working/allocation budget is **8,192 bytes**
-and must reconcile the 16,384-byte complete-input cap through bounded receipt/parsing without implying
-a 16,384-byte contiguous allocation. H2c must document and measure actual allocations and headroom.
-These numeric limits are mechanical design constraints only, not measured WROOM heap capacity, safe
-simultaneous allocations or actual request/response memory behavior.
+Text paths have **no fixed character limit** in schema 4. Serialized LLM/TTS request buffers are
+sized dynamically per request from the actual content length plus the JSON envelope
+(`ykv_json_llm_request_size`/`ykv_json_tts_request_size`), and local requests that do not fit the
+allocation/heap budget are rejected rather than truncated into JSON; ordinary UTF-8 is preserved and
+only required control/quote/backslash characters are escaped. The saved system prompt and the
+current transcript are bounded only by their storage/request/heap budget (system prompt persisted
+inside the 12 KiB NVS/JSON `llmtest` budget; request bodies at most 16 KiB by
+`YKV_LLM_TEST_REQUEST_BODY_MAX`). H2c must still measure actual allocations and headroom.
 
 A success response must have JSON Content-Type (`application/json` with optional parameters or a
 standards-compliant structured `+json` type), a top-level object with exactly a one-element `choices`
 array, `choices[0]` an object with object `message`, and `choices[0].message.content` a JSON **string**.
 Null, numeric, array/object, missing/empty/whitespace content, extra `choices` entries and tool-related
-fields are rejected. Content longer than `llm.max_chars` is rejected rather than truncated. Unknown
-non-tool metadata is ignored within the byte bound. Complete bounded parsing precedes any TTS call.
+fields are rejected. Content is rejected rather than truncated when it exceeds the mechanical response
+byte cap, not an arbitrary character cap. Unknown non-tool metadata is ignored within the byte bound.
+Complete bounded parsing precedes any TTS call.
 
 ### 4.11 WakeWord
 
@@ -490,7 +485,7 @@ No total is promised. Any later commitment requires a measured run and sponsor a
 | Capture ring | 12 s target = 384 000 B at 16 kHz mono s16le; placement measured |
 | Concurrent external TLS | 3 maximum, sequential only |
 | TTS playback | bounded chunks; no whole-response buffering |
-| LLM HTTP | request working allocation <=7,680 B; response working allocation <=8,192 B; serialized request body <=8,192 B; complete response-body input cap 16,384 B; all design caps unmeasured |
+| LLM HTTP | request buffers sized dynamically per request from the heap budget; complete response-body input cap 16,384 B (`YKV_HTTP_RESPONSE_MAX`); no fixed character caps; memory headroom unmeasured |
 | Wake model arena | measured at H3b |
 | Heap floor | recorded per turn and over soak |
 
@@ -568,5 +563,5 @@ Phase 1 is done when:
 
 Any change to a `YKV-*` requirement, a gate, an accepted risk, or the out-of-scope list
 requires a sponsor decision recorded in this document with a new **appcfg schema** note when it
-affects persisted configuration. The v1.5 configuration change is schema 2; unknown/older schemas
+affects persisted configuration. The v1.5 configuration change is schema 4; unknown/older schemas
 are rejected, not migrated.

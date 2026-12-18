@@ -70,31 +70,32 @@ static esp_err_t execute(void)
     }
     ykv_wav_write_header(s_pcm, (uint32_t)bytes);
     publish_state(TURN_STT, ESP_OK);
-    char *text = (char *)malloc(YKV_STT_TEXT_MAX + 1U);
-    char *answer = (char *)malloc(YKV_LLM_TEXT_MAX + 1U);
+    const size_t text_size = YKV_HTTP_RESPONSE_MAX + 1U;
+    char *text = (char *)malloc(text_size);
+    char *answer = (char *)malloc(text_size);
     if (text == NULL || answer == NULL) {
         free(text);
         free(answer);
         return ESP_ERR_NO_MEM;
     }
     result = ykv_direct_transcribe(s_config, s_pcm, bytes + YKV_WAV_HEADER_BYTES,
-                                   text, YKV_STT_TEXT_MAX + 1U);
+                                   text, text_size);
     if (result == ESP_OK) {
-        memset(answer, 0, YKV_LLM_TEXT_MAX + 1U);
+        memset(answer, 0, text_size);
         publish_state(TURN_LLM, ESP_OK);
         /* The optional system prompt saved with the LLM test record applies
          * to every LLM request, including this product turn path. */
         ykv_llm_test_config_t *llm_record =
             (ykv_llm_test_config_t *)malloc(sizeof(*llm_record));
-        const char *system_prompt = NULL;
+        const char *system_prompt = "";
         if (llm_record != NULL) {
             ykv_llm_test_defaults(llm_record);
             if (ykv_llm_test_store_load(llm_record, NULL) == YKV_LLM_TEST_STORE_OK) {
-                system_prompt = llm_record->system_prompt;
+                system_prompt = ykv_llm_test_system_prompt(llm_record);
             }
         }
         result = ykv_direct_chat(s_config, system_prompt, text, answer,
-                                 YKV_LLM_TEXT_MAX + 1U);
+                                 text_size);
         if (llm_record != NULL) {
             ykv_llm_test_wipe(llm_record);
             free(llm_record);
@@ -105,8 +106,8 @@ static esp_err_t execute(void)
         result = ykv_direct_speak(s_config, answer, start, write, finish, NULL);
     }
     if (result != ESP_OK) (void)audio_playback_finish();
-    memset(text, 0, YKV_STT_TEXT_MAX + 1U);
-    memset(answer, 0, YKV_LLM_TEXT_MAX + 1U);
+    memset(text, 0, text_size);
+    memset(answer, 0, text_size);
     free(text);
     free(answer);
     if (result == ESP_OK) publish_state(TURN_PLAY, ESP_OK);

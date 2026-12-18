@@ -169,8 +169,45 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-test\""));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-system\""));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-input\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-input\""));
     TEST_ASSERT_NOT_NULL(strstr(html, "system_prompt"));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-response\""));
+    /* System/user/TTS text controls have no arbitrary maxlength cap, and the
+     * removed character cap controls are gone. */
+    static const char *const text_ids[] = {
+        "id=\"llm-system\"", "id=\"llm-input\"", "id=\"tts-input\"",
+    };
+    for (size_t i = 0U; i < sizeof(text_ids) / sizeof(text_ids[0]); ++i) {
+        const char *hit = strstr(html, text_ids[i]);
+        TEST_ASSERT_NOT_NULL(hit);
+        if (hit == NULL) continue;
+        /* Find the opening tag for this id and check it has no maxlength. */
+        const char *tag_start = hit;
+        while (tag_start > html && tag_start[-1] != '<') --tag_start;
+        const char *tag_end = strchr(hit, '>');
+        TEST_ASSERT_NOT_NULL(tag_end);
+        if (tag_end == NULL) continue;
+        const size_t tag_length = (size_t)(tag_end - tag_start) + 1U;
+        char *tag = (char *)malloc(tag_length + 1U);
+        TEST_ASSERT_NOT_NULL(tag);
+        if (tag != NULL) {
+            memcpy(tag, tag_start, tag_length);
+            tag[tag_length] = '\0';
+            TEST_ASSERT_NULL(strstr(tag, "maxlength"));
+            free(tag);
+        }
+    }
+    /* The default user prompt is real UTF-8 "Merhaba, kendini kısaca tanıt." */
+    const char *input = strstr(html, "id=\"llm-input\"");
+    TEST_ASSERT_NOT_NULL(input);
+    if (input != NULL) {
+        TEST_ASSERT_NOT_NULL(strstr(input, "Merhaba, kendini k\u0131saca tan\u0131t."));
+    }
+    TEST_ASSERT_NULL(strstr(html, "id=\"lmax\""));
+    TEST_ASSERT_NULL(strstr(html, "id=\"tmax\""));
+    TEST_ASSERT_NULL(strstr(html, "Azami yan\u0131t karakteri"));
+    TEST_ASSERT_NULL(strstr(html, "Azami metin karakteri"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "Sistem istemi (system rol\u00fc; bo\u015fsa g\u00f6nderilmez)"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/llm-test/config"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/llm-test/request"));
     /* TTS test panel streams WAV to a playable audio control. */

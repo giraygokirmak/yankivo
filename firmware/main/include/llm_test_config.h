@@ -23,11 +23,6 @@ extern "C" {
 #define YKV_LLM_TEST_MAX_HEADERS 8U
 #define YKV_LLM_TEST_HEADER_NAME_MAX 48U
 #define YKV_LLM_TEST_HEADER_VALUE_MAX APP_CONFIG_AUTH_VALUE_MAX
-#define YKV_LLM_TEST_PROMPT_MAX 1000U
-/* Optional system-role prompt stored with the LLM record. It is sent ahead of
- * the user message in every LLM request when non-empty; an empty value sends
- * only the user message. */
-#define YKV_LLM_TEST_SYSTEM_PROMPT_MAX 2000U
 #define YKV_LLM_TEST_TIMEOUT_MAX 600U
 /* Extra request-body fields. The panel-managed keys (model, messages, stream,
  * input, voice, file, language, response_format, speed, temperature) are
@@ -43,9 +38,25 @@ extern "C" {
 #define YKV_LLM_TEST_SILENCE_MIN_MS 300U
 #define YKV_LLM_TEST_SILENCE_MAX_MS 2000U
 #define YKV_LLM_TEST_SILENCE_DEFAULT_MS 600U
-#define YKV_TTS_TEST_PROMPT_MAX APP_CONFIG_TEXT_MAX
-#define YKV_LLM_TEST_JSON_MAX 12288U
-#define YKV_LLM_TEST_PUBLIC_JSON_MAX 12288U
+/* NVS storage budget. partitions.csv gives the shared `nvs` partition
+ * 0x6000 = 24 KiB = six 4 KiB pages. The main appcfg transaction keeps two
+ * active/submitted records plus metadata/attempt markers in the same `appcfg`
+ * namespace, so one optional test record is budgeted at three pages (12 KiB).
+ * There is no separate character limit on system_prompt or the user message:
+ * a saved system prompt is bounded only by the JSON/NVS budget and request
+ * text by the available heap budget at request time. */
+#define YKV_LLM_TEST_NVS_PAGE_SIZE 4096U
+#define YKV_LLM_TEST_NVS_BUDGET_PAGES 3U
+#define YKV_LLM_TEST_JSON_MAX (YKV_LLM_TEST_NVS_PAGE_SIZE * YKV_LLM_TEST_NVS_BUDGET_PAGES)
+/* Public/GET view omits header values and adds the configured flag; allow the
+ * small representation overhead beyond the stored-record budget. */
+#define YKV_LLM_TEST_PUBLIC_JSON_MAX (YKV_LLM_TEST_JSON_MAX + 256U)
+/* Prompt request body budget for POST /api/llm-test/request and
+ * /api/tts-test/request. The request body is copied once and the decoded prompt
+ * once more; 16 KiB keeps both plus the outgoing request buffer inside the
+ * ~150 KiB free heap of the board. There is no character-count limit below
+ * this memory budget. */
+#define YKV_LLM_TEST_REQUEST_BODY_MAX (16U * 1024U)
 
 typedef struct {
     char name[YKV_LLM_TEST_HEADER_NAME_MAX + 1U];
@@ -71,7 +82,10 @@ typedef struct {
     char model_id[YKV_LLM_TEST_MODEL_MAX + 1U];
     char voice_id[APP_CONFIG_VOICE_ID_MAX + 1U];
     char language[APP_CONFIG_LANGUAGE_MAX + 1U];
-    char system_prompt[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1U];
+    /* Optional heap-owned UTF-8 system prompt. NULL with length 0 means no
+     * system message. Allocated length is exactly system_prompt_length + 1. */
+    char *system_prompt;
+    size_t system_prompt_length;
     uint16_t timeout_s;
     uint16_t silence_ms;
     size_t header_count;
@@ -80,8 +94,10 @@ typedef struct {
     ykv_llm_test_extra_t extras[YKV_LLM_TEST_MAX_EXTRAS];
 } ykv_llm_test_config_t;
 
-/* System-prompt text: empty/absent is allowed; otherwise strict UTF-8 within
- * YKV_LLM_TEST_SYSTEM_PROMPT_MAX bytes, C0 controls limited to TAB/LF/CR. */
+/* System-prompt text: NULL or empty is allowed and means no system message;
+ * otherwise strict UTF-8 with C0 controls limited to TAB/LF/CR. There is no
+ * fixed character limit in this validator; persistence is bounded by the NVS
+ * JSON budget above and requests by the device heap budget. */
 bool ykv_llm_test_system_prompt_valid(const char *text);
 
 /* Extra-field validation shared by the POST path and stored-record checks. */
@@ -90,8 +106,20 @@ bool ykv_llm_test_extra_value_valid(uint8_t type, const char *value);
 bool ykv_llm_test_extra_reserved(const char *name);
 bool ykv_llm_test_extras_valid(const ykv_llm_test_config_t *config);
 
+/* Ownership contract: every config object is initialized with defaults()
+ * before use (zero-initializes all fields, no allocations). Calling defaults()
+ * on a live object would lose an owned system_prompt, so wipe() it first.
+ * wipe() zeroes and frees the owned prompt, then zeroes the whole struct;
+ * after wipe() the object can be initialized with defaults() again. */
 void ykv_llm_test_defaults(ykv_llm_test_config_t *config);
 void ykv_llm_test_wipe(ykv_llm_test_config_t *config);
+
+/* Empty/NULL-safe accessors; returns "" when unset. set() deep-copies text
+ * (NULL clears), rejects invalid text and leaves the old value unchanged on
+ * failure. config must already be initialized. */
+const char *ykv_llm_test_system_prompt(const ykv_llm_test_config_t *config);
+bool ykv_llm_test_set_system_prompt(ykv_llm_test_config_t *config,
+                                    const char *text);
 
 /* Effective silence-based end for device STT capture: the stored value when it
  * is inside the accepted range, otherwise the default. */
@@ -104,14 +132,21 @@ bool ykv_tts_test_config_valid(const ykv_llm_test_config_t *config,
 bool ykv_stt_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http);
 
-/* Merge/validate a portal POST. Missing fields retain the current value; an
- * empty header value retains the current value for that same header name.
- * Unknown fields, duplicate/invalid header names and CR/LF values are rejected.
- * On error candidate is restored to current. */
+/* Merge/validate a portal POST. current and candidate must both be initialized
+ * with defaults(); candidate may alias current. Missing fields retain the
+ * current value; an empty header value retains the current value for that
+ * same header name. Unknown fields, duplicate/invalid header names and CR/LF
+ * values are rejected. On error candidate is restored to a deep copy of
+ * current. Any previous owned prompt in candidate is released. */
 ykv_config_input_status_t ykv_llm_test_apply_json(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
     bool allow_insecure_http, ykv_llm_test_config_t *candidate,
     ykv_config_input_error_t *error);
+
+/* Upper-bound JSON size including trailing NUL, or 0 on invalid/overflow.
+ * public_view=true produces the secret-free GET form; false the full NVS form. */
+size_t ykv_llm_test_json_size(const ykv_llm_test_config_t *config,
+                              bool public_view);
 
 /* Full JSON including secret header values, used only for plaintext NVS. */
 bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
@@ -121,7 +156,9 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
 bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
                               char *output, size_t output_size);
 
-/* Strict {"input":"..."} parser for POST /api/llm-test/request. */
+/* Strict {"input":"..."} parser for POST /api/llm-test/request. No character
+ * limit is applied here; output_size (sized from the request body/heap budget)
+ * is the only bound. */
 bool ykv_llm_test_parse_prompt(const char *body, size_t body_length,
                                char *output, size_t output_size);
 /* Same parser for POST /api/tts-test/request (accepts a full LLM answer). */

@@ -31,6 +31,9 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_UINT16(600U, current.silence_ms);
     TEST_ASSERT_EQUAL_UINT16(600U, ykv_llm_test_silence_ms(&current));
     TEST_ASSERT_EQUAL_STRING("tr", current.language);
+    TEST_ASSERT_NULL(current.system_prompt);
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)current.system_prompt_length);
+    TEST_ASSERT_EQUAL_STRING("", ykv_llm_test_system_prompt(&current));
     TEST_ASSERT_FALSE(ykv_llm_test_config_valid(&current, false));
 
     const char *body =
@@ -38,6 +41,7 @@ static void test_defaults_and_apply_public_json(void)
         "\"timeout_s\":45,\"headers\":["
         "{\"name\":\"Authorization\",\"value\":\"Bearer llm-test-canary-9\"},"
         "{\"name\":\"X-Trace\",\"value\":\"trace-1\"}]}";
+    ykv_llm_test_defaults(&candidate);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&current, body, false, &candidate));
     TEST_ASSERT_EQUAL_STRING("https://api.example.com/v1", candidate.base_url);
@@ -55,6 +59,18 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_NOT_NULL(strstr(public_json, "\"Authorization\""));
     TEST_ASSERT_NOT_NULL(strstr(public_json, "\"X-Trace\""));
     TEST_ASSERT_NOT_NULL(strstr(public_json, "\"configured\":true"));
+    const size_t public_size = ykv_llm_test_json_size(&candidate, true);
+    TEST_ASSERT_TRUE(public_size == strlen(public_json) + 1U);
+    char *exact_public = (char *)malloc(public_size);
+    TEST_ASSERT_NOT_NULL(exact_public);
+    if (exact_public != NULL) {
+        TEST_ASSERT_TRUE(ykv_llm_test_public_json(&candidate, exact_public,
+                                                  public_size));
+        TEST_ASSERT_EQUAL_STRING(public_json, exact_public);
+        TEST_ASSERT_FALSE(ykv_llm_test_public_json(&candidate, exact_public,
+                                                   public_size - 1U));
+    }
+    free(exact_public);
 
     char stored[YKV_LLM_TEST_JSON_MAX];
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&candidate, stored, sizeof(stored)));
@@ -72,6 +88,7 @@ static void test_defaults_and_apply_public_json(void)
     const char *retain =
         "{\"headers\":[{\"name\":\"authorization\",\"value\":\"\"}]}";
     ykv_llm_test_config_t updated;
+    ykv_llm_test_defaults(&updated);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&candidate, retain, false, &updated));
     TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)updated.header_count);
@@ -100,6 +117,7 @@ static void test_defaults_and_apply_public_json(void)
         "\"voice_id\":\"alloy\",\"timeout_s\":30,\"headers\":["
         "{\"name\":\"Authorization\",\"value\":\"Bearer tts-canary-7\"}]}";
     ykv_llm_test_config_t tts;
+    ykv_llm_test_defaults(&tts);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&current, tts_body, false, &tts));
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts, false));
@@ -117,6 +135,7 @@ static void test_defaults_and_apply_public_json(void)
         "\"language\":\"en\",\"timeout_s\":90,\"silence_ms\":450,\"headers\":["
         "{\"name\":\"Authorization\",\"value\":\"Bearer stt-canary-3\"}]}";
     ykv_llm_test_config_t stt;
+    ykv_llm_test_defaults(&stt);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&current, stt_body, false, &stt));
     TEST_ASSERT_TRUE(ykv_stt_test_config_valid(&stt, false));
@@ -171,6 +190,7 @@ static void test_defaults_and_apply_public_json(void)
         "{\"name\":\"stream_options\",\"type\":\"json\",\"value\":\"{}\"}"
         "]}";
     ykv_llm_test_config_t with_extras;
+    ykv_llm_test_defaults(&with_extras);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&stt, extra_body, false, &with_extras));
     TEST_ASSERT_EQUAL_UINT32(4U, (uint32_t)with_extras.extra_count);
@@ -210,6 +230,7 @@ static void test_defaults_and_apply_public_json(void)
 
     /* The maximum test-panel timeout is 600 s (long TTS synthesis). */
     ykv_llm_test_config_t long_tts;
+    ykv_llm_test_defaults(&long_tts);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
         apply_ok(&tts, "{\"timeout_s\":600}", false, &long_tts));
     TEST_ASSERT_EQUAL_UINT16(600U, long_tts.timeout_s);
@@ -221,10 +242,13 @@ static void test_defaults_and_apply_public_json(void)
         "{\"system_prompt\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\\n"
         "Sat\u0131r 2\"}";
     ykv_llm_test_config_t with_system;
+    ykv_llm_test_defaults(&with_system);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&tts, system_body, false, &with_system));
     TEST_ASSERT_EQUAL_STRING("K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\nSat\u0131r 2",
                              with_system.system_prompt);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)strlen(with_system.system_prompt),
+                             (uint32_t)with_system.system_prompt_length);
     TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&with_system, false));
     char system_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&with_system, system_public,
@@ -234,6 +258,8 @@ static void test_defaults_and_apply_public_json(void)
     char system_stored[YKV_LLM_TEST_JSON_MAX];
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&with_system, system_stored,
                                               sizeof(system_stored)));
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)strlen(system_stored) + 1U,
+                             (uint32_t)ykv_llm_test_json_size(&with_system, false));
     ykv_llm_test_config_t system_restored;
     ykv_llm_test_defaults(&system_restored);
     ykv_config_input_error_t system_error = {0};
@@ -245,44 +271,127 @@ static void test_defaults_and_apply_public_json(void)
                              system_restored.system_prompt);
     /* Omitting system_prompt keeps it; an empty string clears it. */
     ykv_llm_test_config_t system_kept;
+    ykv_llm_test_defaults(&system_kept);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
                           apply_ok(&with_system, "{}", false, &system_kept));
     TEST_ASSERT_EQUAL_STRING(with_system.system_prompt,
                              system_kept.system_prompt);
+    TEST_ASSERT_TRUE(system_kept.system_prompt != with_system.system_prompt);
     ykv_llm_test_config_t system_cleared;
+    ykv_llm_test_defaults(&system_cleared);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
         apply_ok(&with_system, "{\"system_prompt\":\"\"}", false, &system_cleared));
-    TEST_ASSERT_EQUAL_STRING("", system_cleared.system_prompt);
-    /* Maximum length is accepted; one byte over is rejected. */
-    char system_max_body[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 32U];
+    TEST_ASSERT_EQUAL_STRING("", ykv_llm_test_system_prompt(&system_cleared));
+    TEST_ASSERT_NULL(system_cleared.system_prompt);
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)system_cleared.system_prompt_length);
+    TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&system_cleared, false));
+
+    /* System prompt is bounded only by the POST JSON/NVS budget, not by an
+     * arbitrary character count. The exact-budget body is accepted; one byte
+     * over the JSON budget is rejected as TOO_LARGE on the body field. */
     const size_t prefix_length = sizeof("{\"system_prompt\":\"") - 1U;
-    memcpy(system_max_body, "{\"system_prompt\":\"", prefix_length);
-    size_t max_pos = prefix_length;
-    for (size_t i = 0U; i < YKV_LLM_TEST_SYSTEM_PROMPT_MAX; ++i) {
-        system_max_body[max_pos++] = 's';
+    const size_t max_prompt = YKV_LLM_TEST_JSON_MAX - prefix_length - 2U;
+    char *system_max_body = (char *)malloc(YKV_LLM_TEST_JSON_MAX + 2U);
+    TEST_ASSERT_NOT_NULL(system_max_body);
+    if (system_max_body != NULL) {
+        memcpy(system_max_body, "{\"system_prompt\":\"", prefix_length);
+        memset(system_max_body + prefix_length, 's', max_prompt);
+        memcpy(system_max_body + prefix_length + max_prompt, "\"}", 2U);
+        const size_t max_pos = prefix_length + max_prompt + 2U;
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)YKV_LLM_TEST_JSON_MAX,
+                                 (uint32_t)max_pos);
+        ykv_llm_test_config_t system_max;
+        ykv_llm_test_defaults(&system_max);
+        ykv_config_input_error_t max_error = {0};
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+            ykv_llm_test_apply_json(&tts, system_max_body, max_pos, false,
+                                    &system_max, &max_error));
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)max_prompt,
+                                 (uint32_t)strlen(system_max.system_prompt));
+        TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&system_max, false));
+
+        /* One byte over the budget. */
+        memcpy(system_max_body, "{\"system_prompt\":\"", prefix_length);
+        memset(system_max_body + prefix_length, 's', max_prompt + 1U);
+        memcpy(system_max_body + prefix_length + max_prompt + 1U, "\"}", 2U);
+        const size_t over_pos = prefix_length + max_prompt + 1U + 2U;
+        ykv_llm_test_config_t system_too_long;
+        ykv_llm_test_defaults(&system_too_long);
+        ykv_config_input_error_t long_error = {0};
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_TOO_LARGE,
+            ykv_llm_test_apply_json(&tts, system_max_body, over_pos,
+                                    false, &system_too_long, &long_error));
+        TEST_ASSERT_EQUAL_STRING("body", long_error.field);
+        TEST_ASSERT_NULL(system_too_long.system_prompt);
+        ykv_llm_test_wipe(&system_max);
+        ykv_llm_test_wipe(&system_too_long);
     }
-    memcpy(system_max_body + max_pos, "\"}", 2U);
-    max_pos += 2U;
-    ykv_llm_test_config_t system_max;
-    ykv_config_input_error_t max_error = {0};
-    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
-        ykv_llm_test_apply_json(&tts, system_max_body, max_pos, false,
-                                &system_max, &max_error));
-    TEST_ASSERT_EQUAL_UINT32(YKV_LLM_TEST_SYSTEM_PROMPT_MAX,
-                             (uint32_t)strlen(system_max.system_prompt));
-    char system_too_long_body[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 32U];
-    memcpy(system_too_long_body, "{\"system_prompt\":\"", prefix_length);
-    size_t over_pos = prefix_length;
-    for (size_t i = 0U; i <= YKV_LLM_TEST_SYSTEM_PROMPT_MAX; ++i) {
-        system_too_long_body[over_pos++] = 's';
+    free(system_max_body);
+
+    /* A long prompt well past the old 2048-character ceiling round-trips and
+     * reaches the request body. */
+    const size_t long_length = 6000U;
+    char *long_prompt_text = (char *)malloc(long_length + 1U);
+    char *long_prompt_body = (char *)malloc(long_length + 32U);
+    TEST_ASSERT_NOT_NULL(long_prompt_text);
+    TEST_ASSERT_NOT_NULL(long_prompt_body);
+    if (long_prompt_text != NULL && long_prompt_body != NULL) {
+        memset(long_prompt_text, 'p', long_length);
+        long_prompt_text[long_length] = '\0';
+        memcpy(long_prompt_body, "{\"system_prompt\":\"", prefix_length);
+        memcpy(long_prompt_body + prefix_length, long_prompt_text, long_length);
+        memcpy(long_prompt_body + prefix_length + long_length, "\"}", 2U);
+        const size_t body_length = prefix_length + long_length + 2U;
+        ykv_llm_test_config_t long_cfg;
+        ykv_llm_test_defaults(&long_cfg);
+        ykv_config_input_error_t long_cfg_error = {0};
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+            ykv_llm_test_apply_json(&tts, long_prompt_body, body_length, false,
+                                    &long_cfg, &long_cfg_error));
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length,
+                                 (uint32_t)long_cfg.system_prompt_length);
+        const size_t stored_size = ykv_llm_test_json_size(&long_cfg, false);
+        TEST_ASSERT_TRUE(stored_size > 0U && stored_size <= YKV_LLM_TEST_JSON_MAX);
+        char *long_stored = (char *)malloc(stored_size);
+        TEST_ASSERT_NOT_NULL(long_stored);
+        if (long_stored != NULL) {
+            TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&long_cfg, long_stored,
+                                                      stored_size));
+            TEST_ASSERT_NOT_NULL(strstr(long_stored, long_prompt_text));
+            ykv_llm_test_config_t long_restored;
+            ykv_llm_test_defaults(&long_restored);
+            ykv_config_input_error_t long_restore_error = {0};
+            TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                ykv_llm_test_apply_json(&long_restored, long_stored,
+                                        strlen(long_stored), true,
+                                        &long_restored, &long_restore_error));
+            TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length,
+                                     (uint32_t)long_restored.system_prompt_length);
+            TEST_ASSERT_EQUAL_STRING(long_prompt_text,
+                                     long_restored.system_prompt);
+            ykv_llm_test_wipe(&long_restored);
+        }
+        free(long_stored);
+
+        const size_t request_size = ykv_json_llm_request_size(
+            "gpt-test", long_cfg.system_prompt, "Merhaba", NULL, 0U);
+        TEST_ASSERT_TRUE(request_size > long_length);
+        char *request = (char *)malloc(request_size);
+        TEST_ASSERT_NOT_NULL(request);
+        if (request != NULL) {
+            const size_t request_n = ykv_json_write_llm_request(
+                "gpt-test", long_cfg.system_prompt, "Merhaba", NULL, 0U,
+                request, request_size);
+            TEST_ASSERT_EQUAL_UINT32((uint32_t)(request_size - 1U),
+                                     (uint32_t)request_n);
+            TEST_ASSERT_NOT_NULL(strstr(request, long_prompt_text));
+            TEST_ASSERT_NOT_NULL(strstr(request, "\"role\":\"user\",\"content\":\"Merhaba\""));
+        }
+        free(request);
+        ykv_llm_test_wipe(&long_cfg);
     }
-    memcpy(system_too_long_body + over_pos, "\"}", 2U);
-    over_pos += 2U;
-    ykv_llm_test_config_t system_too_long;
-    ykv_config_input_error_t long_error = {0};
-    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_LENGTH,
-        ykv_llm_test_apply_json(&tts, system_too_long_body, over_pos,
-                                false, &system_too_long, &long_error));
+    free(long_prompt_text);
+    free(long_prompt_body);
 
     /* The saved system prompt becomes the leading system message in the
      * request body; the user message stays the panel input/transcript. */
@@ -294,6 +403,58 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_NOT_NULL(strstr(request,
         "\"messages\":[{\"role\":\"system\",\"content\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\\nSat\u0131r 2\"},"
         "{\"role\":\"user\",\"content\":\"Merhaba\"}]"));
+
+    ykv_llm_test_wipe(&system_cleared);
+    ykv_llm_test_wipe(&system_kept);
+    ykv_llm_test_wipe(&system_restored);
+    ykv_llm_test_wipe(&with_system);
+    ykv_llm_test_wipe(&long_tts);
+    ykv_llm_test_wipe(&extras_restored);
+    ykv_llm_test_wipe(&with_extras);
+    ykv_llm_test_wipe(&clamped);
+    ykv_llm_test_wipe(&stt_restored);
+    ykv_llm_test_wipe(&stt);
+    ykv_llm_test_wipe(&tts);
+    ykv_llm_test_wipe(&updated);
+    ykv_llm_test_wipe(&restored);
+    ykv_llm_test_wipe(&candidate);
+    ykv_llm_test_wipe(&current);
+}
+
+static void test_system_prompt_setter_and_validation(void)
+{
+    ykv_llm_test_config_t config;
+    ykv_llm_test_defaults(&config);
+    TEST_ASSERT_TRUE(ykv_llm_test_system_prompt_valid(NULL));
+    TEST_ASSERT_TRUE(ykv_llm_test_system_prompt_valid(""));
+    TEST_ASSERT_TRUE(ykv_llm_test_system_prompt_valid("a\tb\nc\rd"));
+    TEST_ASSERT_TRUE(ykv_llm_test_system_prompt_valid("T\u00fcrk\u00e7e \u00e7\u015f\u011f\u00fc\u00f6\u0131\u0130"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("a\x01" "b"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("a\x1f" "b"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("a\x7f" "b"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("\xc0\x80"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("\xed\xa0\x80"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("\xe2\x82"));
+    TEST_ASSERT_FALSE(ykv_llm_test_system_prompt_valid("\xf4\x90\x80\x80"));
+
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, "Sistem"));
+    TEST_ASSERT_EQUAL_STRING("Sistem", config.system_prompt);
+    TEST_ASSERT_EQUAL_UINT32(6U, (uint32_t)config.system_prompt_length);
+    TEST_ASSERT_TRUE(config.system_prompt != NULL);
+    /* Invalid replacement leaves the previous prompt untouched. */
+    TEST_ASSERT_FALSE(ykv_llm_test_set_system_prompt(&config, "a\x7f" "b"));
+    TEST_ASSERT_EQUAL_STRING("Sistem", config.system_prompt);
+    /* NULL or empty clears safely. */
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, ""));
+    TEST_ASSERT_NULL(config.system_prompt);
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)config.system_prompt_length);
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, "x"));
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, NULL));
+    TEST_ASSERT_NULL(config.system_prompt);
+    TEST_ASSERT_EQUAL_STRING("", ykv_llm_test_system_prompt(&config));
+    TEST_ASSERT_EQUAL_STRING("", ykv_llm_test_system_prompt(NULL));
+    TEST_ASSERT_FALSE(ykv_llm_test_set_system_prompt(NULL, "x"));
+    ykv_llm_test_wipe(&config);
 }
 
 static void test_rejections(void)
@@ -302,6 +463,7 @@ static void test_rejections(void)
     ykv_llm_test_config_t candidate;
     ykv_config_input_error_t error = {0};
     ykv_llm_test_defaults(&current);
+    ykv_llm_test_defaults(&candidate);
     const char *base =
         "\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"";
     const char *bodies[] = {
@@ -376,6 +538,24 @@ static void test_rejections(void)
         TEST_ASSERT_EQUAL_INT(0, (int)ykv_llm_test_public_json(
             &candidate, (char[8]){0}, 8U));
     }
+    /* Rejected system_prompt type/duplicate/control errors report the field. */
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_TYPE,
+        ykv_llm_test_apply_json(&current,
+            "{\"system_prompt\":1}", strlen("{\"system_prompt\":1}"),
+            true, &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("system_prompt", error.field);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_UNKNOWN_FIELD,
+        ykv_llm_test_apply_json(&current,
+            "{\"system_prompt\":\"a\",\"system_prompt\":\"b\"}",
+            strlen("{\"system_prompt\":\"a\",\"system_prompt\":\"b\"}"),
+            true, &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("system_prompt", error.field);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_LENGTH,
+        ykv_llm_test_apply_json(&current,
+            "{\"system_prompt\":\"a\\u0001b\"}",
+            strlen("{\"system_prompt\":\"a\\u0001b\"}"),
+            true, &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("system_prompt", error.field);
     const char *good = "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"}";
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
         ykv_llm_test_apply_json(&current, good, strlen(good), false,
@@ -385,13 +565,32 @@ static void test_rejections(void)
         ykv_llm_test_apply_json(&current, missing, strlen(missing), false,
                                 &candidate, &error));
     TEST_ASSERT_EQUAL_STRING("model_id", error.field);
+    /* Empty body is invalid JSON; a body over the JSON budget is TOO_LARGE. */
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
+        ykv_llm_test_apply_json(&current, "", 0U, false, &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("body", error.field);
+    char *oversized = (char *)malloc(YKV_LLM_TEST_JSON_MAX + 2U);
+    TEST_ASSERT_NOT_NULL(oversized);
+    if (oversized != NULL) {
+        oversized[0] = '{';
+        memset(oversized + 1U, ' ', YKV_LLM_TEST_JSON_MAX);
+        oversized[YKV_LLM_TEST_JSON_MAX + 1U] = '\0';
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_TOO_LARGE,
+            ykv_llm_test_apply_json(&current, oversized,
+                                    YKV_LLM_TEST_JSON_MAX + 1U, false,
+                                    &candidate, &error));
+        TEST_ASSERT_EQUAL_STRING("body", error.field);
+    }
+    free(oversized);
     (void)base;
+    ykv_llm_test_wipe(&candidate);
+    ykv_llm_test_wipe(&current);
 }
 
 static void test_parse_prompt(void)
 {
-    char output[YKV_LLM_TEST_PROMPT_MAX + 1U];
     const char *good = "{\"input\":\"Merhaba \\\"d\\u00fcnya\\\"\"}";
+    char output[64];
     TEST_ASSERT_TRUE(ykv_llm_test_parse_prompt(good, strlen(good), output,
                                                sizeof(output)));
     TEST_ASSERT_EQUAL_STRING("Merhaba \"dünya\"", output);
@@ -403,26 +602,54 @@ static void test_parse_prompt(void)
         TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(bad[i], strlen(bad[i]), output,
                                                     sizeof(output)));
     }
-    /* A full LLM answer (>1000 chars) is accepted for the TTS panel. */
-    char long_body[YKV_TTS_TEST_PROMPT_MAX + 32U];
-    char long_output[YKV_TTS_TEST_PROMPT_MAX + 1U];
+    /* A full LLM answer (>1000 chars) is accepted by both parsers; the output
+     * buffer is the only bound. */
+    const size_t long_length = 9000U;
     const char prefix[] = "{\"input\":\"";
-    memcpy(long_body, prefix, sizeof(prefix) - 1U);
-    size_t pos = sizeof(prefix) - 1U;
-    for (size_t i = 0U; i < 1500U; ++i) long_body[pos++] = 'a';
-    memcpy(long_body + pos, "\"}", 2U);
-    pos += 2U;
-    TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(long_body, pos, long_output,
-                                                sizeof(long_output)));
-    TEST_ASSERT_TRUE(ykv_tts_test_parse_prompt(long_body, pos, long_output,
-                                               sizeof(long_output)));
-    TEST_ASSERT_EQUAL_UINT(1500U, (unsigned)strlen(long_output));
+    const size_t prefix_len = sizeof(prefix) - 1U;
+    char *long_body = (char *)malloc(long_length + prefix_len + 4U);
+    char *long_output = (char *)malloc(long_length + 1U);
+    TEST_ASSERT_NOT_NULL(long_body);
+    TEST_ASSERT_NOT_NULL(long_output);
+    if (long_body != NULL && long_output != NULL) {
+        memcpy(long_body, prefix, prefix_len);
+        memset(long_body + prefix_len, 'a', long_length);
+        memcpy(long_body + prefix_len + long_length, "\"}", 2U);
+        const size_t body_len = prefix_len + long_length + 2U;
+        TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(long_body, body_len,
+                                                    long_output, long_length));
+        TEST_ASSERT_TRUE(ykv_llm_test_parse_prompt(long_body, body_len,
+                                                   long_output, long_length + 1U));
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length,
+                                 (uint32_t)strlen(long_output));
+        TEST_ASSERT_TRUE(ykv_tts_test_parse_prompt(long_body, body_len,
+                                                   long_output, long_length + 1U));
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length,
+                                 (uint32_t)strlen(long_output));
+    }
+    free(long_output);
+    free(long_body);
+
+    /* 1500 chars accepted by both, matching the panel prompt path. */
+    char long_body_1500[1600];
+    char long_output_1501[1501];
+    memcpy(long_body_1500, prefix, prefix_len);
+    memset(long_body_1500 + prefix_len, 'a', 1500U);
+    memcpy(long_body_1500 + prefix_len + 1500U, "\"}", 2U);
+    const size_t pos1500 = prefix_len + 1500U + 2U;
+    TEST_ASSERT_TRUE(ykv_llm_test_parse_prompt(long_body_1500, pos1500,
+                                               long_output_1501, sizeof(long_output_1501)));
+    TEST_ASSERT_EQUAL_UINT(1500U, (unsigned)strlen(long_output_1501));
+    TEST_ASSERT_TRUE(ykv_tts_test_parse_prompt(long_body_1500, pos1500,
+                                               long_output_1501, sizeof(long_output_1501)));
+    TEST_ASSERT_EQUAL_UINT(1500U, (unsigned)strlen(long_output_1501));
 }
 
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_defaults_and_apply_public_json);
+    RUN_TEST(test_system_prompt_setter_and_validation);
     RUN_TEST(test_rejections);
     RUN_TEST(test_parse_prompt);
     return UNITY_END();

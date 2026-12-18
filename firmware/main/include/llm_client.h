@@ -9,12 +9,6 @@
 #include "llm_test_config.h"
 #include "esp_err.h"
 
-#define YKV_STT_TEXT_MAX APP_CONFIG_TEXT_MAX
-#define YKV_LLM_TEXT_MAX APP_CONFIG_TEXT_MAX
-/* 14 KiB covers a maximum test-panel record (model, headers, eight extra
- * request-body fields and a maximum system prompt) beside a maximum-length
- * LLM/TTS input. */
-#define YKV_HTTP_REQUEST_MAX 14336U
 #define YKV_HTTP_RESPONSE_MAX (16U * 1024U)
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U

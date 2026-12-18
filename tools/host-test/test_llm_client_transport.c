@@ -13,12 +13,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MOCK_URL_MAX 256U
 #define MOCK_HEADERS_MAX 12U
 #define MOCK_VALUE_MAX 160U
-#define MOCK_BODY_MAX 4096U
+#define MOCK_BODY_MAX 16384U
 
 typedef struct {
     char name[48];
@@ -224,8 +225,7 @@ static bool read_wav(void *ctx, uint8_t *buffer, size_t capacity, size_t *receiv
 
 static void make_config(ykv_llm_test_config_t *config)
 {
-    memset(config, 0, sizeof(*config));
-    config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
+    ykv_llm_test_defaults(config);
     (void)snprintf(config->base_url, sizeof(config->base_url),
                    "http://192.168.2.10:5151/v1");
     (void)snprintf(config->model_id, sizeof(config->model_id),
@@ -549,8 +549,8 @@ static void test_llm_extra_fields_in_body(void)
     TEST_ASSERT_NULL(strstr(body, "\"role\":\"system\""));
 
     /* A saved system prompt is sent first; the user message stays the input. */
-    (void)snprintf(config.system_prompt, sizeof(config.system_prompt),
-                   "T\u00fcrk\u00e7e ve k\u0131sa yan\u0131t ver.");
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(
+        &config, "T\u00fcrk\u00e7e ve k\u0131sa yan\u0131t ver."));
     s_client.response = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
     s_client.response_length = strlen(s_client.response);
     s_client.body_written = 0U;
@@ -564,6 +564,36 @@ static void test_llm_extra_fields_in_body(void)
         "\"messages\":[{\"role\":\"system\",\"content\":\"T\u00fcrk\u00e7e ve k\u0131sa yan\u0131t ver.\"},"
         "{\"role\":\"user\",\"content\":\"Merhaba\"}]"));
     TEST_ASSERT_NOT_NULL(strstr(system_body, "\"user\":\"yankivo/esp32/main\""));
+
+    /* A long system prompt and long user prompt (well over the old 2048 cap)
+     * must both round-trip into the request body. */
+    char *long_system = (char *)malloc(4097U);
+    char *long_user = (char *)malloc(2049U);
+    TEST_ASSERT_NOT_NULL(long_system);
+    TEST_ASSERT_NOT_NULL(long_user);
+    memset(long_system, 'S', 4096U);
+    long_system[4096] = '\0';
+    memset(long_user, 'u', 2048U);
+    long_user[2048] = '\0';
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, long_system));
+    static char big_body[16384];
+    s_client.response = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    s_client.response_length = strlen(s_client.response);
+    s_client.body_written = 0U;
+    answer[0] = '\0';
+    status = 0;
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_llm_test_chat(&config, true, long_user, answer, sizeof(answer), &status));
+    TEST_ASSERT_EQUAL_STRING("ok", answer);
+    TEST_ASSERT_TRUE((size_t)s_client.body_written < sizeof(big_body));
+    memcpy(big_body, s_client.body, (size_t)s_client.body_written);
+    big_body[s_client.body_written] = '\0';
+    TEST_ASSERT_NOT_NULL(strstr(big_body, "\"role\":\"system\""));
+    TEST_ASSERT_NOT_NULL(strstr(big_body, long_system));
+    TEST_ASSERT_NOT_NULL(strstr(big_body, long_user));
+    free(long_system);
+    free(long_user);
+    ykv_llm_test_wipe(&config);
 }
 
 /* STT extra fields are multipart text parts placed before the file part. */

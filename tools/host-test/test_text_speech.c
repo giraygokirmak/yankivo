@@ -4,6 +4,7 @@
 #include "unity.h"
 #include "text_speech.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 void setUp(void) {}
@@ -122,9 +123,27 @@ static void test_bounds(void)
     TEST_ASSERT_FALSE(ykv_text_spoken("", output, sizeof(output)));
     TEST_ASSERT_FALSE(ykv_text_spoken(NULL, output, sizeof(output)));
     TEST_ASSERT_FALSE(ykv_text_spoken("metin", NULL, 4U));
-    char large[YKV_TEXT_SPOKEN_MAX];
+    char large[96];
     TEST_ASSERT_TRUE(ykv_text_spoken("**Tam metin** 123", large, sizeof(large)));
     TEST_ASSERT_EQUAL_STRING("Tam metin y\u00fcz yirmi \u00fc\u00e7", large);
+    /* Output size is the only bound: a long input is spoken to the end when
+     * the buffer fits. */
+    const size_t long_length = 4000U;
+    char *input = (char *)malloc(long_length + 1U);
+    char *spoken = (char *)malloc(long_length + 1U);
+    TEST_ASSERT_NOT_NULL(input);
+    TEST_ASSERT_NOT_NULL(spoken);
+    if (input != NULL && spoken != NULL) {
+        memset(input, 'a', long_length);
+        input[long_length] = '\0';
+        TEST_ASSERT_FALSE(ykv_text_spoken(input, spoken, 100U));
+        TEST_ASSERT_TRUE(ykv_text_spoken(input, spoken, long_length + 1U));
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length, (uint32_t)strlen(spoken));
+        TEST_ASSERT_TRUE(ykv_text_json_safe(input, spoken, long_length + 1U));
+        TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length, (uint32_t)strlen(spoken));
+    }
+    free(spoken);
+    free(input);
 }
 
 int main(void)

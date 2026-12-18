@@ -20,8 +20,8 @@
  * checking and ordered writes, not encryption, authentication or a claim of
  * atomic physical power-cut recovery.
  */
-#define STORE_SCHEMA 3U
-#define STORE_COMMIT_MARKER 0x594b4333U
+#define STORE_SCHEMA APP_CONFIG_SCHEMA_VERSION
+#define STORE_COMMIT_MARKER 0x594b4334U
 #define STORE_PENDING_MARKER 0U
 
 static void clear_secret_memory(void *memory, size_t length)
@@ -169,6 +169,7 @@ static ykv_config_store_status_t save_common(const ykv_app_config_t *config,
     ykv_config_store_meta_t meta;
     memset(&meta, 0, sizeof(meta));
     uint32_t current = 0U;
+    bool fresh_store = false;
     ykv_config_record_t *record = calloc(1U, sizeof(*record));
     ykv_config_record_t *previous = calloc(1U, sizeof(*previous));
     ykv_config_store_status_t status;
@@ -188,6 +189,21 @@ static ykv_config_store_status_t save_common(const ykv_app_config_t *config,
     if (result == ESP_ERR_NVS_NOT_FOUND) {
         memset(&meta, 0, sizeof(meta));
         meta.schema = STORE_SCHEMA;
+        fresh_store = true;
+    } else if (result == ESP_OK && meta.schema != STORE_SCHEMA) {
+        /* Older/unknown firmware schema: never decode, migrate or reuse its
+         * records or secrets. Drop the namespace before this explicit
+         * authorized provisioning save writes a fresh schema-4 generation 1. */
+        result = nvs_erase_all(handle);
+        if (result == ESP_OK) result = nvs_commit(handle);
+        if (result != ESP_OK) {
+            status = status_from_esp(result, error);
+            if (error != NULL) *error = "store_erase";
+            goto done;
+        }
+        memset(&meta, 0, sizeof(meta));
+        meta.schema = STORE_SCHEMA;
+        fresh_store = true;
     } else if (result == ESP_OK) {
         if (!meta_valid(&meta)) {
             status = invalid_schema("bad_schema", error);
@@ -205,7 +221,7 @@ static ykv_config_store_status_t save_common(const ykv_app_config_t *config,
         goto done;
     }
     if (current == UINT32_MAX) {
-        /* Schema 3 does not guess ordering across wrap. Full stop plus explicit
+        /* Schema 4 does not guess ordering across wrap. Full stop plus explicit
          * factory reset is safe; no misleading newer/older comparison is made. */
         status = invalid_schema("generation_exhausted", error);
         goto done;
@@ -246,6 +262,13 @@ static ykv_config_store_status_t save_common(const ykv_app_config_t *config,
         const ykv_config_store_status_t restored_meta = restored == YKV_CONFIG_STORE_OK ?
             write_blob(handle, YKV_CONFIG_STORE_META_KEY, &meta, sizeof(meta), NULL) : restored;
         if (restored_meta != YKV_CONFIG_STORE_OK && error != NULL) *error = "rollback_failed";
+    } else if (status != YKV_CONFIG_STORE_OK && fresh_store) {
+        /* No prior committed record existed to preserve. Clear any partially
+         * written pending generation so the next provisioning attempt starts
+         * from the same clean first-setup state instead of rejecting itself. */
+        esp_err_t erased = nvs_erase_all(handle);
+        if (erased == ESP_OK) erased = nvs_commit(handle);
+        if (erased != ESP_OK && error != NULL) *error = "rollback_failed";
     }
 
 done:

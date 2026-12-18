@@ -616,9 +616,7 @@ void ykv_app_config_defaults(ykv_app_config_t *config)
     config->stt_max_upload_bytes = APP_CONFIG_STT_UPLOAD_DEFAULT;
     memcpy(config->language, "tr", 3U);
     config->llm.timeout_s = 30U;
-    config->llm_max_chars = APP_CONFIG_TEXT_DEFAULT;
     config->tts.timeout_s = 30U;
-    config->tts_max_chars = APP_CONFIG_TEXT_DEFAULT;
     config->tts_speed_x100 = 100U;
 }
 
@@ -890,9 +888,6 @@ ykv_config_input_status_t ykv_app_config_apply_json(
     m = json_find(members, "llm", "timeout_s");
     ok = ok && apply_number(&context, m, 1U, 120U, &merged->llm.timeout_s,
                             sizeof(merged->llm.timeout_s), "llm.timeout_s");
-    m = json_find(members, "llm", "max_chars");
-    ok = ok && apply_number(&context, m, 1U, APP_CONFIG_TEXT_MAX, &merged->llm_max_chars,
-                            sizeof(merged->llm_max_chars), "llm.max_chars");
 
     m = json_find(members, "tts", "base_url");
     ok = ok && apply_url(&context, m, &merged->tts, "tts.base_url");
@@ -905,9 +900,6 @@ ykv_config_input_status_t ykv_app_config_apply_json(
                             APP_CONFIG_VOICE_ID_MAX, false, false, "tts.voice_id");
     m = json_find(members, "tts", "authorization_header");
     ok = ok && apply_authorization(&context, m, &merged->tts, "tts.authorization_header");
-    m = json_find(members, "tts", "max_chars");
-    ok = ok && apply_number(&context, m, 1U, APP_CONFIG_TEXT_MAX, &merged->tts_max_chars,
-                            sizeof(merged->tts_max_chars), "tts.max_chars");
     m = json_find(members, "tts", "speed");
     ok = ok && apply_number(&context, m, 50U, 200U, &merged->tts_speed_x100,
                             sizeof(merged->tts_speed_x100), "tts.speed");
@@ -937,13 +929,12 @@ ykv_config_input_status_t ykv_app_config_apply_json(
                 (strcmp(group, "llm") == 0 &&
                  (strcmp(name, "base_url") == 0 || strcmp(name, "model_id") == 0 ||
                   strcmp(name, "authorization_header") == 0 ||
-                  strcmp(name, "timeout_s") == 0 ||
-                  strcmp(name, "max_chars") == 0)) ||
+                  strcmp(name, "timeout_s") == 0)) ||
                 (strcmp(group, "tts") == 0 &&
                  (strcmp(name, "base_url") == 0 || strcmp(name, "model_id") == 0 ||
                   strcmp(name, "voice_id") == 0 ||
                   strcmp(name, "authorization_header") == 0 ||
-                  strcmp(name, "max_chars") == 0 || strcmp(name, "speed") == 0 ||
+                  strcmp(name, "speed") == 0 ||
                   strcmp(name, "timeout_s") == 0));
             if (!known) {
                 ok = apply_fail(&context, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown");
@@ -1182,10 +1173,6 @@ bool ykv_app_config_complete(const ykv_app_config_t *config,
             ((config->stt_max_upload_bytes - YKV_WAV_HEADER_BYTES) %
              APP_CONFIG_STT_UPLOAD_STEP) == 0U,
             "stt.max_upload_bytes");
-    REQUIRE(config->llm_max_chars >= 1U && config->llm_max_chars <= APP_CONFIG_TEXT_MAX,
-            "llm.max_chars");
-    REQUIRE(config->tts_max_chars >= 1U && config->tts_max_chars <= APP_CONFIG_TEXT_MAX,
-            "tts.max_chars");
     REQUIRE(config->tts_speed_x100 >= 50U && config->tts_speed_x100 <= 200U,
             "tts.speed");
 #undef REQUIRE
@@ -1305,8 +1292,6 @@ bool ykv_app_config_public_json(const ykv_app_config_t *config,
     json_writer_string(&writer, config->llm.base_url);
     json_writer_text(&writer, ",\"model_id\":");
     json_writer_string(&writer, config->llm.model_id);
-    json_writer_text(&writer, ",\"max_chars\":");
-    json_writer_number(&writer, config->llm_max_chars);
     json_writer_text(&writer, ",\"timeout_s\":");
     json_writer_number(&writer, config->llm.timeout_s);
     json_writer_text(&writer, ",\"headers_configured\":");
@@ -1317,8 +1302,6 @@ bool ykv_app_config_public_json(const ykv_app_config_t *config,
     json_writer_string(&writer, config->tts.model_id);
     json_writer_text(&writer, ",\"voice_id\":");
     json_writer_string(&writer, config->voice_id);
-    json_writer_text(&writer, ",\"max_chars\":");
-    json_writer_number(&writer, config->tts_max_chars);
     json_writer_text(&writer, ",\"speed\":");
     json_writer_number(&writer, config->tts_speed_x100);
     json_writer_text(&writer, ",\"timeout_s\":");

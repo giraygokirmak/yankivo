@@ -135,8 +135,8 @@ remain **RETIRED**, are not included in the 87 active IDs and were not executed.
 
 | Retired ID | Retired subject | New design relationship — NOT an alias/equality/test pass |
 |---|---|---|
-| YKV-OC-001 | Direct gateway `/chat/completions` using `oc.base_url` | Superseded by new direct-LLM hostname/auth semantics under LLM001 and independent schema-2 configuration. |
-| YKV-OC-002 | Bounded non-streaming gateway JSON | Superseded by LLM002 with explicit request/response budgets, caps and strict content-shape rejection. |
+| YKV-OC-001 | Direct gateway `/chat/completions` using `oc.base_url` | Superseded by new direct-LLM hostname/auth semantics under LLM001 and independent schema-4 configuration. |
+| YKV-OC-002 | Bounded non-streaming gateway JSON | Superseded by LLM002 with budget-derived request sizing, the 16 KiB mechanical response cap and strict content-shape rejection. |
 | YKV-OC-003 | Configured agent as outbound `model` | Retired; LLM003 instead uses exact `llm.model_id` and prohibits agent/chat identity. |
 | YKV-OC-004 | Stable `oc.conv_id` gateway conversation identity | **Explicitly retired**; no conversation ID exists. New LLM006/LLM008 prohibit it. |
 | YKV-OC-005 | `x-openclaw-model` and session-key header absence | **Explicitly retired, not renamed as header translation**. New LLM001/LLM009 independently specify retained Authorization and strict per-service input. |
@@ -185,11 +185,11 @@ not test passes and supply no compatibility evidence.**
 | **YKV-NET-003** | When Wi-Fi is missing, the device retries STA with exponential backoff. AP is **not** reopened. | H2a | H2A-ROAM-LOSS-001; H2A-NO-FALLBACK-001 | 10-minute disconnect test shows repeated retries and no AP. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — post-setup no-AP rule in section 2.2. |
 | **YKV-NET-004** | mDNS failure has a documented fallback (device IP shown in diagnostics/serial, and status indication). | H2a | H2A-MDNS-001; H2A-LED-001 | Test with mDNS blocked still yields a reachable portal. | NETWORK-HIL; SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-NET-005** | A conversation turn never starts while the STA link is down. | H4 | H2A-NO-FALLBACK-001; H4-E2E-NEG-003 | Disconnect during idle leaves device idle; no provider request is attempted. | NETWORK-HIL; REAL-UPSTREAM | NOT EXECUTED | NOT MEASURED — no turn engine exists. |
-| **YKV-CFG-001** | All runtime configuration is decoded from a valid schema-2 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Gate not stated (rules) | H0-CONTRACT-001; H0-SECRET-SCAN-001; HOST-UNIT-PORTAL-CONFIG-001 | Repository and binary string audit finds approved placeholders only, with no compiled secret/default identity. | DOCUMENT; HOST-UNIT | NOT EXECUTED | NOT MEASURED — no schema-2 implementation, repository/binary/portal audit or host config parser run; H1 image has no product config. |
-| **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED; no newer config runtime exists and no secret test was performed. |
-| **YKV-CFG-003** | Schema-2 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | NOT MEASURED; physical `appcfg` keys are `submitted`, `active`, `meta`. Generation wraps/commit/recovery and interrupted writes are only planned. |
-| **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | NOT EXECUTED | NOT MEASURED; no host token parser or portal test executed. No secret is masked/generated for representation; GET exposes `headers_configured` and `password_configured` booleans only. |
-| **YKV-CFG-005** | Schema changes use schema 2 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | NOT MEASURED; no deployed old schema or migration is claimed. |
+| **YKV-CFG-001** | All runtime configuration is decoded from a valid schema-4 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Gate not stated (rules) | H0-CONTRACT-001; H0-SECRET-SCAN-001; HOST-UNIT-PORTAL-CONFIG-001 | Repository and binary string audit finds approved placeholders only, with no compiled secret/default identity. | DOCUMENT; HOST-UNIT | NOT EXECUTED | NOT MEASURED — schema-4 implementation and host config tests exist (9/9 host ctest PASS), but no repository/binary/portal secret audit or physical H2A closure is recorded; H1 image has no product config. |
+| **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); full serial/network H2A closure is NOT MEASURED and no live secret test is claimed. |
+| **YKV-CFG-003** | Schema-4 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | HOST-UNIT config-store mock coverage exists; physical `appcfg` keys are `submitted`, `active`, `meta`. Power-loss generation wraps/commit/recovery remain NOT MEASURED on device. |
+| **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); live portal NETWORK-HIL closure is NOT MEASURED. No secret is masked/generated for representation; GET exposes `headers_configured` and `password_configured` booleans only. |
+| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS). SERIAL-HIL post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`). Device provisioning to `corpse` and the resulting schema-4 generation-1 load remain NOT EXECUTED because the host must stay on its only internet Wi-Fi (`bride`); NETWORK-HIL closure is NOT MEASURED. |
 | **YKV-SEC-001** | Upstream TLS certificate validation is mandatory for STT, TTS and LLM. Disabling validation is not a supported option. | H2b | H2B-TLS-001 | A wrong/expired certificate fails the request; no bypass switch exists. | DEV-MOCK-HIL for negatives; REAL-UPSTREAM for closure | NOT EXECUTED | NOT MEASURED — no TLS client exists. |
 | **YKV-SEC-002** | SNTP time sync is required before TLS requests; failure is reported and blocks the turn. | H2b | H2B-SNTP-001; H2B-TLS-001 | Boot with SNTP blocked produces a clear error, not an unvalidated request. | DEV-MOCK-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-SEC-003** | Logs never contain secrets or conversation content. Diagnostics may contain status codes, timings, sizes and error IDs. | H2b | H2B-LOG-SECRET-001 | Log audit with a live turn shows no key, transcript or response text. | SERIAL-HIL; REAL-UPSTREAM log review | NOT EXECUTED | NOT MEASURED. |
@@ -214,7 +214,7 @@ not test passes and supply no compatibility evidence.**
 | **YKV-STT-008** | Body size is checked against `stt.max_upload_bytes` before sending; oversized input is rejected locally. | H3 | DEV-STT-MOCK-001 | Oversize test produces no network request. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-TTS-001** | TTS is called directly at `{tts.base_url}/audio/speech` over HTTPS. | H4 | H4-TTS-REAL-001; H4-CONTRACT-CHAIN | Request observed at the configured host; no intermediate service. | REAL-UPSTREAM | **BLOCKED** | No TTS address, identity or credential available; no request made. |
 | **YKV-TTS-002** | Request fields: `model`, `voice`, `input`, `response_format=wav`, `speed`. Model and voice come from NVS. | H4 | DEV-TTS-MOCK-001 | Mock endpoint validates the JSON body. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED — no TTS client. |
-| **YKV-TTS-003** | Input text is capped by `tts.max_chars`; longer text is split at sentence boundaries or truncated by a documented policy. | H4 | DEV-TTS-MOCK-001; H4-E2E-NEG-003 | Long-text test shows the chosen policy. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
+| **YKV-TTS-003** | Input text has no fixed character cap; it is split at sentence/word boundaries into ~180-scalar provider pieces with no piece-count cap and limited only by the request/heap budget. | H4 | DEV-TTS-MOCK-001; H4-E2E-NEG-003 | Long-text test shows complete concatenated playback with no truncation. | DEV-MOCK-HIL | NOT EXECUTED | HOST-UNIT uncapped TTS chunking/no-piece-cap coverage exists; device/acoustic long-text closure is NOT MEASURED. |
 | **YKV-TTS-004** | Only WAV output is accepted. Compressed formats are not supported in Phase 1. | H4 | DEV-TTS-MOCK-001 | Non-WAV response is rejected with a clear error. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-TTS-005** | WAV `fmt ` and `data` chunks are validated before playback; malformed or truncated audio is rejected. | H4 | DEV-TTS-MOCK-001 | Corrupt-header and truncated-body tests fail cleanly. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-TTS-006** | Playback is streamed: audio is consumed and played in bounded chunks, not buffered as a whole response. | H4 | H2C-MEM-001; H4-TTS-SPEAKER-002 | Peak heap during playback stays within the H2c budget. | SERIAL-HIL; ACOUSTIC | NOT EXECUTED | NOT MEASURED. |
@@ -222,14 +222,14 @@ not test passes and supply no compatibility evidence.**
 | **YKV-TTS-008** | Amplifier sequence: start I2S TX → wait 5–10 ms → AMP_ENABLE high → send PCM → AMP_ENABLE low → stop TX. AMP_ENABLE is low on every error path. | H4 | H1-AMPSEQ-001; H1-AMPERR-002; H4-E2E-NEG-003 | Sequence captured in logs; error-path test leaves amplifier off. | SERIAL-HIL; ACOUSTIC | NOT EXECUTED | NOT MEASURED — authorized H1 image's bounded software/acoustic pair is not H4 product playback acceptance; H1 remains open. |
 | **YKV-TTS-009** | At most three external TLS sessions exist, used sequentially, never concurrently. | H2c/H4 | H2C-MEM-001; H2B-TLS-001; H4-CONTRACT-CHAIN; H5-TLS-MEM-003 | Memory and connection report shows no overlap. | SERIAL-HIL; REAL-UPSTREAM | NOT EXECUTED | NOT MEASURED — no TLS client/session trace. H2c owns memory proof; H4 additionally traces non-overlapping external TLS in the device-direct chain. |
 | **YKV-LLM001** | The device calls only `{llm.base_url}/chat/completions` directly over validated HTTPS. It sends the exact retained `llm.authorization_value` as the sole `Authorization` header value, with no other custom authentication/session/gateway header and no credential in URL/body. | H4 | H4-LLM-REAL-001; H4-CONTRACT-CHAIN; DEV-LLM-MOCK-001 | Sanitized header-name/body audit proves exact path, retained-value use without transformation, no additional auth identity and no intermediate service. | REAL-UPSTREAM | **BLOCKED** | No direct LLM address, model identity or credential available; no request made. No matching main runtime client exists. |
-| **YKV-LLM002** | Request and response are bounded non-streaming JSON using the frozen envelope below, transcript cap 1,330 Unicode scalar values, request body <=8,192 B and mechanical response-body cap 16,384 B. Response Content-Type must be JSON and `choices[0].message.content` a nonempty string within `llm.max_chars`. Wrong Content-Type, empty or multi-element `choices`, wrong shapes/types, malformed JSON, streaming, truncation, oversized content or responses exceeding the cap are rejected; no partial answer reaches TTS. | H4 | HOST-UNIT-LLM-PARSER-001; DEV-LLM-MOCK-001 | Planned host parser and device mock cases distinguish parse acceptance from truncation/cap rejection for each listed invalid shape. | HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | Planned only: no parser, host-unit run or direct LLM integration exists. Requirements freeze request working allocation <=7,680 B, response working allocation <=8,192 B, request body <=8,192 B and mechanical response input cap 16,384 B; these are not memory measurements. See test-plan sections 10 (`HOST-UNIT-PORTAL-CONFIG-001`) and 12 (`HOST-UNIT-LLM-PARSER-001` / `DEV-LLM-MOCK-001`) for planned case lists to be populated after a real build. |
+| **YKV-LLM002** | Request and response are bounded non-streaming JSON using the frozen envelope below, with request buffers sized dynamically from the heap budget (no fixed transcript character cap) and a mechanical 16,384 B complete response-body input cap. Response Content-Type must be JSON and `choices[0].message.content` a nonempty string with no fixed character cap. Wrong Content-Type, empty or multi-element `choices`, wrong shapes/types, malformed JSON, streaming, truncation, oversized content or responses exceeding the cap are rejected; no partial answer reaches TTS. | H4 | HOST-UNIT-LLM-PARSER-001; DEV-LLM-MOCK-001 | Host parser and device mock cases distinguish parse acceptance from truncation/cap rejection for each listed invalid shape. | HOST-UNIT; DEV-MOCK-HIL | **PARTIAL** | HOST-UNIT parser coverage exists (9/9 host ctest PASS, including uncapped answer extraction/validation and exact request sizing); real device/provider DEV-MOCK-HIL and upstream closure remain NOT EXECUTED. Dynamic sizing is not a measured heap claim. |
 | **YKV-LLM003** | Outbound `model` is exactly `llm.model_id`; there is no compiled/default model, agent, chat identity, conversation ID, automatic model discovery or `/models` call. | H4 | DEV-LLM-MOCK-001; HOST-UNIT-LLM-PARSER-001; H0-CONTRACT-001 | Request/config audit shows only configured `model`; no management request or fallback identity. | DOCUMENT; HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | No direct LLM model configuration, product implementation or audit. Absence of `/models` is a planned assertion, not a measured pass. |
 | **YKV-LLM004** | No tools, tool choices, function calls or execution are requested or performed. Tool-related messages and replies (`tool_calls`, tool/function messages, finish reasons requiring a tool, or non-text tool JSON) are rejected, never treated as an answer. | H4 | HOST-UNIT-LLM-PARSER-001; DEV-LLM-MOCK-001 | Tool-shaped request/response fixtures are rejected without tool execution or TTS text forwarding. | HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | Planned only; no tool-request or execution path is claimed as integrated or tested. |
 | **YKV-LLM005** | Cancellation closes the existing HTTP socket, releases request resources and starts no second HTTP cancellation or replacement request. | H4 | H4-E2E-NEG-003; DEV-LLM-MOCK-001 | Cancel test shows one request/socket close and no subsequent request for that turn; next turn can use a fresh socket. | DEV-MOCK-HIL; SERIAL-HIL | **BLOCKED** | No turn/socket implementation or configured upstream. |
-| **YKV-LLM006** | Each request carries text only: current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no system/assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | DEV-LLM-MOCK-001; HOST-UNIT-LLM-PARSER-001 | Body audit finds exactly the frozen fields, one current user message and no foreign configuration or secret. | HOST-UNIT; DEV-MOCK-HIL | **NOT EXECUTED** | Planned serializer and mock checks only; no current request body exists to inspect. |
+| **YKV-LLM006** | Each request carries text only: the saved optional `system_prompt` as the leading `role=system` message (omitted when empty) followed by current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | DEV-LLM-MOCK-001; HOST-UNIT-LLM-PARSER-001 | Body audit finds the frozen fields, optional system message, one current user message and no foreign configuration or secret. | HOST-UNIT; DEV-MOCK-HIL | **PARTIAL** | HOST-UNIT request-body tests cover exact system+user order, escaping and empty/NULL omission; device/provider closure remains NOT EXECUTED. |
 | **YKV-LLM007** | Upstream connect/read/overall timeout, HTTP status error, TLS failure, disconnect or response validation failure ends the turn safely with an error indication and idle/recoverable state; the next valid turn works. | H4 | DEV-LLM-MOCK-001; H5-RECOVERY-002 | Controlled fault matrix shows bounded failure, no hang/reboot/amplifier enable/partial TTS and next-turn recovery. | DEV-MOCK-HIL; REAL-UPSTREAM | **BLOCKED** | No direct LLM client/turn engine or upstream credentials. |
 | **YKV-LLM008** | No transcript, answer or request history is persisted on the device or sent in later turns. Each request is stateless and contains current transcript only; no remote conversation context or service-side memory is assumed or claimed. | H4 | H4-LLM-STATELESS-001; DEV-LLM-MOCK-001 | Consecutive-turn sanitized request comparison and NVS/RAM review show no transcript/answer history or conversation identifier and no history-dependent second body. | SERIAL-HIL; DOCUMENT | **NOT EXECUTED** | This renamed planned test has no execution record and is not legacy acceptance. No product state or history path is claimed. |
-| **YKV-LLM009** | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | HOST-UNIT-PORTAL-CONFIG-001; H2A-PORTAL-SEC-001; DEV-LLM-MOCK-001 | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. | HOST-UNIT; NETWORK-HIL; DEV-MOCK-HIL | **NOT EXECUTED** | Planned config-integrity coverage. No portal schema-2 runtime or provider credential test is present. |
+| **YKV-LLM009** | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | HOST-UNIT-PORTAL-CONFIG-001; H2A-PORTAL-SEC-001; DEV-LLM-MOCK-001 | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. | HOST-UNIT; NETWORK-HIL; DEV-MOCK-HIL | **NOT EXECUTED** | Planned config-integrity coverage. Host schema-4 parser tests exist, but no live portal schema-4 runtime or provider credential isolation test is recorded. |
 | **YKV-WAKE-001** | H4 requires a ready pre-trained **English** microWakeWord model embedded in firmware. No custom Turkish model, no training, no fine-tuning. | H3b | H3B-WAKE-001 | Firmware contains the model; build log names its source and license. | ACOUSTIC; SERIAL-HIL | NOT EXECUTED | NOT MEASURED — no wake model or H3b build. |
 | **YKV-WAKE-002** | Model source and license are included in the repository third-party notices. | H3b | H3B-NOTICE-001 | Notice file lists model name, source URL and license. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
 | **YKV-WAKE-003** | The exact model file and its wake phrase are **not** fixed by this document; they are a verification item. | H3b | H3B-WAKE-001; H3B-NOTICE-001 | `VERIFY`: chosen model, phrase and license recorded before H3b closes. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
@@ -397,14 +397,14 @@ TTS test panel increment (2026-12-16): the portal now has a sibling TTS fieldset
 model, voice id, timeout, up to 8 custom headers (including `Authorization`), request textarea,
 and a playable `<audio controls>` result. Endpoint configuration is stored as plaintext JSON in
 the same `appcfg` NVS namespace under `ttstest`; GET returns header names only and no values.
-`POST /api/tts-test/request` accepts up to 2048 characters (`{"input":"..."}`), calls
+`POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 16 KiB request-body/heap budget; TTS input is spoken in ~180-scalar pieces with no piece-count cap), calls
 `{base_url}/audio/speech` with the saved custom headers and CA validation, and streams the
 incremental chunked WAV response to the browser via `httpd_resp_send_chunk` (RIFF/WAVE prefix
 verified before headers; the full audio is not buffered on the device). Non-2xx upstream status
 maps to `upstream_status`; a malformed 2xx body maps to `invalid_response`. The LLM panel copies
 its response text into the TTS input, and the TTS panel can send the LLM response directly and
 play the returned audio. Host-unit tests cover TTS voice-id validation, secret-free public JSON
-with voice id, and the 2048-character TTS prompt (7/7 suites PASS, GCC 16.2.0 unsanitized). A
+with voice id, uncapped TTS prompt acceptance and dynamic TTS chunk request sizing (9/9 suites PASS, ASan/UBSan, GCC). A
 local LAN chunked-WAV mock through the flashed device returned `200 audio/wav` byte-identical to
 the mock WAV, forwarded the saved `Authorization` header, and rejected a fresh config missing
 `voice_id`. A streaming stall seen when an upstream TTS response and the browser chunked download
@@ -728,7 +728,7 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   failure still yields a complete (if partial) playable WAV instead of a browser error.
 - **Fix (device/provider pipeline).** A TTS piece that fails before any of its PCM is forwarded is
   retried once; after the first PCM byte it is not retried, so the concatenated WAV never repeats or
-  corrupts audio. `TTS_CHUNK_MAX` is 48 so the 2048-scalar maximum input always fits.
+  corrupts audio. TTS pieces are spawned dynamically from the actual input length (no fixed piece-count cap), each bounded to the provider's measured ~180-scalar piece window.
 - **Fix (portal).** The panel's 2 s `/api/diagnostics` poll is skipped while a TTS stream is in
   flight, and `readWavStream()` keeps every received byte with `getReader()`; a dropped connection
   now yields the partial WAV (sizes patched, PCM rounded to an even byte count) with a warning that
@@ -873,33 +873,74 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   system-prompt box whose text is stored in the `llmtest` NVS record and sent with `role:
   system` on every LLM request. The STT-triggered pipeline keeps the STT transcript as the user
   content and uses the saved text as the system content.
-- **Config.** `ykv_llm_test_config_t.system_prompt[YKV_LLM_TEST_SYSTEM_PROMPT_MAX + 1]`
-  (`YKV_LLM_TEST_SYSTEM_PROMPT_MAX` = 2000). Validation: empty allowed; otherwise strict UTF-8
-  without C0 controls other than TAB/LF/CR and no DEL. `apply_json` accepts `system_prompt`
-  (string, optional; omitting retains, empty clears, duplicates rejected), and both
-  `encode_json` (NVS) and `public_json` (GET) include it. `YKV_LLM_TEST_JSON_MAX` and
-  `YKV_LLM_TEST_PUBLIC_JSON_MAX` raised to 12288 and `YKV_HTTP_REQUEST_MAX` to 14336 so a maximum
-  record plus a maximum prompt still fits one request/body.
-- **Request bodies.** `ykv_json_write_llm_request(model, system_prompt, transcript, extras,
-  count, out, cap)`: a non-empty prompt becomes the first `messages` element
+- **Config.** System prompt is heap-owned (`char *system_prompt` +
+  `size_t system_prompt_length`); there is no fixed character cap. Validation: empty/NULL allowed;
+  otherwise strict UTF-8 without C0 controls other than TAB/LF/CR and no DEL. `apply_json` accepts
+  `system_prompt` (string, optional; omitting retains, `""` clears, duplicates and non-strings
+  rejected), and both `encode_json` (NVS) and `public_json` (GET) include it. Persistence is
+  bounded only by the `llmtest` JSON/NVS budget `YKV_LLM_TEST_JSON_MAX` = 12 KiB (3 NVS pages);
+  `YKV_LLM_TEST_PUBLIC_JSON_MAX` = 12.25 KiB; prompt request bodies are bounded by
+  `YKV_LLM_TEST_REQUEST_BODY_MAX` = 16 KiB (HTTP/heap budget).
+- **Request bodies.** `ykv_json_llm_request_size(model, system_prompt, transcript, extras,
+  count)` and `ykv_json_write_llm_request(...)` size/build the exact cJSON body dynamically: a
+  non-empty prompt becomes the first `messages` element
   (`{"role":"system","content":...}`), followed by the unchanged single
   `{"role":"user","content":transcript}`; NULL/empty sends no system message and the body
   is byte-identical to the earlier format. `ykv_llm_test_chat` passes `config->system_prompt`
   (used by the panel request and by the device STT-LLM-TTS pipeline); `ykv_direct_chat` gains a
   system-prompt parameter and `turn.c` loads it from the stored `llmtest` record before each
   turn.
-- **Portal.** `portal.html` keeps `#llm-input` and adds `#llm-system` (textarea, maxlength
-  2000); `loadLlmTest()` fills it from GET and `#llm-save` sends `system_prompt` in the POST
-  body. Inline-only asset rule unchanged (`test_provisioning` checks the new ids).
-- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS (new assertions in
-  `test_product_protocol` for the exact system+user body, escaping, empty/NULL equivalence and
-  invalid/over-length rejection; `test_llm_test_config` for apply/retain/clear/max/over-length/
-  public/encode/round-trip/rejections; `test_llm_client_transport` for the wire body of
-  `ykv_llm_test_chat` with and without a system prompt; `test_provisioning` for the panel
-  markup). Build/flash: `yankivo.bin` builds (44% partition free) and flashes to COM7.
-  SERIAL-HIL + REAL-UPSTREAM partial (firmware `b1a2179-dirty`, real LLM `openclaw/main` via
-  the device): POST with system_prompt returned `{"saved":true}`, GET returned the text;
-  `POST /api/llm-test/request` returned HTTP 200 and the answer began with the prompt's `[SYS]`
-  marker; clearing returned `"system_prompt":""` in GET.
-- **Limits.** The STT->LLM->TTS pipeline was not re-recorded with a non-empty system prompt
-  (it uses the same request writer tested by host unit tests); ACOUSTIC **NOT EXECUTED**.
+- **Portal.** `portal.html` keeps `#llm-input` and adds `#llm-system` (`Sistem istemi (system
+  rolü; boşsa gönderilmez)`, no `maxlength`); `loadLlmTest()` fills it from GET and `#llm-save`
+  sends `system_prompt` in the POST body. Inline-only asset rule unchanged (`test_provisioning`
+  checks the new ids).
+- **Executed evidence (historical, before the uncapped increment).** HOST-UNIT: host `ctest`
+  9/9 PASS; firmware built and flashed to COM7. SERIAL-HIL + REAL-UPSTREAM partial (firmware
+  `b1a2179-dirty`, real LLM `openclaw/main` via the device): POST with system_prompt returned
+  `{"saved":true}`, GET returned the text; `POST /api/llm-test/request` returned HTTP 200 and
+  the answer began with the prompt's `[SYS]` marker; clearing returned `"system_prompt":""` in
+  GET.
+- **Limits.** The STT->LLM->TTS pipeline was not re-recorded with a non-empty system prompt;
+  ACOUSTIC **NOT EXECUTED**.
+
+## Increment 2026-12-18 (later): remove arbitrary character limits; schema 4
+
+- **Request.** Remove every arbitrary character limit (`#llm-system`, `#llm-input`, TTS/answer/
+  transcript/pipeline/status text) so limits derive only from device memory, HTTP, NVS and heap
+  budgets.
+- **Config/portal.** `app_config` removed `llm_max_chars`/`tts_max_chars` and
+  `APP_CONFIG_TEXT_MAX`/`APP_CONFIG_TEXT_DEFAULT`; `APP_CONFIG_SCHEMA_VERSION` is 4 and the config
+  store requires exact schema/version, so older/unknown schemas fail closed without migration or
+  old-secret reuse. The fix for upgraded devices keeps that rule: an explicit authorized
+  first-setup provisioning save detects an incompatible-schema `meta` record, erases the `appcfg`
+  namespace without decoding or migrating it, and writes a fresh schema-4 generation 1; corrupt
+  current-schema records still fail closed and are never silently overwritten. A failed fresh
+  first save erases any partial pending write so a retry is not poisoned. Boot logs
+  `Incompatible appcfg schema; provisioning will replace it` when load returns `bad_schema`.
+  Portal removed `#lmax`/`#tmax` and all `maxlength` attributes on the three prompt textareas; the
+  default `#llm-input` value remains real UTF-8 `Merhaba, kendini kısaca tanıt.`; only fixed-schema
+  provisioning inputs keep `maxlength`. The LLM/TTS/STT test records persist in NVS bounded only
+  by the 12 KiB JSON budget; prompt bodies by the 16 KiB body budget.
+- **Writers/readers.** `json_protocol` answer/TTS validation/output no longer takes or enforces
+  `max_chars` (bounded only by output capacity); LLM/TTS/STT request sizing is exact and dynamic
+  from the heap; TTS is chunked at ~180 Unicode scalars on sentence/word boundaries with no
+  piece-count cap (`TTS_CHUNK_MAX` removed); `text_speech` Markdown/spoken conversion is bounded
+  only by the output buffer. Portal STT transcript and pipeline answers are heap-owned text slots
+  under the record lock; status/pipeline JSON is dynamically sized and escaped.
+- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS with ASan/UBSan and
+  `-Wall -Wextra -Wpedantic -Werror` (`audio_dsp`, `portal_config`, `provisioning`,
+  `product_protocol`, `llm_test_config`, `llm_client_bounds`, `llm_client_transport`,
+  `text_speech`, `config_store_esp_mock`), including the config-store mock cases for old-schema
+  rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt
+  schema-4 non-overwrite. Build/flash: firmware `idf.py build` produced `yankivo.bin` `0xfb6e0`
+  bytes (1,029,856; 44% app slot free) and flashed COM7 at 1,500,000 baud. SERIAL-HIL boot after
+  reset (firmware `0xfb6e0`, device still holding schema-3 NVS records because flashing did not
+  erase NVS): `No committed schema-4 configuration; opening setup AP`,
+  `Incompatible appcfg schema; provisioning will replace it`, `Setup AP ready at
+  http://192.168.4.1`, `Free heap: 160944; largest: 110592; config generation: 0`,
+  `Audio capture arena unavailable; I2S playback remains available`.
+- **Limits.** Device provisioning to `corpse` and the resulting schema-4 generation-1 load are
+  **NOT EXECUTED**: the host has only one Wi-Fi adapter and must stay on its only internet
+  connection (`bride`), so it cannot join `yankivo-setup`; NETWORK-HIL is **NOT MEASURED**.
+  ACOUSTIC remains **NOT EXECUTED**. The boot log above proves the schema-4 fail-closed boot and
+  replacement notice only, not a completed provisioning save.

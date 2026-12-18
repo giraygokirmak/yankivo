@@ -7,6 +7,7 @@
 #include "text_speech.h"
 #include "wav.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,12 +24,9 @@ static const char *const TTS_TAG = "ykv-tts";
  * panel therefore speaks the prepared text in sentence-sized requests and
  * concatenates their PCM behind one streaming WAV header. */
 #define TTS_CHUNK_CHARS 180U
-/* Pieces are cut at a sentence (>=90 chars), a word boundary (>=60) or a hard
- * 180-scalar limit, so the 2048-scalar maximum input needs at most 35 pieces. */
-#define TTS_CHUNK_MAX 48U
-/* Worst case spoken form of one chunk: 180 digits expand to 180 Turkish number
- * words. */
-#define TTS_CHUNK_SPOKEN_MAX 2048U
+/* Pieces are cut at a sentence (>=90 chars), a word boundary (>=60) or the
+ * provider's measured 180-scalar piece window. There is no piece-count cap:
+ * the input itself is bounded by the request/heap budget at call time. */
 
 /* Never log provider bodies, URLs or authorization values. */
 static esp_err_t init_client(esp_http_client_handle_t *out,
@@ -126,7 +124,7 @@ static esp_err_t post_request(esp_http_client_handle_t client, const uint8_t *bo
  * provider streams despite stream:false. Raw chunks are never retained. */
 static esp_err_t read_llm_answer(esp_http_client_handle_t client,
                                  char *answer, size_t answer_size,
-                                 unsigned max_unicode_scalars)
+                                 size_t response_max)
 {
     const int status = esp_http_client_get_status_code(client);
     if (status < 200 || status >= 300) return HTTP_STATUS_ERROR;
@@ -157,16 +155,18 @@ static esp_err_t read_llm_answer(esp_http_client_handle_t client,
                 }
                 if (c == '{') {
                     mode = 1;
-                    json = (uint8_t *)malloc(YKV_HTTP_RESPONSE_MAX + 1U);
+                    json = (uint8_t *)malloc(response_max + 1U);
                     if (json == NULL) { result = ESP_ERR_NO_MEM; break; }
                 } else {
                     mode = 2;
-                    line = (char *)malloc(2048U);
+                    /* An SSE event line can be at most as long as the whole
+                     * bounded response stream. */
+                    line = (char *)malloc(response_max + 1U);
                     if (line == NULL) { result = ESP_ERR_NO_MEM; break; }
                 }
             } else if (mode == 1) {
                 const size_t remaining = (size_t)got - offset;
-                if (remaining > YKV_HTTP_RESPONSE_MAX - json_used) {
+                if (remaining > response_max - json_used) {
                     result = ESP_ERR_INVALID_SIZE;
                     break;
                 }
@@ -193,7 +193,7 @@ static esp_err_t read_llm_answer(esp_http_client_handle_t client,
                         break;
                     }
                 } else {
-                    if (line_used >= 2048U) {
+                    if (line_used >= response_max) {
                         result = ESP_ERR_INVALID_SIZE;
                         break;
                     }
@@ -212,8 +212,7 @@ static esp_err_t read_llm_answer(esp_http_client_handle_t client,
             } else {
                 json[json_used] = 0U;
                 if (!ykv_json_extract_llm_answer((const char *)json, json_used,
-                                                 answer, answer_size,
-                                                 max_unicode_scalars)) {
+                                                 answer, answer_size)) {
                     result = HTTP_STATUS_ERROR;
                 }
             }
@@ -231,7 +230,7 @@ static esp_err_t read_llm_answer(esp_http_client_handle_t client,
                 if (!sse_done && !esp_http_client_is_complete_data_received(client)) {
                     result = ESP_FAIL;
                 } else if (answer_used == 0U ||
-                           !ykv_json_llm_text_valid(answer, max_unicode_scalars)) {
+                           !ykv_json_llm_text_valid(answer)) {
                     result = HTTP_STATUS_ERROR;
                 }
             }
@@ -239,11 +238,11 @@ static esp_err_t read_llm_answer(esp_http_client_handle_t client,
     }
     if (result != ESP_OK) answer[0] = '\0';
     if (line != NULL) {
-        memset(line, 0, 2048U);
+        memset(line, 0, response_max + 1U);
         free(line);
     }
     if (json != NULL) {
-        memset(json, 0, YKV_HTTP_RESPONSE_MAX + 1U);
+        memset(json, 0, response_max + 1U);
         free(json);
     }
     return result;
@@ -314,9 +313,14 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
     if (config == NULL || text == NULL || answer == NULL || answer_size < 2U) {
         return ESP_ERR_INVALID_ARG;
     }
-    char *request = malloc(YKV_HTTP_REQUEST_MAX);
+    const size_t request_size = ykv_json_llm_request_size(
+        config->llm.model_id, system_prompt, text, NULL, 0U);
+    if (request_size == 0U || request_size > (size_t)INT32_MAX) {
+        answer[0] = '\0';
+        return ESP_ERR_INVALID_ARG;
+    }
+    char *request = malloc(request_size);
     uint8_t *response = malloc(YKV_HTTP_RESPONSE_MAX + 1U);
-    if (request != NULL) request[0] = '\0';
     if (request == NULL || response == NULL) {
         free(request);
         free(response);
@@ -326,7 +330,7 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
     const size_t length = ykv_json_write_llm_request(config->llm.model_id,
                                                       system_prompt, text,
                                                       NULL, 0U,
-                                                      request, YKV_HTTP_REQUEST_MAX);
+                                                      request, request_size);
     esp_http_client_handle_t client = NULL;
     esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
         init_client(&client, &config->llm, config->network.allow_insecure_http,
@@ -338,11 +342,11 @@ esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
     }
     if (client != NULL) (void)esp_http_client_cleanup(client);
     if (result == ESP_OK && !ykv_json_extract_llm_answer_auto(
-        (const char *)response, response_length, answer, answer_size, config->llm_max_chars)) {
+        (const char *)response, response_length, answer, answer_size)) {
         result = HTTP_STATUS_ERROR;
     }
     if (result != ESP_OK) answer[0] = '\0';
-    memset(request, 0, YKV_HTTP_REQUEST_MAX);
+    memset(request, 0, request_size);
     memset(response, 0, YKV_HTTP_RESPONSE_MAX + 1U);
     free(request);
     free(response);
@@ -394,17 +398,23 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
         !ykv_llm_test_config_valid(config, allow_insecure_http)) {
         return ESP_ERR_INVALID_ARG;
     }
-    char *request = (char *)malloc(YKV_HTTP_REQUEST_MAX);
-    if (request != NULL) request[0] = '\0';
+    const size_t request_size = ykv_json_llm_request_size(
+        config->model_id, ykv_llm_test_system_prompt(config), input,
+        config->extras, config->extra_count);
+    if (request_size == 0U || request_size > (size_t)INT32_MAX) {
+        answer[0] = '\0';
+        return ESP_ERR_INVALID_ARG;
+    }
+    char *request = (char *)malloc(request_size);
     if (request == NULL) {
         answer[0] = '\0';
         return ESP_ERR_NO_MEM;
     }
     const size_t length = ykv_json_write_llm_request(config->model_id,
-                                                      config->system_prompt, input,
+                                                      ykv_llm_test_system_prompt(config), input,
                                                       config->extras,
                                                       config->extra_count,
-                                                      request, YKV_HTTP_REQUEST_MAX);
+                                                      request, request_size);
     esp_http_client_handle_t client = NULL;
     esp_err_t result = length == 0U ? ESP_ERR_INVALID_ARG :
         init_test_client(config, "/chat/completions",
@@ -418,14 +428,14 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
     if (result == ESP_OK) {
         status = esp_http_client_get_status_code(client);
         if (status_out != NULL) *status_out = status;
-        result = read_llm_answer(client, answer, answer_size, APP_CONFIG_TEXT_MAX);
+        result = read_llm_answer(client, answer, answer_size, YKV_HTTP_RESPONSE_MAX);
     }
     if (client != NULL) {
         (void)esp_http_client_close(client);
         (void)esp_http_client_cleanup(client);
     }
     if (result != ESP_OK) answer[0] = '\0';
-    memset(request, 0, YKV_HTTP_REQUEST_MAX);
+    memset(request, 0, request_size);
     free(request);
     return result;
 }
@@ -434,6 +444,22 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
  * does not fit beside the per-request capture arena on this board, so STT uses
  * its own smaller cap. */
 #define YKV_STT_RESPONSE_MAX (8U * 1024U)
+
+/* Exact multipart head size for parts 0..parts-3 (the file header part is
+ * written separately or followed by the streaming WAV header). */
+static size_t stt_head_size(const ykv_llm_test_config_t *config, size_t parts)
+{
+    if (parts < 3U) return 0U;
+    size_t total = 0U;
+    for (size_t i = 0U; i + 2U < parts; ++i) {
+        const size_t n = ykv_json_stt_part_size_ex(
+            i, config->model_id, config->language,
+            config->extras, config->extra_count);
+        if (n == 0U || total > SIZE_MAX - n) return 0U;
+        total += n;
+    }
+    return total;
+}
 
 esp_err_t ykv_stt_test_transcribe(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
@@ -451,9 +477,18 @@ esp_err_t ykv_stt_test_transcribe(
     }
     const size_t extra_count = config->extra_count;
     const size_t parts = ykv_json_stt_part_count(extra_count);
-    const size_t head_capacity = 1024U + extra_count * 512U;
+    const size_t head_capacity = stt_head_size(config, parts);
+    const size_t tail_capacity = ykv_json_stt_part_size_ex(
+        parts != 0U ? parts - 1U : 0U, config->model_id, config->language,
+        config->extras, extra_count);
+    if (head_capacity == 0U || tail_capacity == 0U) return ESP_ERR_INVALID_SIZE;
     char *head = (char *)malloc(head_capacity);
-    if (head == NULL) return ESP_ERR_NO_MEM;
+    char *tail = (char *)malloc(tail_capacity);
+    if (head == NULL || tail == NULL) {
+        free(head);
+        free(tail);
+        return ESP_ERR_NO_MEM;
+    }
     size_t head_length = 0U;
     size_t tail_length = 0U;
     bool head_ok = parts != 0U;
@@ -465,10 +500,9 @@ esp_err_t ykv_stt_test_transcribe(
         if (n == 0U) { head_ok = false; break; }
         head_length += n;
     }
-    char tail[128];
     if (head_ok) {
         tail_length = ykv_json_append_stt_part_ex(
-            tail, sizeof(tail), parts - 1U, NULL, 0U,
+            tail, tail_capacity, parts - 1U, NULL, 0U,
             config->model_id, config->language,
             config->extras, extra_count);
         head_ok = tail_length != 0U;
@@ -476,6 +510,7 @@ esp_err_t ykv_stt_test_transcribe(
     if (!head_ok ||
         wav_length > (size_t)INT32_MAX - head_length - tail_length) {
         free(head);
+        free(tail);
         return ESP_ERR_INVALID_SIZE;
     }
     const size_t total_length = head_length + wav_length + tail_length;
@@ -492,6 +527,7 @@ esp_err_t ykv_stt_test_transcribe(
     if (result == ESP_OK) {
         result = write_all(client, (const uint8_t *)head, head_length);
     }
+    memset(head, 0, head_capacity);
     free(head);
     if (result == ESP_OK) {
         uint8_t *buffer = (uint8_t *)malloc(2048U);
@@ -550,6 +586,8 @@ esp_err_t ykv_stt_test_transcribe(
         memset(response, 0, YKV_STT_RESPONSE_MAX + 1U);
         free(response);
     }
+    memset(tail, 0, tail_capacity);
+    free(tail);
     return result;
 }
 
@@ -595,9 +633,20 @@ esp_err_t ykv_stt_test_transcribe_stream(
     }
     const size_t extra_count = config->extra_count;
     const size_t parts = ykv_json_stt_part_count(extra_count);
-    const size_t head_capacity = 1024U + extra_count * 512U;
+    const size_t head_bytes = stt_head_size(config, parts);
+    const size_t tail_capacity = ykv_json_stt_part_size_ex(
+        parts != 0U ? parts - 1U : 0U, config->model_id, config->language,
+        config->extras, extra_count);
+    if (head_bytes == 0U || tail_capacity == 0U ||
+        head_bytes > SIZE_MAX - YKV_WAV_HEADER_BYTES) return ESP_ERR_INVALID_SIZE;
+    const size_t head_capacity = head_bytes + YKV_WAV_HEADER_BYTES;
     char *head = (char *)malloc(head_capacity);
-    if (head == NULL) return ESP_ERR_NO_MEM;
+    char *tail = (char *)malloc(tail_capacity);
+    if (head == NULL || tail == NULL) {
+        free(head);
+        free(tail);
+        return ESP_ERR_NO_MEM;
+    }
     size_t head_length = 0U;
     bool head_ok = parts != 0U;
     for (size_t i = 0U; head_ok && i + 2U < parts; ++i) {
@@ -612,16 +661,17 @@ esp_err_t ykv_stt_test_transcribe_stream(
      * buffered call carries the header and PCM together. */
     if (!head_ok || head_capacity - head_length < YKV_WAV_HEADER_BYTES) {
         free(head);
+        free(tail);
         return ESP_ERR_INVALID_SIZE;
     }
     ykv_wav_write_streaming_header((uint8_t *)head + head_length);
     head_length += YKV_WAV_HEADER_BYTES;
-    char tail[128];
     const size_t tail_length = ykv_json_append_stt_part_ex(
-        tail, sizeof(tail), parts - 1U, NULL, 0U,
+        tail, tail_capacity, parts - 1U, NULL, 0U,
         config->model_id, config->language, config->extras, extra_count);
     if (tail_length == 0U) {
         free(head);
+        free(tail);
         return ESP_ERR_INVALID_SIZE;
     }
     char content_type[72];
@@ -636,6 +686,7 @@ esp_err_t ykv_stt_test_transcribe_stream(
     if (result == ESP_OK) {
         result = write_chunk(client, (const uint8_t *)head, head_length);
     }
+    memset(head, 0, head_capacity);
     free(head);
     uint8_t *buffer = NULL;
     size_t pcm_bytes = 0U;
@@ -709,46 +760,28 @@ esp_err_t ykv_stt_test_transcribe_stream(
         memset(response, 0, YKV_STT_RESPONSE_MAX + 1U);
         free(response);
     }
+    memset(tail, 0, tail_capacity);
+    free(tail);
     return result;
 }
 
-/* Byte length of the first max_chars UTF-8 scalars, never splitting a
- * character. The panel/config text limit applies to this source form. */
-static size_t utf8_prefix_length(const char *text, size_t max_chars)
+/* Dynamic spoken-form buffer bound for one input text. The text policy can
+ * expand digit runs (at most 12 digits per run) into Turkish number words; the
+ * resulting text is always bounded by a constant factor of the input bytes plus
+ * the fixed separators, never by a character count. */
+static size_t spoken_buffer_size(size_t input_length)
 {
-    const unsigned char *source = (const unsigned char *)text;
-    const size_t length = strlen(text);
-    size_t index = 0U;
-    size_t scalars = 0U;
-    while (index < length && scalars < max_chars) {
-        const unsigned char first = source[index];
-        size_t size = 0U;
-        if (first < 0x80U) size = 1U;
-        else if (first >= 0xc2U && first <= 0xdfU) size = 2U;
-        else if (first >= 0xe0U && first <= 0xefU) size = 3U;
-        else if (first >= 0xf0U && first <= 0xf4U) size = 4U;
-        if (size == 0U || index + size > length) break;
-        index += size;
-        ++scalars;
-    }
-    return index;
+    if (input_length > (SIZE_MAX - 64U) / 8U) return 0U;
+    return input_length * 8U + 64U;
 }
 
-/* Prepare the text actually sent to the TTS provider: the configured number of
- * source characters, with Markdown that is never spoken removed and numbers
- * written the way Turkish reads them. */
-static bool prepare_spoken_text(const char *text, size_t max_chars,
-                                char *output)
+/* Prepare the whole answer for TTS: Markdown that is never spoken is removed
+ * and numbers are written the way Turkish reads them. The output buffer is
+ * sized from the input length by the caller. */
+static bool prepare_spoken_text(const char *text, char *output,
+                                size_t output_size)
 {
-    const size_t prefix = utf8_prefix_length(text, max_chars);
-    char *source = (char *)malloc(prefix + 1U);
-    if (source == NULL) return false;
-    memcpy(source, text, prefix);
-    source[prefix] = '\0';
-    const bool ok = ykv_text_spoken(source, output, YKV_TEXT_SPOKEN_MAX);
-    memset(source, 0, prefix + 1U);
-    free(source);
-    return ok;
+    return ykv_text_spoken(text, output, output_size);
 }
 
 static size_t utf8_char_size(const unsigned char *text, size_t remaining)
@@ -1002,19 +1035,15 @@ esp_err_t ykv_tts_test_stream(
         !ykv_tts_test_config_valid(config, allow_insecure_http)) {
         return ESP_ERR_INVALID_ARG;
     }
-    char *request = (char *)malloc(YKV_HTTP_REQUEST_MAX);
+    char *request = NULL;
+    size_t request_size = 0U;
     uint8_t *buffer = (uint8_t *)malloc(TTS_STREAM_CHUNK);
-    if (request == NULL || buffer == NULL) {
-        free(request);
-        free(buffer);
-        return ESP_ERR_NO_MEM;
-    }
-    request[0] = '\0';
+    if (buffer == NULL) return ESP_ERR_NO_MEM;
     /* The provider is asked one sentence-sized piece at a time, so the text is
-     * converted piece by piece: the prepared text of the whole answer would not
-     * fit next to the request buffer, and a single long request is what makes
-     * VoxCPM2 return only the tail of the audio. */
-    const size_t source_length = utf8_prefix_length(input, APP_CONFIG_TEXT_MAX);
+     * converted piece by piece: a single long request is what makes VoxCPM2
+     * return only the tail of the audio. The whole input is spoken; there is no
+     * character-count cap here. */
+    const size_t source_length = strlen(input);
     tts_stream_t stream;
     memset(&stream, 0, sizeof(stream));
     stream.start = start;
@@ -1025,10 +1054,7 @@ esp_err_t ykv_tts_test_stream(
     unsigned chunks = 0U;
     esp_err_t result = ESP_OK;
     while (offset < source_length && result == ESP_OK) {
-        if (++chunks > TTS_CHUNK_MAX) {
-            result = ESP_ERR_INVALID_SIZE;
-            break;
-        }
+        ++chunks;
         while (offset < source_length &&
                (input[offset] == ' ' || input[offset] == '\t' ||
                 input[offset] == '\r' || input[offset] == '\n')) {
@@ -1049,25 +1075,69 @@ esp_err_t ykv_tts_test_stream(
             ++offset;
             continue;
         }
-        char piece[TTS_CHUNK_CHARS * 4U + 1U];
-        char spoken[TTS_CHUNK_SPOKEN_MAX];
+        const size_t piece_size = chunk_length + 1U;
+        char *piece = (char *)malloc(piece_size);
+        if (piece == NULL) {
+            result = ESP_ERR_NO_MEM;
+            break;
+        }
         memcpy(piece, input + offset, chunk_length);
         piece[chunk_length] = '\0';
+        const size_t spoken_size = spoken_buffer_size(chunk_length);
+        char *spoken = spoken_size != 0U ? (char *)malloc(spoken_size) : NULL;
+        if (spoken == NULL) {
+            memset(piece, 0, piece_size);
+            free(piece);
+            result = ESP_ERR_NO_MEM;
+            break;
+        }
         /* Markdown and numbers are prepared per piece; if that cannot fit, the
          * JSON-safe form is spoken instead of failing the whole request. */
-        if (!ykv_text_spoken(piece, spoken, sizeof(spoken)) &&
-            !ykv_text_json_safe(piece, spoken, sizeof(spoken))) {
-            memset(piece, 0, sizeof(piece));
-            memset(spoken, 0, sizeof(spoken));
+        if (!ykv_text_spoken(piece, spoken, spoken_size) &&
+            !ykv_text_json_safe(piece, spoken, spoken_size)) {
+            memset(piece, 0, piece_size);
+            memset(spoken, 0, spoken_size);
+            free(piece);
+            free(spoken);
             result = ESP_ERR_INVALID_ARG;
             break;
         }
+        const size_t needed = ykv_json_tts_request_size(
+            config->model_id, config->voice_id, spoken, 100U,
+            config->extras, config->extra_count);
+        if (needed == 0U || needed > (size_t)INT32_MAX) {
+            memset(piece, 0, piece_size);
+            memset(spoken, 0, spoken_size);
+            free(piece);
+            free(spoken);
+            result = ESP_ERR_INVALID_ARG;
+            break;
+        }
+        if (needed > request_size) {
+            if (request != NULL) {
+                memset(request, 0, request_size);
+                free(request);
+            }
+            request = (char *)malloc(needed);
+            if (request == NULL) {
+                request_size = 1U;
+                memset(piece, 0, piece_size);
+                memset(spoken, 0, spoken_size);
+                free(piece);
+                free(spoken);
+                result = ESP_ERR_NO_MEM;
+                break;
+            }
+            request_size = needed;
+        }
         const size_t length = ykv_json_write_tts_request(
             config->model_id, config->voice_id, spoken, 100U,
-            sizeof(spoken) - 1U, config->extras, config->extra_count,
-            request, YKV_HTTP_REQUEST_MAX);
-        memset(piece, 0, sizeof(piece));
-        memset(spoken, 0, sizeof(spoken));
+            config->extras, config->extra_count,
+            request, request_size);
+        memset(piece, 0, piece_size);
+        memset(spoken, 0, spoken_size);
+        free(piece);
+        free(spoken);
         if (length == 0U) {
             result = ESP_ERR_INVALID_ARG;
             break;
@@ -1098,8 +1168,10 @@ esp_err_t ykv_tts_test_stream(
             break;
         }
     }
-    memset(request, 0, YKV_HTTP_REQUEST_MAX);
-    free(request);
+    if (request != NULL) {
+        memset(request, 0, request_size);
+        free(request);
+    }
     free(buffer);
     if (result == ESP_OK && (!stream.started || forwarded == 0U)) {
         result = HTTP_STATUS_ERROR;
@@ -1142,26 +1214,40 @@ esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
     playback_t playback = {start_playback, write_playback, ctx, ESP_OK, false};
     if (config == NULL || answer == NULL || start_playback == NULL ||
         write_playback == NULL || finish_playback == NULL) return ESP_ERR_INVALID_ARG;
-    char *request = malloc(YKV_HTTP_REQUEST_MAX);
-    char *spoken = malloc(YKV_TEXT_SPOKEN_MAX);
+    char *request = NULL;
+    size_t request_size = 0U;
+    const size_t spoken_size = spoken_buffer_size(strlen(answer));
+    char *spoken = spoken_size != 0U ? (char *)malloc(spoken_size) : NULL;
     uint8_t *response = malloc(YKV_TTS_RESPONSE_MAX + 1U);
     uint8_t *decode = malloc(YKV_TTS_DECODE_BUFFER_BYTES);
-    if (request == NULL || spoken == NULL || response == NULL || decode == NULL) {
-        free(request);
-        free(spoken);
+    if (spoken == NULL || response == NULL || decode == NULL) {
+        if (spoken != NULL) {
+            memset(spoken, 0, spoken_size);
+            free(spoken);
+        }
         free(response);
         free(decode);
         (void)finish_playback(ctx);
         return ESP_ERR_NO_MEM;
     }
-    const bool prepared = prepare_spoken_text(answer, config->tts_max_chars,
-                                              spoken) ||
-                          ykv_text_json_safe(answer, spoken,
-                                             YKV_TEXT_SPOKEN_MAX);
-    const size_t request_length = prepared ? ykv_json_write_tts_request(
-        config->tts.model_id, config->voice_id, spoken, config->tts_speed_x100,
-        YKV_TEXT_SPOKEN_MAX - 1U, NULL, 0U, request, YKV_HTTP_REQUEST_MAX) : 0U;
-    memset(spoken, 0, YKV_TEXT_SPOKEN_MAX);
+    const bool prepared = prepare_spoken_text(answer, spoken, spoken_size) ||
+                          ykv_text_json_safe(answer, spoken, spoken_size);
+    size_t request_length = 0U;
+    if (prepared) {
+        request_size = ykv_json_tts_request_size(
+            config->tts.model_id, config->voice_id, spoken, config->tts_speed_x100,
+            NULL, 0U);
+        if (request_size != 0U && request_size <= (size_t)INT32_MAX) {
+            request = (char *)malloc(request_size);
+            if (request != NULL) {
+                request_length = ykv_json_write_tts_request(
+                    config->tts.model_id, config->voice_id, spoken,
+                    config->tts_speed_x100, NULL, 0U,
+                    request, request_size);
+            }
+        }
+    }
+    memset(spoken, 0, spoken_size);
     free(spoken);
     esp_http_client_handle_t client = NULL;
     if (request_length == 0U) playback.result = ESP_ERR_INVALID_ARG;
@@ -1185,9 +1271,11 @@ esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
         &written) && playback.result == ESP_OK) playback.result = ESP_FAIL;
     const esp_err_t finished = finish_playback(ctx);
     if (playback.result == ESP_OK && (finished != ESP_OK || written == 0U)) playback.result = ESP_FAIL;
-    memset(request, 0, YKV_HTTP_REQUEST_MAX);
+    if (request != NULL) {
+        memset(request, 0, request_size);
+        free(request);
+    }
     memset(response, 0, YKV_TTS_RESPONSE_MAX + 1U);
-    free(request);
     free(response);
     free(decode);
     return playback.result;

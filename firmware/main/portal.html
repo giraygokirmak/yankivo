@@ -12,47 +12,45 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <p id="status" role="status">Ayarlar yükleniyor…</p>
 <form id="settings">
 <fieldset><legend>Wi‑Fi ve cihaz</legend>
-<label for="device">Cihaz adı</label><input id="device" name="device_name" data-wifi maxlength="32" required value="yankivo">
-<label for="ssid">Wi‑Fi adı (SSID)</label><input id="ssid" data-wifi maxlength="32" required autocomplete="off">
+<label for="device">Cihaz adı (bulunduğun yere göre en fazla 32 bayt)</label><input id="device" name="device_name" data-wifi required value="yankivo">
+<label for="ssid">Wi‑Fi adı (SSID; 802.11 sınırı en fazla 32 bayt)</label><input id="ssid" data-wifi required autocomplete="off">
 <button type="button" id="scan">Ağları Tara</button>
 <label for="scan-list">Görünen ağlar</label><select id="scan-list" disabled><option value="">— Ağları taramak için “Ağları Tara” —</option></select>
-<label for="password">Wi‑Fi parolası</label><input id="password" type="password" data-wifi maxlength="64" autocomplete="new-password">
+<label for="password">Wi‑Fi parolası</label><input id="password" type="password" data-wifi autocomplete="new-password">
 <span class="muted">Boş bırakmak kayıtlı parolayı korur. Açık ağ için “Açık ağ” işaretleyin.</span>
 <label><input id="open" type="checkbox"> Açık ağ (kayıtlı parolayı temizle)</label>
 <label><input id="insecure" type="checkbox" data-wifi> Geliştirme için sağlayıcılarda HTTP’ye izin ver (şifresiz)</label>
 <div id="wifi-state" class="muted"></div>
 </fieldset>
 <fieldset id="services"><legend>Konuşmayı metne çevirme (STT)</legend>
-<label for="surl">Temel URL</label><input id="surl" placeholder="https://sağlayıcı.example/v1" required maxlength="192">
-<label for="smodel">Model</label><input id="smodel" required maxlength="64" autocomplete="off">
-<label for="sauth">Tam Authorization başlık satırı</label><input id="sauth" type="password" placeholder="Authorization: Bearer …" maxlength="399" autocomplete="off">
+<label for="surl">Temel URL</label><input id="surl" placeholder="https://sağlayıcı.example/v1" required>
+<label for="smodel">Model</label><input id="smodel" required autocomplete="off">
+<label for="sauth">Tam Authorization başlık satırı</label><input id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input id="sconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
-<label for="slang">Dil</label><input id="slang" class="small" value="tr" maxlength="8" required>
+<label for="slang">Dil</label><input id="slang" class="small" value="tr" required>
 <label for="stimeout">Zaman aşımı (1…120 s)</label><input id="stimeout" class="small" type="number" min="1" max="120" value="60">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
-<label for="lurl">Temel URL</label><input id="lurl" placeholder="https://sağlayıcı.example/v1" required maxlength="192">
-<label for="lmodel">Model</label><input id="lmodel" required maxlength="64" autocomplete="off">
-<label for="lauth">Tam Authorization başlık satırı</label><input id="lauth" type="password" placeholder="Authorization: Bearer …" maxlength="399" autocomplete="off">
+<label for="lurl">Temel URL</label><input id="lurl" placeholder="https://sağlayıcı.example/v1" required>
+<label for="lmodel">Model</label><input id="lmodel" required autocomplete="off">
+<label for="lauth">Tam Authorization başlık satırı</label><input id="lauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="ltimeout">Zaman aşımı (1…120 s)</label><input id="ltimeout" class="small" type="number" min="1" max="120" value="60">
-<label for="lmax">Azami yanıt karakteri</label><input id="lmax" class="small" type="number" min="1" max="2048" value="1000">
-<label for="turl">Temel URL</label><input id="turl" placeholder="https://sağlayıcı.example/v1" required maxlength="192">
-<label for="tmodel">Model</label><input id="tmodel" required maxlength="64" autocomplete="off">
-<label for="tauth">Tam Authorization başlık satırı</label><input id="tauth" type="password" placeholder="Authorization: Bearer …" maxlength="399" autocomplete="off">
+<label for="turl">Temel URL</label><input id="turl" placeholder="https://sağlayıcı.example/v1" required>
+<label for="tmodel">Model</label><input id="tmodel" required autocomplete="off">
+<label for="tauth">Tam Authorization başlık satırı</label><input id="tauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input id="tconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
-<label for="voice">Ses kimliği</label><input id="voice" required maxlength="64" autocomplete="off">
+<label for="voice">Ses kimliği</label><input id="voice" required autocomplete="off">
 <label for="ttimeout">Zaman aşımı (1…120 s)</label><input id="ttimeout" class="small" type="number" min="1" max="120" value="60">
-<label for="tmax">Azami metin karakteri</label><input id="tmax" class="small" type="number" min="1" max="2048" value="1000">
 <label for="speed">Hız</label><select id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
 </fieldset>
 <button type="submit" id="save">Wi‑Fi’yi doğrula, kaydet ve yeniden başlat</button><button type="button" id="turn" hidden>Bir tur dene</button>
 </form>
 <fieldset id="llm-test"><legend>LLM test paneli (OpenAI uyumlu /v1)</legend>
 <p class="muted">İstek cihaz üzerinden gönderilir; STA bağlantısı gerekir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
-<label for="llm-url">Temel URL (/v1 ile bitmeli)</label><input id="llm-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
-<label for="llm-model">Model</label><input id="llm-model" maxlength="64" autocomplete="off">
+<label for="llm-url">Temel URL (/v1 ile bitmeli)</label><input id="llm-url" placeholder="https://api.openai.com/v1" autocomplete="off">
+<label for="llm-model">Model</label><input id="llm-model" autocomplete="off">
 <label for="llm-timeout">Zaman aşımı (1…600 s)</label><input id="llm-timeout" class="small" type="number" min="1" max="600" value="120">
-<label for="llm-system">Sistem istemi (system rolü; boşsa gönderilmez, 2000 karaktere kadar)</label><textarea id="llm-system" rows="3" maxlength="2000"></textarea>
+<label for="llm-system">Sistem istemi (system rolü; boşsa gönderilmez)</label><textarea id="llm-system" rows="3"></textarea>
 <span class="muted">Kaydedilir ve LLM test paneli ile cihazdaki STT→LLM→TTS zinciri dahil tüm LLM isteklerinde <code>system</code> mesajı olarak gönderilir. Kullanıcı mesajı yine istek metni veya STT transkriptidir.</span>
 <div><strong>Özel başlıklar</strong> <button type="button" id="llm-add-header">Başlık ekle</button></div>
 <div id="llm-headers"></div>
@@ -62,16 +60,16 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <span class="muted">İstek gövdesine eklenir (ör. <code>user</code>, <code>max_completion_tokens</code>). Tür: metin, sayı, true/false veya JSON. Yönetilen alanlar (model, messages, stream, input, voice, file, language, response_format, speed, temperature) reddedilir.</span>
 <div><button type="button" id="llm-save">LLM ayarlarını kaydet</button><button type="button" id="llm-clear">Ayarları temizle</button></div>
 <div id="llm-save-status" class="muted" role="status"></div>
-<label for="llm-input">İstek metni</label><textarea id="llm-input" rows="3" maxlength="1000">Merhaba, kendini kısaca tanıt.</textarea>
+<label for="llm-input">İstek metni</label><textarea id="llm-input" rows="3">Merhaba, kendini kısaca tanıt.</textarea>
 <div><button type="button" id="llm-send">İstek gönder</button></div>
 <div id="llm-request-status" class="muted" role="status"></div>
 <label for="llm-response">Yanıt</label><div id="llm-response" class="muted" role="log"></div>
 </fieldset>
 <fieldset id="tts-test"><legend>TTS test paneli (OpenAI uyumlu /v1)</legend>
 <p class="muted">Ses isteği cihaz üzerinden <code>/audio/speech</code> adresine gönderilir; yanıt WAV akışı olarak alınır. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
-<label for="tts-url">Temel URL (/v1 ile bitmeli)</label><input id="tts-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
-<label for="tts-model">Model</label><input id="tts-model" maxlength="64" autocomplete="off">
-<label for="tts-voice">Ses kimliği</label><input id="tts-voice" maxlength="64" placeholder="alloy" autocomplete="off">
+<label for="tts-url">Temel URL (/v1 ile bitmeli)</label><input id="tts-url" placeholder="https://api.openai.com/v1" autocomplete="off">
+<label for="tts-model">Model</label><input id="tts-model" autocomplete="off">
+<label for="tts-voice">Ses kimliği</label><input id="tts-voice" placeholder="alloy" autocomplete="off">
 <label for="tts-timeout">Zaman aşımı (1…600 s)</label><input id="tts-timeout" class="small" type="number" min="1" max="600" value="120">
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
 <div id="tts-headers"></div>
@@ -81,16 +79,16 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <span class="muted">Ses isteği gövdesine eklenir (ör. <code>speed</code> dışında <code>instructions</code>). Yönetilen alanlar (model, messages, stream, input, voice, file, language, response_format, speed, temperature) reddedilir.</span>
 <div><button type="button" id="tts-save">TTS ayarlarını kaydet</button><button type="button" id="tts-clear">Ayarları temizle</button></div>
 <div id="tts-save-status" class="muted" role="status"></div>
-<label for="tts-input">İstek metni</label><textarea id="tts-input" rows="3" maxlength="2048"></textarea>
+<label for="tts-input">İstek metni</label><textarea id="tts-input" rows="3"></textarea>
 <div><button type="button" id="tts-from-llm">LLM yanıtını TTS’e gönder</button><button type="button" id="tts-send">Ses isteği gönder</button><button type="button" id="tts-play-hw" disabled>Voice HAT’ten oynat</button></div>
 <div id="tts-request-status" class="muted" role="status"></div>
 <label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
 <fieldset id="stt-test"><legend>STT test paneli (OpenAI uyumlu /v1)</legend>
 <p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonu 16 kHz mono olarak kaydedilir ve kayıt cihazda biriktirilmeden, alınırken sağlayıcıya akıtılır. Konuşma başladıktan sonra ayarlanan süre kadar sessizlik (varsayılan 0,6 saniye) kaydı kendiliğinden bitirir; konuşma hiç başlamazsa 6 saniye sonra vazgeçilir, üst sınır 30 saniyedir. Düğmeye tekrar basmak kaydı hemen durdurup gönderir.</p>
-<label for="stt-url">Temel URL (/v1 ile bitmeli)</label><input id="stt-url" maxlength="192" placeholder="https://api.openai.com/v1" autocomplete="off">
-<label for="stt-model">Model</label><input id="stt-model" maxlength="64" autocomplete="off">
-<label for="stt-language">Dil</label><input id="stt-language" class="small" maxlength="8" value="tr" autocomplete="off">
+<label for="stt-url">Temel URL (/v1 ile bitmeli)</label><input id="stt-url" placeholder="https://api.openai.com/v1" autocomplete="off">
+<label for="stt-model">Model</label><input id="stt-model" autocomplete="off">
+<label for="stt-language">Dil</label><input id="stt-language" class="small" value="tr" autocomplete="off">
 <label for="stt-timeout">Zaman aşımı (1…600 s)</label><input id="stt-timeout" class="small" type="number" min="1" max="600" value="120">
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
 <div><strong>Özel başlıklar</strong> <button type="button" id="stt-add-header">Başlık ekle</button></div>
@@ -128,10 +126,9 @@ const text=s=>String(s??'');
 let fullMode=false;
 let joinedSeen=false;
 function report(s,bad=false){$('status').textContent=s;$('status').className=bad?'error':''}
-function service(c,prefix,limitId,limitProperty,fallback){
+function service(c,prefix){
  $(prefix+'url').value=text(c.base_url);$(prefix+'model').value=text(c.model_id);
  $(prefix+'timeout').value=Number(c.timeout_s||60);
- $(limitId).value=Number(c[limitProperty]||fallback);
  $(prefix+'configured').checked=Boolean(c.headers_configured);
 }
 function setServices(enabled){
@@ -172,9 +169,10 @@ async function load(){
   $('device').value=text(c.wifi.device_name||'yankivo');$('ssid').value=text(c.wifi.ssid);
   $('insecure').checked=Boolean(c.wifi.allow_insecure_http);$('open').checked=false;
   $('wifi-state').textContent=c.wifi.password_configured?'Kayıtlı parola var; değeri gösterilmez.':'Kayıtlı parola yok.';
-  service(c.stt,'s','smax','max_upload_bytes',192044);
-  service(c.llm,'l','lmax','max_chars',1000);
-  service(c.tts,'t','tmax','max_chars',1000);
+  service(c.stt,'s');
+  $('smax').value=Number(c.stt.max_upload_bytes||192044);
+  service(c.llm,'l');
+  service(c.tts,'t');
   $('slang').value=text(c.stt.language||'tr');$('voice').value=text(c.tts.voice_id);
   $('speed').value=String(Number(c.tts.speed||100));
   const d=await loadDiagnostics(true);
@@ -219,8 +217,8 @@ $('settings').addEventListener('submit',async event=>{event.preventDefault();
   if(fullMode){
    body={wifi,
    stt:{base_url:$('surl').value,model_id:$('smodel').value,authorization_header:$('sauth').value,language:$('slang').value,timeout_s:Number($('stimeout').value),max_upload_bytes:Number($('smax').value)},
-   llm:{base_url:$('lurl').value,model_id:$('lmodel').value,authorization_header:$('lauth').value,timeout_s:Number($('ltimeout').value),max_chars:Number($('lmax').value)},
-   tts:{base_url:$('turl').value,model_id:$('tmodel').value,authorization_header:$('tauth').value,voice_id:$('voice').value,timeout_s:Number($('ttimeout').value),max_chars:Number($('tmax').value),speed:Number($('speed').value)}};
+   llm:{base_url:$('lurl').value,model_id:$('lmodel').value,authorization_header:$('lauth').value,timeout_s:Number($('ltimeout').value)},
+   tts:{base_url:$('turl').value,model_id:$('tmodel').value,authorization_header:$('tauth').value,voice_id:$('voice').value,timeout_s:Number($('ttimeout').value),speed:Number($('speed').value)}};
   }else{
    body={wifi};
   }
@@ -232,8 +230,8 @@ $('settings').addEventListener('submit',async event=>{event.preventDefault();
 $('turn').addEventListener('click',async()=>{try{const r=await fetch('/api/turn',{method:'POST'});const v=await r.json();if(!r.ok)throw Error(v.error||'HTTP '+r.status);report('Tur kuyruğa alındı; yapılandırılmış STT/LLM/TTS sağlayıcıları kullanılacak.')}catch(e){report('Tur başlatılamadı: '+e.message,true)}});
 function headerRow(box,name,configured){
  const row=document.createElement('div');row.className='hrow';row.dataset.configured=configured?'1':'0';
- const n=document.createElement('input');n.className='hname';n.maxLength=48;n.placeholder='Authorization';n.value=text(name);n.autocomplete='off';
- const v=document.createElement('input');v.className='hvalue';v.type='password';v.maxLength=384;v.autocomplete='off';
+ const n=document.createElement('input');n.className='hname';n.placeholder='Authorization';n.value=text(name);n.autocomplete='off';
+ const v=document.createElement('input');v.className='hvalue';v.type='password';v.autocomplete='off';
  v.placeholder=configured?'kayıtlı (değiştirmek için girin)':'değer';
  const del=document.createElement('button');del.type='button';del.textContent='Sil';del.addEventListener('click',()=>row.remove());
  row.appendChild(n);row.appendChild(v);row.appendChild(del);$(box).appendChild(row);
@@ -259,11 +257,11 @@ function fillHeaderRows(box,headers){
 const EXTRA_TYPES=[['string','metin'],['number','sayı'],['boolean','true/false'],['json','JSON']];
 function extraRow(box,extra){
  const row=document.createElement('div');row.className='hrow';
- const n=document.createElement('input');n.className='hname';n.maxLength=48;n.placeholder='ad';n.value=extra?text(extra.name):'';n.autocomplete='off';
+ const n=document.createElement('input');n.className='hname';n.placeholder='ad';n.value=extra?text(extra.name):'';n.autocomplete='off';
  const t=document.createElement('select');t.className='htype';
  for(const [v,l] of EXTRA_TYPES){const o=document.createElement('option');o.value=v;o.textContent=l;t.appendChild(o);}
  t.value=extra&&extra.type?extra.type:'string';
- const v=document.createElement('input');v.className='hvalue';v.maxLength=256;v.placeholder='değer';v.value=extra?text(extra.value):'';v.autocomplete='off';
+ const v=document.createElement('input');v.className='hvalue';v.placeholder='değer';v.value=extra?text(extra.value):'';v.autocomplete='off';
  const del=document.createElement('button');del.type='button';del.textContent='Sil';del.addEventListener('click',()=>row.remove());
  row.append(n,t,v,del);$(box).appendChild(row);
 }

@@ -140,21 +140,36 @@ unverified hardware-success claims.
   (`llmtest`/`ttstest`), not the incomplete product `appcfg`.
 
 - **System prompt on every LLM request (2026-12-18).** The LLM test panel keeps its
-  `İstek metni` box as the user message and now also has a `Sistem istemi` textarea
-  (`#llm-system`, up to 2000 bytes). The value is stored in the `llmtest` NVS record under
-  `system_prompt`, returned by `GET /api/llm-test/config` (it is not a secret) and validated as
-  strict UTF-8 with only TAB/LF/CR as C0 controls. When non-empty it is sent as the leading
-  `{"role":"system","content":...}` message in every LLM request: the panel request, the
-  device STT->LLM->TTS pipeline (user content stays the unchanged STT transcript) and the
-  product `turn.c` path (`ykv_direct_chat`); an empty value sends no system message. The LLM
-  record JSON/NVS bound and the HTTP request buffer were raised to 12 KiB / 14 KiB to cover a
-  maximum record plus a maximum prompt. Host `ctest` 9/9 PASS (system prompt apply/round-trip/
-  encode/public/reject, exact request-body order, panel HTML ids). Device checks (firmware
-  `b1a2179-dirty`, real LLM): saving the prompt returned `saved:true` and GET echoed it; a panel
-  request returned HTTP 200 with `[SYS]` at the start of the answer, proving the system message
-  reached the model; the prompt was then cleared and GET returned `"system_prompt":""`.
-  Limits: the pipeline was not re-recorded with a new prompt (the same `ykv_llm_test_chat` path
-  already ran with LLM 200/TTS 200); ACOUSTIC remains **NOT EXECUTED**.
+  `İstek metni` box as the user message and also has a `Sistem istemi (system rolü; boşsa
+  gönderilmez)` textarea (`#llm-system`, no `maxlength`). The value is stored in the `llmtest`
+  NVS record under `system_prompt`, returned by `GET /api/llm-test/config` (it is not a secret)
+  and validated as strict UTF-8 with only TAB/LF/CR as C0 controls (DEL rejected). There is no
+  fixed character cap: persistence is bounded only by the `llmtest` JSON/NVS budget (3 NVS pages
+  = 12 KiB) and prompt request bodies by the 16 KiB HTTP/body budget plus available heap. When
+  non-empty it is sent as the leading `{"role":"system","content":...}` message in every LLM
+  request: the panel request, the device STT->LLM->TTS pipeline (user content stays the unchanged
+  STT transcript) and the product `turn.c` path (`ykv_direct_chat`); an empty value sends no
+  system message. Host `ctest` 9/9 PASS (system prompt apply/round-trip/encode/public/reject,
+  exact request-body order, panel HTML ids). Device checks (firmware `b1a2179-dirty`, real LLM):
+  saving the prompt returned `saved:true` and GET echoed it; a panel request returned HTTP 200
+  with `[SYS]` at the start of the answer, proving the system message reached the model; the
+  prompt was then cleared and GET returned `"system_prompt":""`. Limits: the pipeline was not
+  re-recorded with a new prompt (the same `ykv_llm_test_chat` path already ran with LLM 200/TTS
+  200); ACOUSTIC remains **NOT EXECUTED**.
+
+- **Budget-derived text limits; schema 4 (2026-12-18).** All arbitrary character limits were
+  removed from the portal and firmware paths: the `#lmax`/`#tmax` controls and
+  `tts.max_chars`/`llm.max_chars` fields are gone, `#llm-system`/`#llm-input`/`#tts-input` have no
+  `maxlength`, and answer, transcript, TTS input, system prompt and pipeline/status text are not
+  capped by fixed character counts. Limits now derive only from memory/NVS/HTTP budgets: one
+  `llmtest`/`ttstest`/`stttest` record fits the 12 KiB NVS JSON budget, prompt/config POST bodies
+  are limited to 16 KiB by the HTTP/heap budget, responses by `YKV_HTTP_RESPONSE_MAX` (16 KiB),
+  STT/TTS requests are sized dynamically from the heap, and TTS input is spoken in
+  sentence/word-boundary ~180-scalar provider pieces with no piece-count cap. `appcfg` is schema 4;
+  older/unknown schemas never load, are never migrated and their secrets are never reused. An
+  authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace
+  with a fresh schema-4 generation 1 so an upgraded device can still join Wi-Fi; corrupt
+  current-schema records still fail closed rather than being overwritten.
 
 - **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
   maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.
