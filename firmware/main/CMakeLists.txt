@@ -23,6 +23,7 @@ idf_component_register(
          "portal_server.c" "llm_client.c" "turn.c"
          "llm_test_config.c" "llm_test_store.c"
          "json_protocol.c" "text_speech.c" "wav.c" "wake.c"
+         "thinking_loop.c" "thinking_loop_data.c" "audio_thinking.c"
     INCLUDE_DIRS "include"
     EMBED_FILES "${YKV_PORTAL_GZ}"
     REQUIRES esp_driver_i2s esp_driver_gpio esp_driver_uart esp_timer esp_system

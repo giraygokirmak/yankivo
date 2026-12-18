@@ -1,5 +1,6 @@
 #include "portal_server.h"
 #include "audio.h"
+#include "audio_thinking.h"
 #include "json_protocol.h"
 #include "llm_client.h"
 #include "llm_test_config.h"
@@ -1231,6 +1232,7 @@ static void stt_record_net(void *argument)
          * under the same lock, so it cannot overwrite the error state. */
         ctx->abort = true;
         s_record_stop = true;
+        ykv_thinking_stop();
         uart_bridge_logf("STT-REC: upstream failed err=%d status=%d pcm=%u",
                          (int)result, upstream_status, (unsigned)pcm_bytes);
     }
@@ -1353,6 +1355,17 @@ static void stt_record_worker(void *argument)
         s_record.state = STT_RECORD_TRANSCRIBING;
     }
     (void)xSemaphoreGive(s_record_lock);
+    /* The capture has released the I2S device. While the upload is sent to
+     * STT (and then the LLM/TTS chain runs) the thinking prompt fades in and
+     * loops on the speaker; it fades out as soon as the TTS answer is ready
+     * to play. Starting it here, before `done` wakes the uploader, means the
+     * prompt and the STT request run in parallel. */
+    if (error == NULL && !ctx->abort) {
+        const esp_err_t think = ykv_thinking_start();
+        if (think != ESP_OK) {
+            uart_bridge_logf("THINK: start failed result=%d", (int)think);
+        }
+    }
     ctx->done = true;
     if (error != NULL) {
         ctx->abort = true;
@@ -1487,6 +1500,8 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     const int upstream_status = s_record.upstream_status;
     const char *error = s_record.error;
     const pipeline_status_t pipeline = s_pipeline;
+    const bool thinking = ykv_thinking_active();
+    const unsigned think_level = ykv_thinking_level();
     if (state == STT_RECORD_DONE) {
         const size_t length = strlen(s_record.text);
         memcpy(text, s_record.text, length + 1U);
@@ -1531,9 +1546,11 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
         if (pipeline.state == PIPELINE_LLM || pipeline.state == PIPELINE_TTS) {
             (void)snprintf(response, response_size,
                            "{\"state\":\"pipeline\",\"ok\":true,\"stage\":\"%s\","
-                           "\"status\":%d,\"ms\":%u,\"text\":\"%s\",\"answer\":\"%s\"}",
+                           "\"status\":%d,\"ms\":%u,\"text\":\"%s\",\"answer\":\"%s\","
+                           "\"thinking\":%s,\"think_level\":%u}",
                            pipeline_state_name(pipeline.state), upstream_status,
-                           captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped);
+                           captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped,
+                           thinking ? "true" : "false", think_level);
         } else if (pipeline.state == PIPELINE_FAILED) {
             const char *stage_name = pipeline.failed_at == PIPELINE_LLM
                 ? "llm" : "tts";
@@ -1566,7 +1583,7 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     memset(answer, 0, APP_CONFIG_TEXT_MAX + 1U);
     free(text);
     free(answer);
-    char json[192];
+    char json[256];
     if (state == STT_RECORD_FAILED) {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\",\"status\":%d,\"ms\":%u}",
@@ -1580,8 +1597,10 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
                        speech ? "true" : "false", dropped);
     } else if (state == STT_RECORD_TRANSCRIBING) {
         (void)snprintf(json, sizeof(json),
-                       "{\"state\":\"transcribing\",\"ok\":true,\"ms\":%u,\"captured\":%u}",
-                       captured / STT_RECORD_BYTES_PER_MS, captured);
+                       "{\"state\":\"transcribing\",\"ok\":true,\"ms\":%u,\"captured\":%u,"
+                       "\"thinking\":%s,\"think_level\":%u}",
+                       captured / STT_RECORD_BYTES_PER_MS, captured,
+                       thinking ? "true" : "false", think_level);
     } else {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"idle\",\"ok\":true,\"ms\":0,\"captured\":0}");
@@ -1688,6 +1707,9 @@ typedef struct {
 static esp_err_t pipeline_tts_start(void *ctx)
 {
     pipeline_sink_t *sink = (pipeline_sink_t *)ctx;
+    /* The TTS answer is now playable (2xx + valid WAV header): fade the
+     * thinking prompt out and release the audio device before TTS playback. */
+    ykv_thinking_stop();
     const esp_err_t result = audio_playback_start();
     if (result == ESP_OK) sink->started = true;
     return result;
@@ -1723,6 +1745,7 @@ static esp_err_t pipeline_stream_write(void *ctx, const uint8_t *data, size_t le
 
 static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
 {
+    if (ykv_thinking_active()) ykv_thinking_stop();
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_pipeline.state = PIPELINE_FAILED;
     s_pipeline.failed_at = stage;

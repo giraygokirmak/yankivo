@@ -786,3 +786,54 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   unchanged except for the block-alignment padding, which is exercised by every playback teardown.
   Real spoken STT/turn/TTS remains **NOT EXECUTED**; full product TTS still buffers a single
   provider answer (192 KiB).
+
+## Increment 2026-12-18: heartbeat thinking prompt during the device STT/LLM wait
+
+- **Request.** While the recorded speech is sent to STT (and the LLM/TTS chain runs), play the
+  operator's `06_hmm_oneshot.wav` prompt on the Voice HAT speaker with a fade-in, end it with a
+  fade-out as soon as the TTS answer can be played, then play the TTS answer. A first version
+  looped the prompt seamlessly back-to-back; the operator reported the continuous repetition was
+  uncomfortable and asked for a heartbeat-like periodic beat with silence between repetitions.
+- **Implementation.** `thinking_loop_data.c` holds the prompt as 8 kHz mono S16 PCM in flash
+  (3,599 frames, 7,198 bytes, 0.45 s; 63-tap 3.4 kHz low-pass and linear resample applied once
+  offline, natural decay kept, no seam crossfade). `thinking_loop.c` renders one 10 ms block (80
+  source frames repeated 6 times into 48 kHz stereo 32-bit slots, 3,840 bytes) of a heartbeat
+  cycle: prompt frames with a 20 ms taper on both edges (`YKV_THINKING_EDGE_FRAMES`), then
+  `YKV_THINKING_GAP_FRAMES` = 4,800 frames (0.60 s) of digital silence, cycle 8,399 frames
+  (~1.05 s), wrapping block-aligned. `audio_thinking.c` runs a 3,072-byte-stack task at priority 18
+  that owns the playback session end to end (`audio_playback_start` -> per-block
+  `audio_playback_write` -> `audio_playback_finish`), applying a 0.5 s fade-in from silence
+  (`YKV_THINKING_FADE_IN_FRAMES`) and a 0.25 s fade-out on stop (`YKV_THINKING_FADE_OUT_FRAMES`,
+  25 blocks). Only the context block, 32 level peaks and a few flags sit in RAM.
+- **Lifecycle.** `stt_record_worker` starts the prompt after it releases the I2S device and before
+  the STT uploader is woken, so the prompt and the STT request run in parallel.
+  `pipeline_tts_start` (2xx and valid WAV header) calls `ykv_thinking_stop()` and waits for the
+  thinking task to finish before `audio_playback_start()` for TTS; `pipeline_fail` and the STT
+  error/abort path also stop it. `ykv_thinking_start()` waits only for the session to be
+  established (2 s bound) so a failing audio open is reported; `ykv_thinking_stop()` waits up to
+  5 s for the fade-out and teardown.
+- **Crash found and fixed (SERIAL-HIL).** The first implementation called
+  `audio_playback_start()` in the capture worker and `audio_playback_finish()` in the thinking
+  task. The session mutex was therefore released by a task that did not take it, disinheriting a
+  stale/freed TCB and corrupting the heap: the device reset with
+  `Guru Meditation Error: Core 0 panic'ed (LoadProhibited)` at `tlsf_free` from
+  `esp_http_client_cleanup` (`tts_stream_piece`) or in `tcp_segs_free`/`tcp_slowtmr`. Moving the
+  whole session into the thinking task fixed it; the prompt sound itself was never the cause
+  (`THINK: ... stack=1332 result=0` before the crash).
+- **Status surface.** `GET /api/stt-test/record/status` adds `thinking` (bool) and `think_level`
+  (0..100, 0 during the gap) to the `transcribing` and `pipeline` responses; `portal.html` appends
+  "(düşünme sesi çalıyor)" while it is active. No secret, header or prompt content is logged.
+- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS; `test_thinking_loop_render` checks the
+  gain ramp, edge taper, 80-frame x6 block layout, gap silence, cycle wrap and capacity failures,
+  and asserts the stored prompt length and block-aligned gap/fade constants. Build: firmware
+  builds (`yankivo.bin` 44% free) and flashes to COM7. SERIAL-HIL + REAL-UPSTREAM (real STT, real
+  LLM, real piper TTS, firmware `23075e5-dirty`): `STT-REC` -> `THINK: start frames=3599
+  cycle=8399 setup_ms=17` -> `PIPE: llm done status=200` -> `THINK: ms=11373 beats=10 stack=1332
+  result=0` -> `TTS-PLAY: ms=484 dma_ovf=0 result=0` -> `PIPE: tts ... failed=0` -> `PIPE: done
+  llm=200 tts=200`; repeated four times after the fix (e.g. `THINK: ms=13741 beats=12 stack=1340
+  result=0`, TTS 190,030 samples) with no reset, free heap 154-159 KB, status JSON showing
+  `thinking:true` and alternating `think_level` values during the prompt and 0 in the gaps.
+- **Limits.** No acoustic verification is possible from the agent side: the heartbeat rhythm,
+  gap comfort and the fade-in/out were not listened to (ACOUSTIC **NOT EXECUTED**); the operator's
+  listening check is required. Gap (0.60 s) and edge taper (20 ms) are fixed compile-time
+  constants; no panel control was requested.

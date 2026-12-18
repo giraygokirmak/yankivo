@@ -1,4 +1,5 @@
 #include "json_protocol.h"
+#include "thinking_loop.h"
 #include "wav.h"
 
 #include <stdio.h>
@@ -590,8 +591,126 @@ static void test_wav_stream_unknown_size(void)
     CHECK(!ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
 }
 
+static void test_thinking_loop_render(void)
+{
+    /* Gain ramp is silent at frame 0 and reaches unity at the fade length. */
+    CHECK(ykv_thinking_gain_q16(0U, 4000U) == 0U);
+    CHECK(ykv_thinking_gain_q16(4000U, 4000U) == (1U << 16));
+    CHECK(ykv_thinking_gain_q16(9000U, 4000U) == (1U << 16));
+    CHECK(ykv_thinking_gain_q16(1U, 4U) == (1U << 14));
+
+    /* 80 source frames at 8 kHz become a 10 ms 48 kHz stereo 32-bit block:
+     * each frame repeated 6 times, sample in the two MSBs of each lane. */
+    int16_t frames[YKV_THINKING_BLOCK_SOURCE_FRAMES];
+    for (size_t i = 0U; i < YKV_THINKING_BLOCK_SOURCE_FRAMES; ++i) {
+        frames[i] = (int16_t)(i * 100 - 2000);
+    }
+    uint8_t block[YKV_THINKING_BLOCK_OUTPUT_BYTES];
+    CHECK(ykv_thinking_render_block(frames, sizeof(frames) / sizeof(frames[0]),
+                                    frames, sizeof(frames) / sizeof(frames[0]),
+                                    1U << 16, block, sizeof(block)) ==
+          sizeof(block));
+    bool layout_ok = true;
+    for (size_t i = 0U; i < YKV_THINKING_BLOCK_SOURCE_FRAMES; ++i) {
+        const uint16_t bits = (uint16_t)frames[i];
+        for (unsigned r = 0U; r < 6U; ++r) {
+            const size_t offset = (i * 6U + r) * 8U;
+            if (block[offset] != 0U || block[offset + 1U] != 0U ||
+                block[offset + 2U] != (uint8_t)bits ||
+                block[offset + 3U] != (uint8_t)(bits >> 8) ||
+                block[offset + 4U] != 0U || block[offset + 5U] != 0U ||
+                block[offset + 6U] != (uint8_t)bits ||
+                block[offset + 7U] != (uint8_t)(bits >> 8)) {
+                layout_ok = false;
+            }
+        }
+    }
+    CHECK(layout_ok);
+
+    /* Half gain halves the sample; a too-small buffer or oversized block fails. */
+    CHECK(ykv_thinking_render_block(frames, YKV_THINKING_BLOCK_SOURCE_FRAMES,
+                                    frames, 1U, 1U << 15, block, sizeof(block)) ==
+          48U);
+    CHECK((int16_t)((uint16_t)block[6] | ((uint16_t)block[7] << 8)) == -1000);
+    const int16_t one = 100;
+    CHECK(ykv_thinking_render_block(frames, YKV_THINKING_BLOCK_SOURCE_FRAMES,
+                                    &one, 1U, 1U << 16, block, sizeof(block)) == 48U);
+    CHECK(ykv_thinking_render_block(frames, YKV_THINKING_BLOCK_SOURCE_FRAMES,
+                                    frames, 1U, 1U << 16, block, 47U) == 0U);
+    CHECK(ykv_thinking_render_block(frames, YKV_THINKING_BLOCK_SOURCE_FRAMES,
+                                    frames, YKV_THINKING_BLOCK_SOURCE_FRAMES + 1U,
+                                    1U << 16, block, sizeof(block)) == 0U);
+
+    /* Heartbeat cycle: prompt + silent gap; edge taper rises at the head,
+     * falls to zero at the last prompt frame, and is silent inside the gap. */
+    CHECK(ykv_thinking_cycle_frames(1000U) == 1000U + YKV_THINKING_GAP_FRAMES);
+    CHECK(ykv_thinking_edge_gain_q16(0U, 1000U, 100U) == 0U);
+    CHECK(ykv_thinking_edge_gain_q16(50U, 1000U, 100U) == (1U << 15));
+    CHECK(ykv_thinking_edge_gain_q16(99U, 1000U, 100U) ==
+          (uint32_t)((99ULL << 16) / 100U));
+    CHECK(ykv_thinking_edge_gain_q16(100U, 1000U, 100U) == (1U << 16));
+    CHECK(ykv_thinking_edge_gain_q16(500U, 1000U, 100U) == (1U << 16));
+    CHECK(ykv_thinking_edge_gain_q16(900U, 1000U, 100U) ==
+          (uint32_t)((99ULL << 16) / 100U));
+    CHECK(ykv_thinking_edge_gain_q16(999U, 1000U, 100U) == 0U);
+    CHECK(ykv_thinking_edge_gain_q16(1000U, 1000U, 100U) == 0U);
+    CHECK(ykv_thinking_edge_gain_q16(0U, 1000U, 0U) == (1U << 16));
+
+    /* A beat over the prompt start emits the prompt; a beat inside the gap is
+     * all zero; a beat straddling the gap end wraps to the prompt start. A
+     * beat straddling the prompt end tapers to zero before the gap. */
+    int16_t prompt[200];
+    for (size_t i = 0U; i < 200U; ++i) prompt[i] = 1000;
+    uint8_t beat[YKV_THINKING_BLOCK_OUTPUT_BYTES];
+    CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 16, beat,
+                                   sizeof(beat)) == sizeof(beat));
+    bool beat_ok = true;
+    for (size_t i = 0U; i < 48U; ++i) {
+        if (beat[i * 8U + 2U] != (uint8_t)1000 ||
+            beat[i * 8U + 3U] != (uint8_t)(1000 >> 8)) {
+            beat_ok = false;
+        }
+    }
+    CHECK(beat_ok);
+    CHECK(ykv_thinking_render_beat(prompt, 200U, 200U + 40U, 0U, 1U << 16,
+                                   beat, sizeof(beat)) == sizeof(beat));
+    bool gap_ok = true;
+    for (size_t i = 0U; i < sizeof(beat); ++i) {
+        if (beat[i] != 0U) gap_ok = false;
+    }
+    CHECK(gap_ok);
+    const size_t cycle = ykv_thinking_cycle_frames(200U);
+    CHECK(ykv_thinking_render_beat(prompt, 200U, cycle - 40U, 0U, 1U << 16,
+                                   beat, sizeof(beat)) == sizeof(beat));
+    CHECK(beat[40U * 48U + 2U] == (uint8_t)1000 &&
+          beat[40U * 48U + 3U] == (uint8_t)(1000 >> 8));
+    CHECK(beat[39U * 48U + 2U] == 0U);
+    CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 16, beat,
+                                   sizeof(beat) - 1U) == 0U);
+    CHECK(ykv_thinking_render_beat(prompt, 200U, cycle, 0U, 1U << 16, beat,
+                                   sizeof(beat)) == 0U);
+    /* The stored heartbeat prompt is the 8 kHz mono prompt and is long enough
+     * to carry the gap and the edge taper. */
+    CHECK(ykv_thinking_pcm_frames == 3599U);
+    CHECK(ykv_thinking_pcm_frames > 2U * YKV_THINKING_EDGE_FRAMES);
+    CHECK(YKV_THINKING_FADE_OUT_FRAMES % YKV_THINKING_BLOCK_SOURCE_FRAMES == 0U);
+    CHECK(YKV_THINKING_GAP_FRAMES % YKV_THINKING_BLOCK_SOURCE_FRAMES == 0U);
+
+    /* Level table: one bucket per peak; percent maps the bucket. */
+    uint16_t levels[4] = {0};
+    const int16_t pcm[8] = {0, 16384, -32768, 100, 0, 0, 8192, 0};
+    ykv_thinking_build_levels(pcm, 8U, levels, 4U);
+    CHECK(levels[0] == 16384U && levels[1] == 32767U &&
+          levels[2] == 0U && levels[3] == 8192U);
+    CHECK(ykv_thinking_level_percent(levels, 4U, 0U, 8U) == 50U);
+    /* -32768 is clamped to 32767, so the bucket reports 99%. */
+    CHECK(ykv_thinking_level_percent(levels, 4U, 2U, 8U) == 99U);
+    CHECK(ykv_thinking_level_percent(levels, 4U, 7U, 8U) == 25U);
+}
+
 int main(void)
 {
+    test_thinking_loop_render();
     test_wav_round_trip();
     test_wav_rejection();
     test_wav_general_rate();

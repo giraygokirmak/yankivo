@@ -146,3 +146,28 @@ unverified hardware-success claims.
   "Restore session". After restoring, a real device capture ran the full chain: transcript
   `Ev şu an kaç derece?` -> LLM 200 (216 chars) -> TTS 200 -> Voice HAT 16214 ms, 692780 bytes,
   753997 samples, `result=0` (52 DMA overflows reported, audio listened to by the operator).
+
+- **Thinking prompt while waiting (2026-12-18).** Once the Voice HAT capture has finished and the
+  STT upload starts, the speaker plays the operator's `06_hmm_oneshot.wav` prompt as a heartbeat:
+  the whole prompt once per beat with a 20 ms taper on both edges, then a 0.60 s silent gap before
+  the next beat (cycle 3,599 + 4,800 = 8,399 source frames, about 1.05 s; gap and taper are
+  `YKV_THINKING_GAP_FRAMES` / `YKV_THINKING_EDGE_FRAMES` in `thinking_loop.h`). Back-to-back
+  looping without the gap was reported as uncomfortable and was replaced. The prompt is stored in
+  flash as 8 kHz mono S16 PCM (3,599 frames, 7,198 bytes, 0.45 s; converted once with a 63-tap
+  3.4 kHz low-pass and linear resample, natural decay kept); the task renders 10 ms blocks (80
+  source frames, 6 repeats, 3,840 bytes) into the normal 48 kHz stereo I2S path, with a 0.5 s
+  fade-in when it starts and a 0.25 s fade-out when `ykv_thinking_stop()` is called. The prompt
+  starts in the capture worker after its I2S release, before the STT request leaves, so it plays
+  in parallel with STT and LLM; `pipeline_tts_start` stops it (and waits for the audio session to
+  be released) before TTS playback begins, and `pipeline_fail` and every STT error/abort path also
+  stop it. The thinking task is the sole owner of the playback session (`audio_playback_start`,
+  `_write`, `_finish` all run in that task; the earlier split start/finish across tasks violated
+  FreeRTOS mutex ownership and caused a heap-corruption reset — fixed). Status JSON adds
+  `thinking` and `think_level` (0..100, 0 during the silent gap) to `transcribing` and `pipeline`;
+  the panel appends the thinking-sound note. Host `ctest` 9/9 PASS (`test_thinking_loop_render`
+  now covers the heartbeat cycle, gap silence, cycle wrap and edge taper). Device SERIAL-HIL runs
+  (firmware `23075e5-dirty`, real STT/LLM/TTS): `THINK: start frames=3599 cycle=8399 setup_ms=17`,
+  `THINK: ms=11373 beats=10 stack=1332 result=0`, then `TTS-PLAY: ms=484 dma_ovf=0 result=0`,
+  `PIPE: done llm=200 tts=200` with no reset; repeated cleanly across four runs. Limits: the
+  heartbeat rhythm and sound were not listened to by the agent (ACOUSTIC **NOT EXECUTED**); the
+  operator's listening check is outstanding.

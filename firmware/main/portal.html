@@ -600,10 +600,11 @@ async function sttDevPoll(){
     : 'Kaydediliyor… '+seconds+' s (konuşma bekleniyor)');
   }else if(state==='transcribing'){
    sttDevState='transcribing';sttDevButton('STT’ye gönderiliyor…',true);
-   sttStatus('Kayıt STT’ye gönderiliyor…');
+   sttStatus('Kayıt STT’ye gönderiliyor…'+(v.thinking?' (düşünme sesi çalıyor)':''));
   }else if(state==='pipeline'){
    sttDevState='transcribing';sttDevButton(v.stage==='llm'?'LLM yanıtı bekleniyor…':'Ses oluşturuluyor…',true);
-   sttStatus(v.stage==='llm'?'Transkripsiyon alındı; LLM’e gönderiliyor…':'LLM yanıtı alındı; TTS oluşturulup Voice HAT’ten oynatılıyor…');
+   sttStatus((v.stage==='llm'?'Transkripsiyon alındı; LLM’e gönderiliyor…':'LLM yanıtı alındı; TTS oluşturulup Voice HAT’ten oynatılıyor…')+
+    (v.thinking?' (düşünme sesi çalıyor)':''));
    if(v.text!=null)$('stt-response').textContent=text(v.text);
    if(v.answer)$('llm-response').textContent=text(v.answer);
   }else if(state==='done'){
