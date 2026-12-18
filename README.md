@@ -138,3 +138,11 @@ unverified hardware-success claims.
 - Limits: audio was not listened to (ACOUSTIC **NOT EXECUTED**), and no real spoken end-to-end
   turn with the real LLM was executed (**NOT EXECUTED**). The chain uses the saved test settings
   (`llmtest`/`ttstest`), not the incomplete product `appcfg`.
+
+- **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
+  maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.
+  When that session is archived, `/v1/chat/completions` answers 409 and the chain reports
+  `upstream_status` 409 at stage `llm`. Fix: Control UI -> Sessions -> All -> session menu ->
+  "Restore session". After restoring, a real device capture ran the full chain: transcript
+  `Ev şu an kaç derece?` -> LLM 200 (216 chars) -> TTS 200 -> Voice HAT 16214 ms, 692780 bytes,
+  753997 samples, `result=0` (52 DMA overflows reported, audio listened to by the operator).
