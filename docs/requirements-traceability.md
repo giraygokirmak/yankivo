@@ -189,7 +189,7 @@ not test passes and supply no compatibility evidence.**
 | **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); full serial/network H2A closure is NOT MEASURED and no live secret test is claimed. |
 | **YKV-CFG-003** | Schema-4 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | HOST-UNIT config-store mock coverage exists; physical `appcfg` keys are `submitted`, `active`, `meta`. Power-loss generation wraps/commit/recovery remain NOT MEASURED on device. |
 | **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); live portal NETWORK-HIL closure is NOT MEASURED. No secret is masked/generated for representation; GET exposes `headers_configured` and `password_configured` booleans only. |
-| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS). SERIAL-HIL post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`). Device provisioning to `corpse` and the resulting schema-4 generation-1 load remain NOT EXECUTED because the host must stay on its only internet Wi-Fi (`bride`); NETWORK-HIL closure is NOT MEASURED. |
+| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL (partial) | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS, unsanitized MinGW). SERIAL-HIL: post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`); after the authorized provisioning save to `corpse`, a fresh boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready: 192.168.2.117`. NETWORK-HIL partial: `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`, `ap_active:false`, `join_state:"connected"`; `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false` with no secrets. H2a acceptance (captive prompts, full-service save, BOOT30, mDNS collision) and physical power-loss generation wrap remain NOT MEASURED. |
 | **YKV-SEC-001** | Upstream TLS certificate validation is mandatory for STT, TTS and LLM. Disabling validation is not a supported option. | H2b | H2B-TLS-001 | A wrong/expired certificate fails the request; no bypass switch exists. | DEV-MOCK-HIL for negatives; REAL-UPSTREAM for closure | NOT EXECUTED | NOT MEASURED — no TLS client exists. |
 | **YKV-SEC-002** | SNTP time sync is required before TLS requests; failure is reported and blocks the turn. | H2b | H2B-SNTP-001; H2B-TLS-001 | Boot with SNTP blocked produces a clear error, not an unvalidated request. | DEV-MOCK-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-SEC-003** | Logs never contain secrets or conversation content. Diagnostics may contain status codes, timings, sizes and error IDs. | H2b | H2B-LOG-SECRET-001 | Log audit with a live turn shows no key, transcript or response text. | SERIAL-HIL; REAL-UPSTREAM log review | NOT EXECUTED | NOT MEASURED. |
@@ -404,7 +404,7 @@ verified before headers; the full audio is not buffered on the device). Non-2xx 
 maps to `upstream_status`; a malformed 2xx body maps to `invalid_response`. The LLM panel copies
 its response text into the TTS input, and the TTS panel can send the LLM response directly and
 play the returned audio. Host-unit tests cover TTS voice-id validation, secret-free public JSON
-with voice id, uncapped TTS prompt acceptance and dynamic TTS chunk request sizing (9/9 suites PASS, ASan/UBSan, GCC). A
+with voice id, uncapped TTS prompt acceptance and dynamic TTS chunk request sizing (9/9 suites PASS, GCC 16.2.0 unsanitized). A
 local LAN chunked-WAV mock through the flashed device returned `200 audio/wav` byte-identical to
 the mock WAV, forwarded the saved `Authorization` header, and rejected a fresh config missing
 `voice_id`. A streaming stall seen when an upstream TTS response and the browser chunked download
@@ -927,20 +927,43 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   piece-count cap (`TTS_CHUNK_MAX` removed); `text_speech` Markdown/spoken conversion is bounded
   only by the output buffer. Portal STT transcript and pipeline answers are heap-owned text slots
   under the record lock; status/pipeline JSON is dynamically sized and escaped.
-- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS with ASan/UBSan and
+- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS with
   `-Wall -Wextra -Wpedantic -Werror` (`audio_dsp`, `portal_config`, `provisioning`,
   `product_protocol`, `llm_test_config`, `llm_client_bounds`, `llm_client_transport`,
   `text_speech`, `config_store_esp_mock`), including the config-store mock cases for old-schema
   rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt
-  schema-4 non-overwrite. Build/flash: firmware `idf.py build` produced `yankivo.bin` `0xfb6e0`
-  bytes (1,029,856; 44% app slot free) and flashed COM7 at 1,500,000 baud. SERIAL-HIL boot after
-  reset (firmware `0xfb6e0`, device still holding schema-3 NVS records because flashing did not
-  erase NVS): `No committed schema-4 configuration; opening setup AP`,
+  schema-4 non-overwrite. The host build is an **unsanitized** MinGW GCC 16.2.0 build
+  (`-DYKV_HOST_SANITIZERS=OFF`): MinGW configure reported
+  `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan result is claimed.
+  Build/flash: firmware `idf.py build` produced `yankivo.bin` `0xfb6e0` bytes (1,029,856; 44%
+  app slot free) and the app image was flashed to COM7 at 1,500,000 baud. SERIAL-HIL boot after
+  reset (firmware `0xfb6e0`, device still holding schema-3 NVS records because the app-only flash
+  did not erase NVS): `No committed schema-4 configuration; opening setup AP`,
   `Incompatible appcfg schema; provisioning will replace it`, `Setup AP ready at
   http://192.168.4.1`, `Free heap: 160944; largest: 110592; config generation: 0`,
   `Audio capture arena unavailable; I2S playback remains available`.
-- **Limits.** Device provisioning to `corpse` and the resulting schema-4 generation-1 load are
-  **NOT EXECUTED**: the host has only one Wi-Fi adapter and must stay on its only internet
-  connection (`bride`), so it cannot join `yankivo-setup`; NETWORK-HIL is **NOT MEASURED**.
-  ACOUSTIC remains **NOT EXECUTED**. The boot log above proves the schema-4 fail-closed boot and
-  replacement notice only, not a completed provisioning save.
+- **First-setup provisioning to `corpse` (SERIAL-HIL + partial NETWORK-HIL).** An authorized
+  save connected the device to `corpse` and wrote schema-4 generation 1. A fresh boot log (captured at
+  1,500,000 baud) shows `Audio capture arena unavailable; I2S playback remains available`,
+  `Verified Wi-Fi configuration generation 1; STA-only boot`,
+  `Free heap: 168384; largest: 110592; config generation: 1`,
+  `STA ready: 192.168.2.117; portal http://192.168.2.117`,
+  `Portal mDNS: http://yankivo.local`. Over `bride` (host did not join `yankivo-setup`),
+  `GET http://192.168.2.117/api/diagnostics` returned 200 with `firmware_version:"acc6b82-dirty"`,
+  `sta_connected:true`, `ap_active:false`, `ip:"192.168.2.117"`, `join_state:"connected"`,
+  `last_error:""`, `generation:1`, `portal_asset_bytes:12279` (RSSI observed -71 to -85 dBm,
+  variable and weak); `GET /api/config` returned 200 with `schema:4`, `wifi.ssid:"corpse"`,
+  `password_configured:true`, `wifi_ready:true`, `complete:false`, no secret values, and
+  `missing` listing the ten STT/LLM/TTS endpoint/model/secret fields. The device `/` gzip body
+  is 12,279 bytes (sha256 `5fd7ccfb...351c9`), decompresses byte-equal to the source portal, and
+  is served with `Content-Encoding: gzip`. Headless-Chrome DOM against the real device showed the
+  first-setup/STT layout fix: status
+  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the single bottom
+  `#stt-test`, `#services` visible/enabled for the staged `wifi_ready&&connected` record, one
+  `#services`, one `#stt-test`, zero `maxlength`.
+- **Limits.** NETWORK-HIL remains **PARTIAL**: Android/iOS/Windows captive prompts, full-service
+  save to `complete:true`, reboot persistence of services, mDNS collision and BOOT30 factory
+  reset are **NOT MEASURED**; `appcfg` is staged Wi-Fi-only (`complete:false`, service endpoints
+  empty) and no test-prompt pipeline was re-recorded on this image. ACOUSTIC remains
+  **NOT EXECUTED**. The host's only Wi-Fi adapter stays on `bride`; it is never associated with
+  `yankivo-setup`.

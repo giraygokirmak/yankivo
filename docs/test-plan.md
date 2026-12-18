@@ -536,9 +536,18 @@ best-effort portal buffer clearing is not encryption.
 ### HOST-UNIT-PORTAL-CONFIG-001 — schema-4, URL and exact token parser (HOST-UNIT partial; device HIL NOT EXECUTED)
 
 This **HOST-UNIT** test list is populated only from actual host build/test runs; the current host
-coverage (`tools/host-test`, 9/9 tests PASS) exercises the schema-4 parser, store mock and protocol
-budgets, while device/network/provisioning closure remains NOT EXECUTED. The placeholders below must
-not be read as passing physical measurements.
+coverage (`tools/host-test`, 9/9 tests PASS, unsanitized MinGW GCC 16.2.0 build with
+`-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
+`Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan pass is claimed) exercises
+the schema-4 parser, store mock, portal markup and protocol budgets. Device partial evidence from
+the COM7 flash (`yankivo.bin` `0xfb6e0`): first-setup save to `corpse` produced schema-4 generation
+1; boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready:
+192.168.2.117`; `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`,
+`ap_active:false`; `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false`, no
+secrets; headless Chrome against the device showed `#save` before the single bottom `#stt-test`,
+`#services` visible/enabled for the staged record, and zero `maxlength`. Captive-prompt, full
+service-save, reboot/factory-reset, power-loss and mDNS-collision cases remain NOT EXECUTED /
+NOT MEASURED. The placeholders below must not be read as passing physical measurements.
 
 | Case group | Planned inputs and required outcome | Execution record |
 |---|---|---|
@@ -551,7 +560,7 @@ not be read as passing physical measurements.
 | Base URL rejection | HTTP/other schemes, missing/empty host, invalid DNS/IPv4/port, userinfo/embedded credentials, `/v1/`, additional path, query, fragment, whitespace/control/backslash and ambiguous encoded path | Reject before commit/networking; report field without secret details; no URL canonicalization into a prohibited alternate | NOT EXECUTED |
 | Schema-4 fields | Presence/type/range of `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s`; similar STT/TTS authorization fields; removed `llm.max_chars`/`tts.max_chars` rejected; no agent/conversation ID | Validate independent service values and required secret/model presence; no plaintext build default | HOST-UNIT PASS (`test_portal_config`, 9/9 ctest); SERIAL/NETWORK HIL NOT EXECUTED |
 | Opaque blob generations | Only `appcfg` keys `submitted`, `active`, `meta`; schema marker=4; u32 generation equality, commit-marker-last, length/integrity, pending interruption, wrapped serial arithmetic | Recover last matching active or fail closed; never activate partial submitted data; submitted/active/meta consistency required | HOST-UNIT mock PASS (`test_config_store_esp`); SERIAL-HIL power-loss NOT EXECUTED |
-| Unknown old data | schema 3/2/1, downgrade, unknown future schema, torn blob, legacy individual keys including retired `oc.*`; explicit first-setup save against incompatible-schema store; corrupt current-schema store | Boot rejects old/unknown data with **no migration** and no old gateway secret import; authorized provisioning replaces incompatible-schema namespace with fresh schema-4 generation 1; corrupt current-schema data still fails closed | HOST-UNIT mock PASS (`test_config_store_esp`: old-schema rejection/replacement, failed first-setup retry, corrupt schema-4 rejection); SERIAL/NETWORK HIL NOT EXECUTED |
+| Unknown old data | schema 3/2/1, downgrade, unknown future schema, torn blob, legacy individual keys including retired `oc.*`; explicit first-setup save against incompatible-schema store; corrupt current-schema store | Boot rejects old/unknown data with **no migration** and no old gateway secret import; authorized provisioning replaces incompatible-schema namespace with fresh schema-4 generation 1; corrupt current-schema data still fails closed | HOST-UNIT mock PASS (`test_config_store_esp`: old-schema rejection/replacement, failed first-setup retry, corrupt schema-4 rejection). SERIAL-HIL PARTIAL (firmware `0xfb6e0`, COM7): schema-3 boot logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it` at generation 0; after authorized `corpse` provisioning save, boot logged `Verified Wi-Fi configuration generation 1; STA-only boot`; HTTP `GET /api/diagnostics` returned `generation:1`, `sta_connected:true`, `ap_active:false`; `GET /api/config` returned `schema:4`, `wifi_ready:true`, `complete:false`, no secrets. Captive-prompt/full-save/BOOT30/power-loss/mDNS-collision and corrupt-storage physical tests NOT EXECUTED |
 | RAM/NVS security posture | Portal temporary secret buffers and factory-reset behavior; artifact/log scan | Overwrite portal RAM copies as feasible; never claim NVS encryption, secure erasure of flash, auth or CSRF | NOT EXECUTED (physical reset remains NETWORK/SERIAL-HIL) |
 
 The initial AP retry rule is `PRV-001(b)/007`. A failed post-setup write preserves the previous
