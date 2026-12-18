@@ -22,7 +22,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label><input id="insecure" type="checkbox" data-wifi> Geliştirme için sağlayıcılarda HTTP’ye izin ver (şifresiz)</label>
 <div id="wifi-state" class="muted"></div>
 </fieldset>
-<fieldset id="services" hidden disabled><legend>Hizmet ayarları (STT, LLM, TTS)</legend>
+<fieldset class="service-settings" hidden disabled><legend>Konuşmayı metne çevirme (STT)</legend>
 <label for="surl">Temel URL</label><input id="surl" placeholder="https://sağlayıcı.example/v1" required>
 <label for="smodel">Model</label><input id="smodel" required autocomplete="off">
 <label for="sauth">Tam Authorization başlık satırı</label><input id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
@@ -30,11 +30,15 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="slang">Dil</label><input id="slang" class="small" value="tr" required>
 <label for="stimeout">Zaman aşımı (1…120 s)</label><input id="stimeout" class="small" type="number" min="1" max="120" value="60">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
+</fieldset>
+<fieldset class="service-settings" hidden disabled><legend>Yanıt modeli (LLM)</legend>
 <label for="lurl">Temel URL</label><input id="lurl" placeholder="https://sağlayıcı.example/v1" required>
 <label for="lmodel">Model</label><input id="lmodel" required autocomplete="off">
 <label for="lauth">Tam Authorization başlık satırı</label><input id="lauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="ltimeout">Zaman aşımı (1…120 s)</label><input id="ltimeout" class="small" type="number" min="1" max="120" value="60">
+</fieldset>
+<fieldset class="service-settings" hidden disabled><legend>Konuşma sentezi (TTS)</legend>
 <label for="turl">Temel URL</label><input id="turl" placeholder="https://sağlayıcı.example/v1" required>
 <label for="tmodel">Model</label><input id="tmodel" required autocomplete="off">
 <label for="tauth">Tam Authorization başlık satırı</label><input id="tauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
@@ -132,9 +136,10 @@ function service(c,prefix){
  $(prefix+'configured').checked=Boolean(c.headers_configured);
 }
 function setServices(enabled){
- $('services').hidden=!enabled;
- $('services').disabled=!enabled;
- for(const el of $('services').querySelectorAll('input,select'))el.disabled=!enabled;
+ for(const fs of document.querySelectorAll('.service-settings')){
+  fs.hidden=!enabled;
+  fs.disabled=!enabled;
+ }
  $('turn').hidden=!enabled;
  $('save').textContent=enabled?'Doğrula, kaydet ve yeniden başlat':'Wi‑Fi’yi doğrula, kaydet ve yeniden başlat';
  fullMode=enabled;

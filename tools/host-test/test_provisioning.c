@@ -216,44 +216,86 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/config"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/request"));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-from-llm\""));
-    /* First setup must not expose the combined service fieldset above the
-     * Wi-Fi save button before async state loading hides it. The raw markup
-     * starts hidden, and only the single bottom STT test panel carries the
-     * STT-specific fields. */
+    /* First setup must not expose service settings above the Wi-Fi save button
+     * before async state loading hides them. The raw markup starts hidden, the
+     * combined "services" fieldset/heading must not exist, and each service's
+     * fields stay inside its own existing fieldset. */
     TEST_ASSERT_NOT_NULL(strstr(html, "[hidden]{display:none}"));
-    const char *services = strstr(html, "<fieldset id=\"services\" hidden disabled><legend>Hizmet ayarlar\u0131 (STT, LLM, TTS)</legend>");
-    TEST_ASSERT_NOT_NULL(services);
-    TEST_ASSERT_NOT_NULL(strstr(html, "$('services').hidden=!enabled;"));
-    TEST_ASSERT_NOT_NULL(strstr(html, "$('services').disabled=!enabled;"));
-    /* A Wi-Fi-only staged record is complete=false; after STA verification the
-     * service form must still become available so STT/LLM/TTS can be filled. */
-    TEST_ASSERT_NOT_NULL(strstr(html, "setServices(Boolean(c.wifi_ready&&connected));"));
-    TEST_ASSERT_NULL(strstr(html, "setServices(Boolean(c.complete&&connected))"));
-    TEST_ASSERT_NULL(strstr(services != NULL ? services + 1 : html, "<fieldset id=\"services\""));
+    TEST_ASSERT_NULL(strstr(html, "id=\"services\""));
+    TEST_ASSERT_NULL(strstr(html, "Hizmet ayarlar\u0131"));
+    TEST_ASSERT_NULL(strstr(html, "$('services').hidden=!enabled;"));
+    TEST_ASSERT_NULL(strstr(html, "$('services').disabled=!enabled;"));
+    static const char *const service_fieldsets[] = {
+        "<fieldset class=\"service-settings\" hidden disabled><legend>Konu\u015fmay\u0131 metne \u00e7evirme (STT)</legend>",
+        "<fieldset class=\"service-settings\" hidden disabled><legend>Yan\u0131t modeli (LLM)</legend>",
+        "<fieldset class=\"service-settings\" hidden disabled><legend>Konu\u015fma sentezi (TTS)</legend>",
+    };
     const char *save = strstr(html, "<button type=\"submit\" id=\"save\">");
     TEST_ASSERT_NOT_NULL(save);
     const char *stt_test = strstr(html, "<fieldset id=\"stt-test\"><legend>STT test paneli");
     TEST_ASSERT_NOT_NULL(stt_test);
-    if (services != NULL && save != NULL && stt_test != NULL) {
-        TEST_ASSERT_TRUE(services < save);
-        TEST_ASSERT_TRUE(save < stt_test);
-        const char *services_end = strstr(services, "</fieldset>");
-        TEST_ASSERT_NOT_NULL(services_end);
-        if (services_end != NULL) {
-            TEST_ASSERT_TRUE(services_end < save);
-            const char *ids[] = {"id=\"surl\"", "id=\"lurl\"", "id=\"turl\""};
-            for (size_t i = 0U; i < sizeof(ids) / sizeof(ids[0]); ++i) {
-                const char *hit = strstr(services, ids[i]);
-                TEST_ASSERT_NOT_NULL(hit);
-                if (hit != NULL) TEST_ASSERT_TRUE(hit < services_end);
-                TEST_ASSERT_NULL(strstr(services_end, ids[i]));
+    const char *fs_start[3] = {NULL, NULL, NULL};
+    const char *fs_end[3] = {NULL, NULL, NULL};
+    for (size_t i = 0U; i < 3U; ++i) {
+        fs_start[i] = strstr(html, service_fieldsets[i]);
+        TEST_ASSERT_NOT_NULL(fs_start[i]);
+        if (fs_start[i] == NULL) continue;
+        fs_end[i] = strstr(fs_start[i], "</fieldset>");
+        TEST_ASSERT_NOT_NULL(fs_end[i]);
+        if (save != NULL) {
+            TEST_ASSERT_TRUE(fs_start[i] < save);
+            TEST_ASSERT_TRUE(fs_end[i] != NULL && fs_end[i] < save);
+        }
+        TEST_ASSERT_NULL(strstr(fs_start[i] + 1U, service_fieldsets[i]));
+    }
+    static const char *const stt_fields[] = {
+        "id=\"surl\"", "id=\"smodel\"", "id=\"sauth\"", "id=\"sconfigured\"",
+        "id=\"slang\"", "id=\"stimeout\"", "id=\"smax\"",
+    };
+    static const char *const llm_fields[] = {
+        "id=\"lurl\"", "id=\"lmodel\"", "id=\"lauth\"", "id=\"lconfigured\"",
+        "id=\"ltimeout\"",
+    };
+    static const char *const tts_fields[] = {
+        "id=\"turl\"", "id=\"tmodel\"", "id=\"tauth\"", "id=\"tconfigured\"",
+        "id=\"voice\"", "id=\"ttimeout\"", "id=\"speed\"",
+    };
+    const char *const *groups[3] = {stt_fields, llm_fields, tts_fields};
+    const size_t group_sizes[3] = {
+        sizeof(stt_fields) / sizeof(stt_fields[0]),
+        sizeof(llm_fields) / sizeof(llm_fields[0]),
+        sizeof(tts_fields) / sizeof(tts_fields[0]),
+    };
+    for (size_t g = 0U; g < 3U; ++g) {
+        if (fs_start[g] == NULL || fs_end[g] == NULL) continue;
+        for (size_t i = 0U; i < group_sizes[g]; ++i) {
+            const char *hit = strstr(fs_start[g], groups[g][i]);
+            TEST_ASSERT_NOT_NULL(hit);
+            if (hit != NULL) {
+                TEST_ASSERT_TRUE(hit < fs_end[g]);
+                TEST_ASSERT_NULL(strstr(hit + 1U, groups[g][i]));
+            }
+            for (size_t other = 0U; other < 3U; ++other) {
+                if (other == g) continue;
+                if (fs_start[other] != NULL && fs_end[other] != NULL) {
+                    TEST_ASSERT_TRUE(hit == NULL || hit < fs_start[other] || hit > fs_end[other]);
+                }
             }
         }
-        const char *stt_id = strstr(html, "id=\"stt-test\"");
-        TEST_ASSERT_NOT_NULL(stt_id);
-        if (stt_id != NULL) {
-            TEST_ASSERT_NULL(strstr(stt_id + strlen("id=\"stt-test\""), "id=\"stt-test\""));
-        }
+    }
+    TEST_ASSERT_NOT_NULL(strstr(html, "document.querySelectorAll('.service-settings')"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "fs.hidden=!enabled;"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "fs.disabled=!enabled;"));
+    /* A Wi-Fi-only staged record is complete=false; after STA verification the
+     * service form must still become available so STT/LLM/TTS can be filled. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "setServices(Boolean(c.wifi_ready&&connected));"));
+    TEST_ASSERT_NULL(strstr(html, "setServices(Boolean(c.complete&&connected))"));
+    const char *stt_id = strstr(html, "id=\"stt-test\"");
+    TEST_ASSERT_NOT_NULL(stt_id);
+    if (stt_test != NULL && stt_id != NULL) {
+        TEST_ASSERT_TRUE(save != NULL && save < stt_test);
+        TEST_ASSERT_TRUE(stt_id > stt_test);
+        TEST_ASSERT_NULL(strstr(stt_id + strlen("id=\"stt-test\""), "id=\"stt-test\""));
         const char *stt_ids[] = {"id=\"stt-url\"", "id=\"stt-model\"",
                                  "id=\"stt-silence\""};
         for (size_t i = 0U; i < sizeof(stt_ids) / sizeof(stt_ids[0]); ++i) {
