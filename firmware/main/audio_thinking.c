@@ -12,8 +12,9 @@
 /* Single static prompt instance (no heap allocation): the task renders one
  * 10 ms block at a time from the flash PCM and blocks in the I2S write, so
  * the playback pacing is the audio device's own real-time clock. The prompt
- * plays as a heartbeat: the whole sound with a 20 ms taper at both edges,
- * then a 0.60 s silent gap, repeated until stopped. */
+ * (operator heartbeat.wav, 0.86 s) plays as a heartbeat: the whole sound with
+ * a 20 ms taper at both edges, then a 0.60 s silent gap, repeated until
+ * stopped. */
 typedef struct {
     uint8_t block[YKV_THINKING_BLOCK_OUTPUT_BYTES];
     uint16_t levels[YKV_THINKING_LEVELS];

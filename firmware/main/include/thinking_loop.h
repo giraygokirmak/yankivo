@@ -5,12 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Thinking prompt sound kept as 8 kHz mono S16 PCM in flash (3,599 frames,
- * 7,198 bytes, 0.45 s). Instead of looping the prompt back-to-back (which
- * sounds uneasy on the speaker) it is played like a heartbeat: the whole
- * prompt with a short taper at both edges, then a silent gap, then again.
- * The beat renders 48 kHz stereo 32-bit I2S slots in 10 ms blocks (80 source
- * frames, 6 repeats each, 3,840 bytes). */
+/* Thinking prompt sound kept as 8 kHz mono S16 PCM in flash (6,909 frames,
+ * 13,818 bytes, 0.86 s; converted from the operator's heartbeat.wav). It is
+ * played like a heartbeat: the whole prompt with a short taper at both edges,
+ * then a silent gap, then again. The beat renders 48 kHz stereo 32-bit I2S
+ * slots in 10 ms blocks (80 source frames, 6 repeats each, 3,840 bytes). */
 #define YKV_THINKING_RATE 8000U
 #define YKV_THINKING_BLOCK_SOURCE_FRAMES 80U
 #define YKV_THINKING_BLOCK_OUTPUT_BYTES \
@@ -20,6 +19,9 @@
 #define YKV_THINKING_FADE_OUT_FRAMES 2000U /* 0.25 s at 8 kHz */
 #define YKV_THINKING_EDGE_FRAMES 160U      /* 20 ms taper on each beat edge */
 #define YKV_THINKING_GAP_FRAMES 4800U      /* 0.60 s silence between beats */
+/* The prompt plays at 75% of the TTS playback level (a Q16 master gain
+ * applied on top of the fade/edge gains in ykv_thinking_render_beat). */
+#define YKV_THINKING_VOLUME_Q16 ((3U << 16) / 4U)
 
 /* Prompt PCM in flash (thinking_loop_data.c): 8 kHz mono S16, natural decay
  * preserved (no seam crossfade). */
@@ -57,9 +59,10 @@ size_t ykv_thinking_render_block(const int16_t *pcm, size_t pcm_frames,
 
 /* Renders one full 10 ms beat block (80 source frames) starting at cycle
  * position `cycle_pos` of a heartbeat cycle of `pcm_frames + gap` frames.
- * Prompt positions carry the prompt sample scaled by gain_q16 and the edge
- * taper; positions in the gap are silent. The block wraps at the cycle end.
- * Returns 80 * 48 = 3,840 bytes or 0 on invalid arguments/capacity. */
+ * Prompt positions carry the prompt sample scaled by gain_q16, the edge
+ * taper and YKV_THINKING_VOLUME_Q16; positions in the gap are silent. The
+ * block wraps at the cycle end. Returns 80 * 48 = 3,840 bytes or 0 on
+ * invalid arguments/capacity. */
 size_t ykv_thinking_render_beat(const int16_t *pcm, size_t pcm_frames,
                                 size_t cycle_pos, size_t edge_frames,
                                 uint32_t gain_q16, uint8_t *out,

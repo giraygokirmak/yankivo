@@ -122,8 +122,10 @@ size_t ykv_thinking_render_beat(const int16_t *pcm, size_t pcm_frames,
         }
         const uint32_t edge = ykv_thinking_edge_gain_q16(frame, pcm_frames,
                                                          edge_frames);
-        const uint32_t combined =
+        uint32_t combined =
             (uint32_t)(((uint64_t)gain_q16 * edge) >> 16);
+        if (combined > (1U << 16)) combined = 1U << 16;
+        combined = (uint32_t)(((uint64_t)combined * YKV_THINKING_VOLUME_Q16) >> 16);
         samples[i] = pcm[frame];
         gains[i] = combined > (1U << 16) ? (1U << 16) : combined;
     }

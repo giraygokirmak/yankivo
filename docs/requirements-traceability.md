@@ -837,3 +837,31 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   gap comfort and the fade-in/out were not listened to (ACOUSTIC **NOT EXECUTED**); the operator's
   listening check is required. Gap (0.60 s) and edge taper (20 ms) are fixed compile-time
   constants; no panel control was requested.
+
+## Increment 2026-12-18 (later): heartbeat.wav prompt at 75% volume
+
+- **Request.** The operator replaced the prompt source with `heartbeat.wav`, reported the first
+  heartbeat result as "slightly mechanical", and asked for the thinking sound to play at 75% of
+  the normal (TTS) playback level.
+- **Prompt.** `thinking_loop_data.c` was regenerated from `heartbeat.wav` (44.1 kHz stereo S16,
+  38,090 frames, 0.86 s): channel average to mono, same 63-tap 3.4 kHz low-pass and linear
+  resample as before, no seam crossfade or loop-seam taper beyond the 20 ms beat-edge taper.
+  Stored prompt: 6,909 frames = 13,818 bytes = 0.86 s in flash (was 3,599 / 7,198 / 0.45 s).
+  Heartbeat cycle is now 6,909 + 4,800 = 11,709 frames (~1.46 s). The "slightly mechanical"
+  character was not altered in code; the waveform itself was only converted/resampled and the
+  edge taper/gap are unchanged.
+- **Volume.** `YKV_THINKING_VOLUME_Q16 = (3U << 16) / 4U` (0.75 in Q16) is applied in
+  `ykv_thinking_render_beat` after the fade-in and edge gains (`combined * 0.75 >> 16`). The TTS
+  playback path is unchanged and has no software gain, so 75% is relative to the same digital
+  full scale TTS uses. `test_thinking_loop_render` now asserts `beat_level == 750` for a 1000
+  sample at unity gain, 375 at half fade gain, and the stored prompt length 6,909.
+- **Executed evidence.** HOST-UNIT: host `ctest` 9/9 PASS. Build/flash: `yankivo.bin` %44 free,
+  COM7 flash OK. SERIAL-HIL + REAL-UPSTREAM (firmware `e7fab0a-dirty`, real STT/LLM/TTS): two
+  clean runs `THINK: start frames=6909 cycle=11709 setup_ms=17`, `THINK: ms=16971 beats=11
+  stack=1340 result=0` / `THINK: ms=12031 beats=8 stack=1336 result=0`, TTS `TTS-PLAY: ms=16892
+  dma_ovf=0 result=0` / `ms=4693`, `PIPE: done llm=200 tts=200` with no reset; free heap
+  154-159 KB. One earlier run on the same firmware logged `THINK: start` and then a device boot
+  (`Audio capture arena unavailable; I2S playback remains available`, 69,440 bytes captured,
+  59 dropped); not reproduced afterward and not attributed to the thinking code.
+- **Limits.** ACOUSTIC **NOT EXECUTED**: the new prompt, the 75% level and the "mechanical"
+  character were evaluated by the operator, not measured by the agent.

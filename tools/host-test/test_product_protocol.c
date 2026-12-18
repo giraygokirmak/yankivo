@@ -656,18 +656,22 @@ static void test_thinking_loop_render(void)
     CHECK(ykv_thinking_edge_gain_q16(1000U, 1000U, 100U) == 0U);
     CHECK(ykv_thinking_edge_gain_q16(0U, 1000U, 0U) == (1U << 16));
 
-    /* A beat over the prompt start emits the prompt; a beat inside the gap is
-     * all zero; a beat straddling the gap end wraps to the prompt start. A
-     * beat straddling the prompt end tapers to zero before the gap. */
+    /* A beat over the prompt start emits the prompt at the 75% master
+     * volume; a beat inside the gap is all zero; a beat straddling the gap
+     * end wraps to the prompt start. A beat straddling the prompt end tapers
+     * to zero before the gap. */
+    CHECK(YKV_THINKING_VOLUME_Q16 == (uint32_t)((3ULL << 16) / 4ULL));
     int16_t prompt[200];
     for (size_t i = 0U; i < 200U; ++i) prompt[i] = 1000;
+    const int16_t beat_level = (int16_t)((1000 * YKV_THINKING_VOLUME_Q16) >> 16);
+    CHECK(beat_level == 750);
     uint8_t beat[YKV_THINKING_BLOCK_OUTPUT_BYTES];
     CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 16, beat,
                                    sizeof(beat)) == sizeof(beat));
     bool beat_ok = true;
     for (size_t i = 0U; i < 48U; ++i) {
-        if (beat[i * 8U + 2U] != (uint8_t)1000 ||
-            beat[i * 8U + 3U] != (uint8_t)(1000 >> 8)) {
+        if (beat[i * 8U + 2U] != (uint8_t)beat_level ||
+            beat[i * 8U + 3U] != (uint8_t)(beat_level >> 8)) {
             beat_ok = false;
         }
     }
@@ -682,16 +686,20 @@ static void test_thinking_loop_render(void)
     const size_t cycle = ykv_thinking_cycle_frames(200U);
     CHECK(ykv_thinking_render_beat(prompt, 200U, cycle - 40U, 0U, 1U << 16,
                                    beat, sizeof(beat)) == sizeof(beat));
-    CHECK(beat[40U * 48U + 2U] == (uint8_t)1000 &&
-          beat[40U * 48U + 3U] == (uint8_t)(1000 >> 8));
+    CHECK(beat[40U * 48U + 2U] == (uint8_t)beat_level &&
+          beat[40U * 48U + 3U] == (uint8_t)(beat_level >> 8));
     CHECK(beat[39U * 48U + 2U] == 0U);
+    /* The 75% master volume also scales a partial fade gain. */
+    CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 15, beat,
+                                   sizeof(beat)) == sizeof(beat));
+    CHECK((int16_t)((uint16_t)beat[6] | ((uint16_t)beat[7] << 8)) == 375);
     CHECK(ykv_thinking_render_beat(prompt, 200U, 0U, 0U, 1U << 16, beat,
                                    sizeof(beat) - 1U) == 0U);
     CHECK(ykv_thinking_render_beat(prompt, 200U, cycle, 0U, 1U << 16, beat,
                                    sizeof(beat)) == 0U);
-    /* The stored heartbeat prompt is the 8 kHz mono prompt and is long enough
-     * to carry the gap and the edge taper. */
-    CHECK(ykv_thinking_pcm_frames == 3599U);
+    /* The stored heartbeat prompt is the 8 kHz mono heartbeat.wav PCM and is
+     * long enough to carry the gap and the edge taper. */
+    CHECK(ykv_thinking_pcm_frames == 6909U);
     CHECK(ykv_thinking_pcm_frames > 2U * YKV_THINKING_EDGE_FRAMES);
     CHECK(YKV_THINKING_FADE_OUT_FRAMES % YKV_THINKING_BLOCK_SOURCE_FRAMES == 0U);
     CHECK(YKV_THINKING_GAP_FRAMES % YKV_THINKING_BLOCK_SOURCE_FRAMES == 0U);
