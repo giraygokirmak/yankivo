@@ -11,9 +11,12 @@ Historical test requirements and evidence are not rewritten into passes.
 - No new DSP/FIR/VAD/ring/AEC integration in this simplified Phase 1. Each third 48 kHz I2S frame's
   selected 32-bit slot is right-shifted to PCM16; this is simple sample selection, not anti-alias
   filtering. Fixed duration is bounded; unrecognised or blank speech ends quietly.
-- TTS accepts PCM16 mono/stereo WAV at 16/24/48 kHz. RIFF/fmt/data lengths are validated before
-  any amplifier request; bounded blocks use integer repetition to 48 kHz. No compressed formats,
-  streamed LLM event, answer text logging or live microphone-to-speaker loop.
+- TTS accepts PCM16 mono/stereo WAV from 8-96 kHz. RIFF/fmt/data lengths are validated before
+  any amplifier request; 16/24/48 kHz use integer repetition to 48 kHz, other rates (for example
+  the 22.05 kHz of the configured piper voice) use bounded linear interpolation on a Q32 phase
+  accumulator. (The 2026-12-18 revision lifts the earlier 16/24/48 kHz-only limit: the test
+  panel's "Voice HAT'ten oynat" button rejected a piper WAV as `transfer_failed`.) No compressed
+  formats, streamed LLM event, answer text logging or live microphone-to-speaker loop.
 - The physical acceptance exception is the operator's exact report: **"ses kaydımı doğru ve temiz
   dinledim"**. This is an operator attestation, not a retroactive PASS for older negative evidence
   and not proof of output-volume, electrical, WER or wake-word quality.

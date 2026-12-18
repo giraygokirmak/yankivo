@@ -1599,42 +1599,50 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     wake_set_enabled(false);
     const size_t total = (size_t)request->content_len;
     size_t received = 0U;
-    bool stream_ok = true;
+    bool receive_failed = false;
+    bool decode_failed = false;
     unsigned timeouts = 0U;
-    while (received < total && stream_ok) {
+    while (received < total) {
         size_t want = total - received;
         if (want > TTS_PLAY_RX_CHUNK) want = TTS_PLAY_RX_CHUNK;
         const int got = httpd_req_recv(request, (char *)rx, want);
         if (got == HTTPD_SOCK_ERR_TIMEOUT) {
-            if (++timeouts > 3U) { stream_ok = false; break; }
+            if (++timeouts > 3U) { receive_failed = true; break; }
             continue;
         }
-        if (got <= 0) { stream_ok = false; break; }
+        if (got <= 0) { receive_failed = true; break; }
         timeouts = 0U;
         received += (size_t)got;
+        if (decode_failed) continue; /* drain the body so the 400 is delivered */
+        if (ctx.failed) { decode_failed = true; continue; }
         size_t sent = 0U;
         while (sent < (size_t)got) {
-            if (ctx.failed) { stream_ok = false; break; }
+            if (ctx.failed) { decode_failed = true; break; }
             sent += xStreamBufferSend(ctx.ring, rx + sent, (size_t)got - sent,
                                       pdMS_TO_TICKS(100));
         }
     }
-    if (received != total || !stream_ok) ctx.stop = true;
+    if (received != total || receive_failed || decode_failed) ctx.stop = true;
     (void)xSemaphoreTake(ctx.done, portMAX_DELAY);
-    if (!ctx.stream_ok) stream_ok = false;
+    if (!ctx.stream_ok) decode_failed = true;
     esp_err_t finish_error = ESP_OK;
     if (ctx.playback.started) finish_error = audio_playback_finish();
+    uart_bridge_logf("TTS-PLAY-HTTP: received=%u/%u recv_fail=%u decode_fail=%u "
+                     "play_err=%d finish_err=%d",
+                     (unsigned)received, (unsigned)total,
+                     receive_failed ? 1U : 0U, decode_failed ? 1U : 0U,
+                     (int)ctx.playback.error, (int)finish_error);
     vStreamBufferDelete(ctx.ring);
     vSemaphoreDelete(ctx.done);
     free(rx);
     free(ctx.decode);
-    if (received != total) {
-        return send_json(request, "400 Bad Request", "{\"error\":\"transfer_failed\"}");
-    }
     if (ctx.playback.error != ESP_OK) {
         return send_json(request, "500 Internal Server Error", "{\"error\":\"audio_failed\"}");
     }
-    if (!stream_ok) {
+    if (received != total || receive_failed) {
+        return send_json(request, "400 Bad Request", "{\"error\":\"transfer_failed\"}");
+    }
+    if (decode_failed) {
         return send_json(request, "400 Bad Request", "{\"error\":\"invalid_wav\"}");
     }
     if (finish_error != ESP_OK) {

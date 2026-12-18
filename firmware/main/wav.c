@@ -54,6 +54,10 @@ void ykv_wav_write_streaming_header(uint8_t out[YKV_WAV_HEADER_BYTES])
     write_header(out, UINT32_MAX, UINT32_MAX);
 }
 
+#define WAV_OUTPUT_RATE 48000U
+#define WAV_RATE_MIN 8000U
+#define WAV_RATE_MAX 96000U
+
 bool ykv_wav_parse(const uint8_t *input, size_t length, ykv_wav_info_t *info)
 {
     if (input == NULL || info == NULL || length < 12U ||
@@ -87,8 +91,8 @@ bool ykv_wav_parse(const uint8_t *input, size_t length, ykv_wav_info_t *info)
             const uint16_t bits = read16(input + offset + 22U);
             const uint16_t align = read16(input + offset + 20U);
             if (format != 1U || (channels != 1U && channels != 2U) || bits != 16U ||
-                (info->source_rate != 16000U && info->source_rate != 24000U &&
-                 info->source_rate != 48000U) ||
+                info->source_rate < WAV_RATE_MIN ||
+                info->source_rate > WAV_RATE_MAX ||
                 align != 2U * channels || read32(input + offset + 16U) !=
                                            info->source_rate * align) {
                 return false;
@@ -149,21 +153,65 @@ bool ykv_wav_play_blocks(const uint8_t *input, size_t input_length,
         !ykv_wav_parse(input, input_length, &info)) {
         return false;
     }
+    const unsigned channels = info.channels;
+    const size_t frames = info.data_bytes / (2U * channels);
+    const unsigned repeat = WAV_OUTPUT_RATE / info.source_rate;
+    const bool resample = WAV_OUTPUT_RATE % info.source_rate != 0U;
     *samples_written = 0U;
     size_t used = 0U;
     bool played = false;
-    const unsigned repeat = 48000U / info.source_rate;
-    const unsigned channels = info.channels;
-    for (size_t offset = 0; offset < info.data_bytes; offset += 2U * channels) {
-        const int16_t left = (int16_t)read16(input + info.data_offset + offset);
-        const int16_t right = channels == 2U
-            ? (int16_t)read16(input + info.data_offset + offset + 2U) : left;
-        for (unsigned r = 0; r < repeat; ++r) {
-            if (!emit_frame(decode_buffer, &used, decode_capacity, left, right,
-                            &played, sink, context)) {
-                return false;
+    if (!resample) {
+        for (size_t offset = 0; offset < info.data_bytes; offset += 2U * channels) {
+            const int16_t left = (int16_t)read16(input + info.data_offset + offset);
+            const int16_t right = channels == 2U
+                ? (int16_t)read16(input + info.data_offset + offset + 2U) : left;
+            for (unsigned r = 0; r < repeat; ++r) {
+                if (!emit_frame(decode_buffer, &used, decode_capacity, left, right,
+                                &played, sink, context)) {
+                    return false;
+                }
+                ++*samples_written;
             }
-            ++*samples_written;
+        }
+    } else {
+        const uint64_t step = ((uint64_t)info.source_rate << 32) / WAV_OUTPUT_RATE;
+        const uint64_t one = 1ULL << 32;
+        int16_t prev_left = 0, prev_right = 0;
+        uint64_t phase = 0U;
+        bool have_prev = false;
+        for (size_t index = 0; index < frames; ++index) {
+            const uint8_t *source = input + info.data_offset + index * 2U * channels;
+            const int16_t left = (int16_t)read16(source);
+            const int16_t right = channels == 2U
+                ? (int16_t)read16(source + 2U) : left;
+            if (!have_prev) {
+                if (!emit_frame(decode_buffer, &used, decode_capacity, left, right,
+                                &played, sink, context)) {
+                    return false;
+                }
+                ++*samples_written;
+                prev_left = left;
+                prev_right = right;
+                phase = step;
+                have_prev = true;
+                continue;
+            }
+            while (phase < one) {
+                const int64_t out_left = (int64_t)prev_left +
+                    (((int64_t)left - prev_left) * (int64_t)phase) / (int64_t)one;
+                const int64_t out_right = (int64_t)prev_right +
+                    (((int64_t)right - prev_right) * (int64_t)phase) / (int64_t)one;
+                if (!emit_frame(decode_buffer, &used, decode_capacity,
+                                (int16_t)out_left, (int16_t)out_right, &played,
+                                sink, context)) {
+                    return false;
+                }
+                ++*samples_written;
+                phase += step;
+            }
+            phase -= one;
+            prev_left = left;
+            prev_right = right;
         }
     }
     /* Finish with complete frames only. Tiny caller buffers are rejected by
@@ -307,12 +355,15 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
                 const uint16_t bits = read16(stream->fmt + 14U);
                 if (stream->fmt_used != sizeof(stream->fmt) || format != 1U ||
                     (channels != 1U && channels != 2U) || bits != 16U ||
-                    (rate != 16000U && rate != 24000U && rate != 48000U) ||
+                    rate < WAV_RATE_MIN || rate > WAV_RATE_MAX ||
                     align != 2U * channels || byte_rate != rate * align) {
                     stream->failed = true;
                 } else {
                     stream->channels = channels;
                     stream->source_rate = rate;
+                    stream->resample = WAV_OUTPUT_RATE % rate != 0U;
+                    stream->resample_step = stream->resample
+                        ? ((uint64_t)rate << 32) / WAV_OUTPUT_RATE : 0U;
                     stream->got_fmt = true;
                     stream->chunk_left = stream->chunk_size & 1U;
                     stream->state = stream->chunk_left == 0U
@@ -331,7 +382,7 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
         }
         case WAV_STREAM_DATA: {
             const size_t frame_bytes = 2U * (size_t)stream->channels;
-            const unsigned repeat = 48000U / stream->source_rate;
+            const unsigned repeat = WAV_OUTPUT_RATE / stream->source_rate;
             while (offset < length && stream->data_left != 0U) {
                 const size_t need = frame_bytes - stream->sample_used;
                 size_t available = length - offset;
@@ -346,11 +397,44 @@ bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t l
                     const int16_t right = stream->channels == 2U
                         ? (int16_t)read16(stream->sample + 2U) : left;
                     stream->sample_used = 0U;
-                    for (unsigned r = 0; r < repeat; ++r) {
+                    if (!stream->resample) {
+                        for (unsigned r = 0; r < repeat; ++r) {
+                            if (!stream_emit_frame(stream, left, right, sink, context)) {
+                                stream->failed = true;
+                                break;
+                            }
+                        }
+                    } else if (!stream->resample_have_prev) {
                         if (!stream_emit_frame(stream, left, right, sink, context)) {
                             stream->failed = true;
-                            break;
+                        } else {
+                            stream->prev_left = left;
+                            stream->prev_right = right;
+                            stream->resample_phase = stream->resample_step;
+                            stream->resample_have_prev = true;
                         }
+                    } else {
+                        const uint64_t one = 1ULL << 32;
+                        const int16_t prev_left = stream->prev_left;
+                        const int16_t prev_right = stream->prev_right;
+                        while (stream->resample_phase < one) {
+                            const int64_t out_left = (int64_t)prev_left +
+                                (((int64_t)left - prev_left) *
+                                 (int64_t)stream->resample_phase) / (int64_t)one;
+                            const int64_t out_right = (int64_t)prev_right +
+                                (((int64_t)right - prev_right) *
+                                 (int64_t)stream->resample_phase) / (int64_t)one;
+                            if (!stream_emit_frame(stream, (int16_t)out_left,
+                                                   (int16_t)out_right, sink, context)) {
+                                stream->failed = true;
+                                break;
+                            }
+                            stream->resample_phase += stream->resample_step;
+                        }
+                        if (stream->failed) break;
+                        stream->resample_phase -= one;
+                        stream->prev_left = left;
+                        stream->prev_right = right;
                     }
                     if (stream->failed) break;
                 }

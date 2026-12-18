@@ -164,6 +164,141 @@ static void test_wav_round_trip(void)
     }
 }
 
+static uint8_t *make_rate_wav(unsigned rate, unsigned channels, size_t frames,
+                              const int16_t *left, const int16_t *right)
+{
+    const size_t pcm = frames * channels * 2U;
+    uint8_t *wav = (uint8_t *)calloc(1U, YKV_WAV_HEADER_BYTES + pcm);
+    if (wav == NULL) return NULL;
+    ykv_wav_write_header(wav, (uint32_t)pcm);
+    wav[22] = (uint8_t)channels;
+    wav[23] = (uint8_t)(channels >> 8);
+    wav[24] = (uint8_t)rate;
+    wav[25] = (uint8_t)(rate >> 8);
+    wav[26] = (uint8_t)(rate >> 16);
+    wav[27] = (uint8_t)(rate >> 24);
+    put32(wav + 28, rate * channels * 2U);
+    wav[32] = (uint8_t)(channels * 2U);
+    for (size_t i = 0; i < frames; ++i) {
+        wav[44 + i * channels * 2U] = (uint8_t)left[i];
+        wav[44 + i * channels * 2U + 1] = (uint8_t)((uint16_t)left[i] >> 8);
+        if (channels == 2U) {
+            wav[44 + i * 4U + 2U] = (uint8_t)right[i];
+            wav[44 + i * 4U + 3U] = (uint8_t)((uint16_t)right[i] >> 8);
+        }
+    }
+    return wav;
+}
+
+static void test_wav_general_rate(void)
+{
+    /* 22.05 kHz is the TTS rate of the configured piper voice. It does not
+     * divide 48 kHz, so the decoder uses linear interpolation; the streaming
+     * and whole-buffer decoders must produce identical 48 kHz frames. */
+    uint8_t decode[64];
+    int16_t left[2205], right[2205];
+    for (size_t i = 0; i < 2205U; ++i) {
+        left[i] = (int16_t)(i * 7U);
+        right[i] = (int16_t)(-((int)i * 5));
+    }
+    uint8_t *wav = make_rate_wav(22050U, 1U, 2205U, left, right);
+    CHECK(wav != NULL);
+    if (wav != NULL) {
+        const size_t length = YKV_WAV_HEADER_BYTES + 2205U * 2U;
+        ykv_wav_info_t info;
+        CHECK(ykv_wav_parse(wav, length, &info));
+        CHECK(info.source_rate == 22050U && info.data_bytes == 2205U * 2U);
+    }
+    uint8_t *stereo = make_rate_wav(22050U, 2U, 2205U, left, right);
+    CHECK(stereo != NULL);
+    if (wav != NULL && stereo != NULL) {
+        const size_t length = YKV_WAV_HEADER_BYTES + 2205U * 2U;
+        const size_t slength = YKV_WAV_HEADER_BYTES + 2205U * 4U;
+        unsigned char *expected = (unsigned char *)malloc(4800U * 8U + 64U);
+        unsigned char *streamed = (unsigned char *)malloc(4800U * 8U + 64U);
+        CHECK(expected != NULL && streamed != NULL);
+        if (expected != NULL && streamed != NULL) {
+            sink_t expected_sink = {expected, 0U, 4800U * 8U + 64U};
+            sink_t streamed_sink = {streamed, 0U, 4800U * 8U + 64U};
+            size_t expected_samples = 0U, streamed_samples = 0U;
+            CHECK(ykv_wav_play_blocks(wav, length, sink, &expected_sink, decode,
+                                      sizeof(decode), &expected_samples));
+            /* 2205 source frames at 22.05 kHz = 100 ms -> 4798 whole 48 kHz
+             * output frames (last interval is incomplete, as in a streaming
+             * decoder that has no look-ahead). */
+            CHECK(expected_samples == 4798U);
+            uint8_t spike[64];
+            ykv_wav_stream_t stream;
+            CHECK(ykv_wav_stream_init(&stream, (uint32_t)length, spike, sizeof(spike)));
+            const size_t steps[] = {1U, 2U, 3U, 5U, 7U, 11U, 13U, 17U, 64U, 257U};
+            size_t position = 0U, step = 0U;
+            bool fed = true;
+            while (position < length && fed) {
+                size_t take = steps[step++ % (sizeof(steps) / sizeof(steps[0]))];
+                if (take > length - position) take = length - position;
+                fed = ykv_wav_stream_feed(&stream, wav + position, take, sink,
+                                          &streamed_sink);
+                position += take;
+            }
+            CHECK(fed);
+            CHECK(ykv_wav_stream_finish(&stream, sink, &streamed_sink,
+                                        &streamed_samples));
+            CHECK(streamed_samples == expected_samples &&
+                  streamed_sink.used == expected_sink.used &&
+                  memcmp(streamed, expected, expected_sink.used) == 0);
+            /* First interpolated frame sits at source position 0 (0,0); the
+             * next 48 kHz slot is 1/2.17687 of the way to sample 1. */
+            CHECK(sample_word(expected) == 0U);
+            CHECK((int32_t)sample_word(expected + 8U) != 0x7U << 24);
+            /* Stereo at 22.05 kHz keeps independent channels. */
+            sink_t stereo_sink = {streamed, 0U, 4800U * 8U + 64U};
+            size_t stereo_samples = 0U;
+            CHECK(ykv_wav_play_blocks(stereo, slength, sink, &stereo_sink, decode,
+                                      sizeof(decode), &stereo_samples));
+            CHECK(stereo_samples == expected_samples);
+            CHECK((uint16_t)sample_word(stereo_sink.bytes) == 0U);
+        }
+        free(expected);
+        free(streamed);
+    }
+    free(wav);
+    free(stereo);
+
+    /* 8 kHz and 96 kHz extremes are accepted; the unsupported 4 kHz and the
+     * 8.0005 kHz-style odd rates inside the range still parse, but 4 kHz is
+     * rejected and 44.1 kHz works. */
+    int16_t one[2] = {1000, 1000};
+    uint8_t *w8 = make_rate_wav(8000U, 1U, 2U, one, one);
+    uint8_t *w44 = make_rate_wav(44100U, 1U, 2U, one, one);
+    uint8_t *w96 = make_rate_wav(96000U, 1U, 2U, one, one);
+    uint8_t *w4 = make_rate_wav(4000U, 1U, 2U, one, one);
+    uint8_t *w192 = make_rate_wav(192000U, 1U, 2U, one, one);
+    ykv_wav_info_t info;
+    unsigned char dump[256];
+    sink_t dump_sink = {dump, 0U, sizeof(dump)};
+    size_t samples = 0U;
+    CHECK(w8 != NULL && ykv_wav_parse(w8, YKV_WAV_HEADER_BYTES + 4U, &info));
+    CHECK(w44 != NULL && ykv_wav_parse(w44, YKV_WAV_HEADER_BYTES + 4U, &info));
+    CHECK(w96 != NULL && ykv_wav_parse(w96, YKV_WAV_HEADER_BYTES + 4U, &info));
+    CHECK(w4 != NULL && !ykv_wav_parse(w4, YKV_WAV_HEADER_BYTES + 4U, &info));
+    CHECK(w192 != NULL && !ykv_wav_parse(w192, YKV_WAV_HEADER_BYTES + 4U, &info));
+    if (w44 != NULL) {
+        dump_sink.used = 0U; samples = 0U;
+        CHECK(ykv_wav_play_blocks(w44, YKV_WAV_HEADER_BYTES + 4U, sink,
+                                  &dump_sink, decode, sizeof(decode), &samples));
+        CHECK(samples == 2U && dump_sink.used == 16U);
+        ykv_wav_stream_t stream;
+        CHECK(ykv_wav_stream_init(&stream, YKV_WAV_HEADER_BYTES + 4U, decode,
+                                  sizeof(decode)));
+        dump_sink.used = 0U; samples = 0U;
+        CHECK(ykv_wav_stream_feed(&stream, w44, YKV_WAV_HEADER_BYTES + 4U, sink,
+                                  &dump_sink));
+        CHECK(ykv_wav_stream_finish(&stream, sink, &dump_sink, &samples));
+        CHECK(samples == 2U && dump_sink.used == 16U);
+    }
+    free(w8); free(w44); free(w96); free(w4); free(w192);
+}
+
 static void test_wav_rejection(void)
 {
     uint8_t wav[48];
@@ -171,8 +306,14 @@ static void test_wav_rejection(void)
     wav[44] = 1; wav[45] = 0; wav[46] = 2; wav[47] = 0;
     ykv_wav_info_t info;
     CHECK(ykv_wav_parse(wav, sizeof(wav), &info));
-    wav[24] = 44; wav[25] = 172;
+    /* 192 kHz is outside the accepted 8-96 kHz range even with a consistent
+     * byte rate; the decoder rejects it instead of playing at wrong pitch. */
+    wav[24] = 0; wav[25] = 0xee; wav[26] = 2; wav[27] = 0;
+    put32(wav + 28, 192000U * 2U);
     CHECK(!ykv_wav_parse(wav, sizeof(wav), &info));
+    wav[24] = 0x40; wav[25] = 0x1f; wav[26] = 0; wav[27] = 0; /* 8 kHz */
+    put32(wav + 28, 8000U * 2U);
+    CHECK(ykv_wav_parse(wav, sizeof(wav), &info));
     ykv_wav_write_header(wav, 4U);
     wav[34] = 24;
     CHECK(!ykv_wav_parse(wav, sizeof(wav), &info));
@@ -400,6 +541,7 @@ int main(void)
 {
     test_wav_round_trip();
     test_wav_rejection();
+    test_wav_general_rate();
     test_wav_stream_chunked();
     test_json();
     test_tts_and_multipart();

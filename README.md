@@ -64,6 +64,10 @@ not part of the deployed system.
 - The TTS test panel speaks long text in ~180-character sentence pieces and concatenates the PCM
   behind one streaming WAV header. Measured on device: a 917-character text now returns 63.4 s of
   audio, where the same text used to come back as the last 4.6 s only.
+- The Voice HAT playback decoder accepts PCM16 mono/stereo WAV from 8-96 kHz. 16/24/48 kHz keep
+  integer repetition; other rates (the configured piper voice answers at 22.05 kHz) are converted
+  to the 48 kHz I2S rate with a Q32 phase accumulator and linear interpolation. Teardown pads the
+  last partial DMA block with silence so the end marker always starts on a descriptor boundary.
 - `tools/h1_bridge.py` collects a bounded 100 ms raw microphone capture over 1.5 Mbaud UART;
   capture completes before transfer. It does not carry continuous raw I2S.
 - `TONE 3` exercises a low-level 1 kHz, three-second speaker test with bounded DMA silence

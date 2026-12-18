@@ -112,14 +112,21 @@ static esp_err_t product_start_rx_drainer(void)
 
 /* Both flush commands precede polling: i2s_channel_write drains the driver's
  * completion-pointer queue. Only afterward does success permit amp-off. */
+static size_t s_product_write_offset;
+
 static esp_err_t product_write_block(const uint8_t *data, size_t length)
 {
     size_t written = 0U;
     s_tx_software_writing = true;
     esp_err_t result = i2s_channel_write(s_tx, data, length, &written, pdMS_TO_TICKS(100));
     s_tx_software_writing = false;
-    if (result != ESP_OK) return result;
+    if (result != ESP_OK) {
+        uart_bridge_logf("TTS-WRITE: len=%u written=%u result=%d",
+                         (unsigned)length, (unsigned)written, (int)result);
+        return result;
+    }
     if (written != length) return ESP_ERR_TIMEOUT;
+    s_product_write_offset = (s_product_write_offset + written) % AUDIO_BLOCK_BYTES;
     return s_tone_rx_drain_errors == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
@@ -135,13 +142,29 @@ static esp_err_t product_stop_audio(bool rx_command_sent, esp_err_t original,
         memset(marker + 4, 0, AUDIO_BLOCK_BYTES - 4U * sizeof(uint32_t));
         s_tx_end_marker_sent_count = 0U;
         s_tx_final_silence_sent_count = 0U;
-        original = product_write_block(s_tx_block, AUDIO_BLOCK_BYTES);
+        /* Fill the partially written DMA block with silence first so the end
+         * marker starts exactly at a descriptor boundary; otherwise its bytes
+         * straddle two blocks, the content match in dma_sent never fires and
+         * teardown times out. Interpolated (non 16/24/48 kHz) audio does not
+         * end on a 10 ms frame boundary. */
+        if (s_product_write_offset != 0U) {
+            original = product_write_block(s_silence,
+                                           AUDIO_BLOCK_BYTES - s_product_write_offset);
+        }
+        if (original == ESP_OK) original = product_write_block(s_tx_block, AUDIO_BLOCK_BYTES);
         if (original == ESP_OK) original = product_write_block(s_silence, AUDIO_BLOCK_BYTES);
         s_tx_observe_final_silence = original == ESP_OK;
         if (original == ESP_OK) {
             original = wait_dma_sent(&s_tx_end_marker_sent_count, 0U, 1U) &&
                        wait_dma_sent(&s_tx_final_silence_sent_count, 0U, 1U)
                      ? ESP_OK : ESP_ERR_TIMEOUT;
+            if (original != ESP_OK) {
+                uart_bridge_logf("TTS-STOP: marker=%u silence=%u dma timeout",
+                                 (unsigned)s_tx_end_marker_sent_count,
+                                 (unsigned)s_tx_final_silence_sent_count);
+            }
+        } else {
+            uart_bridge_logf("TTS-STOP: tail write result=%d", (int)original);
         }
         s_tx_observe_final_silence = false;
     }
@@ -150,6 +173,9 @@ static esp_err_t product_stop_audio(bool rx_command_sent, esp_err_t original,
         if (s_tone_rx_done == NULL ||
             xSemaphoreTake(s_tone_rx_done, pdMS_TO_TICKS(250)) != pdTRUE) {
             s_tone_worker_shutdown_failed = true;
+            uart_bridge_logf("TTS-STOP: rx drainer did not stop (errors=%u reads=%u)",
+                             (unsigned)s_tone_rx_drain_errors,
+                             (unsigned)s_tone_read_count);
             if (original == ESP_OK) original = ESP_ERR_TIMEOUT;
         }
     }
@@ -197,6 +223,7 @@ esp_err_t audio_playback_start(void)
     s_product_playing = true;
     s_play_start_us = esp_timer_get_time();
     s_play_ovf_start = s_tx_all_queue_overflow_events;
+    s_product_write_offset = 0U;
     return ESP_OK;
 }
 

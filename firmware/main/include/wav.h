@@ -54,6 +54,15 @@ typedef struct {
     bool data_started;
     bool played;
     bool failed;
+    /* General-rate path (rates that do not divide 48 kHz exactly, e.g. the
+     * 22.05 kHz produced by piper voices): Q32 phase accumulator between the
+     * previous and the next 48 kHz output position, linear interpolation. */
+    bool resample;
+    bool resample_have_prev;
+    int16_t prev_left;
+    int16_t prev_right;
+    uint64_t resample_step;
+    uint64_t resample_phase;
 } ykv_wav_stream_t;
 
 /* Serialize a PCM16 mono 16k WAV over I2S without a contiguous multipart
@@ -66,10 +75,11 @@ void ykv_wav_write_streaming_header(uint8_t out[YKV_WAV_HEADER_BYTES]);
 bool ykv_wav_parse(const uint8_t *input, size_t length, ykv_wav_info_t *info);
 
 /* Decoder consumes whole TTS WAV blocks and validates RIFF/fmt/data layout
- * before emitting any PCM to the playback sink. No floating point resampler or
- * DSP filter is introduced in Phase1. Supported source formats: PCM16 mono or
- * stereo, 16/24/48 kHz. Stereo input is reduced by choosing the left channel;
- * 16 kHz is held for three output ticks, 24 kHz repeated exactly twice. */
+ * before emitting any PCM to the playback sink. Supported source formats:
+ * PCM16 mono or stereo, 8-96 kHz. Rates that divide 48 kHz exactly (16/24/48)
+ * are repeated without interpolation; other rates (e.g. 22.05 kHz piper
+ * output) are converted with bounded linear interpolation. Stereo input is
+ * reduced to the 48 kHz stereo 32-bit I2S frame format the codec expects. */
 bool ykv_wav_play_blocks(const uint8_t *input, size_t input_length,
                          ykv_wav_block_sink_t sink, void *context,
                          uint8_t *decode_buffer, size_t decode_capacity,

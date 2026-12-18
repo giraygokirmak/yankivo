@@ -747,3 +747,42 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   The product (non-test) TTS path still buffers one provider answer and was not changed here. The
   Wi-Fi link quality itself (RSSI ~-72, sporadic loss) is outside this change; the stream now
   tolerates stalls up to the deadline and reports an incomplete result instead of failing hard.
+
+## Increment 2026-12-18 (later): Voice HAT playback accepts the 22.05 kHz piper WAV
+
+- **Reported symptom.** After the browser played the TTS answer, the panel's "Voice HAT'ten oynat"
+  button failed with "Ses yanıtı cihaza eksik gönderildi" (`{"error":"transfer_failed"}`, HTTP 400).
+- **Cause (measured).** The configured piper voice returns PCM16 mono **22050 Hz** (measured from the
+  real device WAV header; 857,644 bytes = 19.45 s, 933,441 output frames). The device WAV decoder
+  accepted only 16/24/48 kHz (`ykv_wav_parse` and `ykv_wav_stream_feed` rejected `fmt `), so the
+  decode task stopped after the header, the HTTP handler gave up before the body was fully received,
+  and `tts_test_play_post` reported that as `transfer_failed` although nothing was lost in transit.
+  A synthetic 48 kHz WAV played fine over the same link (300 ms and 3,000 ms, `{"ok":true}`), which
+  ruled out the network and the receive path.
+- **Fix (decoder).** Both decoders accept PCM16 mono/stereo 8-96 kHz. Rates that divide 48 kHz
+  (16/24/48) keep exact integer repetition; other rates (22.05, 44.1, ...) use a Q32 phase
+  accumulator with linear interpolation to 48 kHz, identical in `ykv_wav_play_blocks` and the
+  streaming `ykv_wav_stream_feed` (host test compares the two byte for byte on a 2205-frame 22.05 kHz
+  WAV, mono and stereo). `ykv_wav_parse`'s byte-rate consistency check is unchanged.
+- **Fix (teardown).** Interpolated audio does not end on a 10 ms (3840-byte) DMA block boundary.
+  Writing the end-marker block at a partial offset split it across two DMA descriptors, `dma_sent`
+  never matched the marker, and `product_stop_audio()` returned `ESP_ERR_TIMEOUT` (263) — the UI
+  showed `audio_failed` even though the PCM had played. `product_write_block()` now tracks the
+  write offset and teardown first pads the partial block with silence so the marker and final
+  silence start on descriptor boundaries. Diagnostic logs added (numbers only): `TTS-WRITE`,
+  `TTS-STOP`, `TTS-PLAY-HTTP`.
+- **Fix (error reporting).** `tts_test_play_post` drains the remaining request body when decoding
+  fails so the 400 JSON response reaches the client, and only reports `transfer_failed` when the
+  HTTP body really was not fully received; a decode/WAV rejection reports `invalid_wav`.
+- **Executed evidence (host + SERIAL-HIL/REAL-UPSTREAM device, firmware `fd021c1-dirty`).**
+  Host `ctest` 9/9 PASS with the new general-rate cases (`product_protocol`). Device raw HTTP
+  POST of the full 857,644-byte piper WAV: `200 {"ok":true,"bytes":857644,"samples":933441}`,
+  log `TTS-PLAY: ms=19433 dma_ovf=0 result=0`. Real portal UI in headless Chrome (send text →
+  "Voice HAT'ten oynat"): status "Ses yanıtı Voice HAT üzerinden oynatıldı.", `{"ok":true,
+  "bytes":700972,"samples":762913}` and `ms=15883 dma_ovf=0 result=0`, repeated once with the same
+  result.
+- **Limits.** No audio was listened to and no acoustic measurement (volume, pitch, intelligibility,
+  or the 22.05 kHz linear interpolation quality) was made. The 48 kHz/16 kHz/24 kHz paths are
+  unchanged except for the block-alignment padding, which is exercised by every playback teardown.
+  Real spoken STT/turn/TTS remains **NOT EXECUTED**; full product TTS still buffers a single
+  provider answer (192 KiB).
