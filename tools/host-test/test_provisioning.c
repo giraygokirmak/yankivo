@@ -216,37 +216,43 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/config"));
     TEST_ASSERT_NOT_NULL(strstr(html, "/api/tts-test/request"));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"tts-from-llm\""));
-    /* First setup must not expose service settings above the Wi-Fi save button
-     * before async state loading hides them. The raw markup starts hidden, the
-     * combined "services" fieldset/heading must not exist, and each service's
-     * fields stay inside its own existing fieldset. */
+    /* Service settings live permanently inside their matching test panels:
+     * STT fields in #stt-test, LLM fields in #llm-test and TTS fields in
+     * #tts-test. No combined service heading/fieldset and no duplicated service
+     * field may exist anywhere. */
     TEST_ASSERT_NOT_NULL(strstr(html, "[hidden]{display:none}"));
     TEST_ASSERT_NULL(strstr(html, "id=\"services\""));
     TEST_ASSERT_NULL(strstr(html, "Hizmet ayarlar\u0131"));
+    TEST_ASSERT_NULL(strstr(html, "service-settings"));
     TEST_ASSERT_NULL(strstr(html, "$('services').hidden=!enabled;"));
     TEST_ASSERT_NULL(strstr(html, "$('services').disabled=!enabled;"));
-    static const char *const service_fieldsets[] = {
-        "<fieldset class=\"service-settings\" hidden disabled><legend>Konu\u015fmay\u0131 metne \u00e7evirme (STT)</legend>",
-        "<fieldset class=\"service-settings\" hidden disabled><legend>Yan\u0131t modeli (LLM)</legend>",
-        "<fieldset class=\"service-settings\" hidden disabled><legend>Konu\u015fma sentezi (TTS)</legend>",
+    static const char *const service_panels[3] = {
+        "<fieldset id=\"stt-test\" hidden disabled><legend>STT test paneli (OpenAI uyumlu /v1)</legend>",
+        "<fieldset id=\"llm-test\" hidden disabled><legend>LLM test paneli (OpenAI uyumlu /v1)</legend>",
+        "<fieldset id=\"tts-test\" hidden disabled><legend>TTS test paneli (OpenAI uyumlu /v1)</legend>",
+    };
+    static const char *const service_panel_ids[3] = {
+        "id=\"stt-test\"", "id=\"llm-test\"", "id=\"tts-test\"",
     };
     const char *save = strstr(html, "<button type=\"submit\" id=\"save\">");
     TEST_ASSERT_NOT_NULL(save);
-    const char *stt_test = strstr(html, "<fieldset id=\"stt-test\"><legend>STT test paneli");
-    TEST_ASSERT_NOT_NULL(stt_test);
-    const char *fs_start[3] = {NULL, NULL, NULL};
-    const char *fs_end[3] = {NULL, NULL, NULL};
+    const char *panel_start[3] = {NULL, NULL, NULL};
+    const char *panel_end[3] = {NULL, NULL, NULL};
     for (size_t i = 0U; i < 3U; ++i) {
-        fs_start[i] = strstr(html, service_fieldsets[i]);
-        TEST_ASSERT_NOT_NULL(fs_start[i]);
-        if (fs_start[i] == NULL) continue;
-        fs_end[i] = strstr(fs_start[i], "</fieldset>");
-        TEST_ASSERT_NOT_NULL(fs_end[i]);
-        if (save != NULL) {
-            TEST_ASSERT_TRUE(fs_start[i] < save);
-            TEST_ASSERT_TRUE(fs_end[i] != NULL && fs_end[i] < save);
+        panel_start[i] = strstr(html, service_panels[i]);
+        TEST_ASSERT_NOT_NULL(panel_start[i]);
+        if (panel_start[i] != NULL) {
+            TEST_ASSERT_NULL(strstr(panel_start[i] + 1U, service_panels[i]));
+            panel_end[i] = strstr(panel_start[i], "</fieldset>");
+            TEST_ASSERT_NOT_NULL(panel_end[i]);
         }
-        TEST_ASSERT_NULL(strstr(fs_start[i] + 1U, service_fieldsets[i]));
+        /* Each panel id appears exactly once. */
+        const char *first_id = strstr(html, service_panel_ids[i]);
+        TEST_ASSERT_NOT_NULL(first_id);
+        if (first_id != NULL) {
+            TEST_ASSERT_NULL(strstr(first_id + strlen(service_panel_ids[i]),
+                                    service_panel_ids[i]));
+        }
     }
     static const char *const stt_fields[] = {
         "id=\"surl\"", "id=\"smodel\"", "id=\"sauth\"", "id=\"sconfigured\"",
@@ -267,23 +273,64 @@ static void test_portal_html_has_no_external_assets(void)
         sizeof(tts_fields) / sizeof(tts_fields[0]),
     };
     for (size_t g = 0U; g < 3U; ++g) {
-        if (fs_start[g] == NULL || fs_end[g] == NULL) continue;
+        if (panel_start[g] == NULL || panel_end[g] == NULL) continue;
         for (size_t i = 0U; i < group_sizes[g]; ++i) {
-            const char *hit = strstr(fs_start[g], groups[g][i]);
+            const char *hit = strstr(panel_start[g], groups[g][i]);
             TEST_ASSERT_NOT_NULL(hit);
             if (hit != NULL) {
-                TEST_ASSERT_TRUE(hit < fs_end[g]);
+                TEST_ASSERT_TRUE(hit < panel_end[g]);
                 TEST_ASSERT_NULL(strstr(hit + 1U, groups[g][i]));
+            }
+            const char *first = strstr(html, groups[g][i]);
+            TEST_ASSERT_NOT_NULL(first);
+            if (first != NULL) {
+                TEST_ASSERT_NULL(strstr(first + strlen(groups[g][i]), groups[g][i]));
             }
             for (size_t other = 0U; other < 3U; ++other) {
                 if (other == g) continue;
-                if (fs_start[other] != NULL && fs_end[other] != NULL) {
-                    TEST_ASSERT_TRUE(hit == NULL || hit < fs_start[other] || hit > fs_end[other]);
+                if (panel_start[other] != NULL && panel_end[other] != NULL) {
+                    TEST_ASSERT_TRUE(hit == NULL || hit < panel_start[other] ||
+                                     hit > panel_end[other]);
                 }
             }
         }
     }
-    TEST_ASSERT_NOT_NULL(strstr(html, "document.querySelectorAll('.service-settings')"));
+    /* Service fields keep submitting with the main settings form even though
+     * they are now physically inside the test panels. */
+    const char *settings_form = strstr(html, "<form id=\"settings\">");
+    TEST_ASSERT_NOT_NULL(settings_form);
+    const char *form_end = settings_form != NULL ? strstr(settings_form, "</form>") : NULL;
+    TEST_ASSERT_NOT_NULL(form_end);
+    TEST_ASSERT_TRUE(save != NULL && settings_form != NULL && form_end != NULL &&
+                     save > settings_form && save < form_end);
+    static const char *const service_controls[] = {
+        "id=\"surl\"", "id=\"smodel\"", "id=\"sauth\"", "id=\"sconfigured\"",
+        "id=\"slang\"", "id=\"stimeout\"", "id=\"smax\"",
+        "id=\"lurl\"", "id=\"lmodel\"", "id=\"lauth\"", "id=\"lconfigured\"",
+        "id=\"ltimeout\"", "id=\"turl\"", "id=\"tmodel\"", "id=\"tauth\"",
+        "id=\"tconfigured\"", "id=\"voice\"", "id=\"ttimeout\"", "id=\"speed\"",
+    };
+    for (size_t i = 0U; i < sizeof(service_controls) / sizeof(service_controls[0]); ++i) {
+        const char *hit = strstr(html, service_controls[i]);
+        TEST_ASSERT_NOT_NULL(hit);
+        if (hit == NULL) continue;
+        const char *tag_start = hit;
+        while (tag_start > html && tag_start[-1] != '<') --tag_start;
+        const char *tag_end = strchr(hit, '>');
+        TEST_ASSERT_NOT_NULL(tag_end);
+        if (tag_end != NULL) {
+            const size_t tag_length = (size_t)(tag_end - tag_start) + 1U;
+            char *tag = (char *)malloc(tag_length + 1U);
+            TEST_ASSERT_NOT_NULL(tag);
+            if (tag != NULL) {
+                memcpy(tag, tag_start, tag_length);
+                tag[tag_length] = '\0';
+                TEST_ASSERT_NOT_NULL(strstr(tag, "form=\"settings\""));
+                free(tag);
+            }
+        }
+    }
+    TEST_ASSERT_NOT_NULL(strstr(html, "for(const id of ['llm-test','tts-test','stt-test'])"));
     TEST_ASSERT_NOT_NULL(strstr(html, "fs.hidden=!enabled;"));
     TEST_ASSERT_NOT_NULL(strstr(html, "fs.disabled=!enabled;"));
     /* A Wi-Fi-only staged record is complete=false; after STA verification the
@@ -292,6 +339,8 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NULL(strstr(html, "setServices(Boolean(c.complete&&connected))"));
     const char *stt_id = strstr(html, "id=\"stt-test\"");
     TEST_ASSERT_NOT_NULL(stt_id);
+    const char *stt_test = strstr(html, "<fieldset id=\"stt-test\" hidden disabled><legend>STT test paneli");
+    TEST_ASSERT_NOT_NULL(stt_test);
     if (stt_test != NULL && stt_id != NULL) {
         TEST_ASSERT_TRUE(save != NULL && save < stt_test);
         TEST_ASSERT_TRUE(stt_id > stt_test);
@@ -301,7 +350,14 @@ static void test_portal_html_has_no_external_assets(void)
         for (size_t i = 0U; i < sizeof(stt_ids) / sizeof(stt_ids[0]); ++i) {
             const char *hit = strstr(html, stt_ids[i]);
             TEST_ASSERT_NOT_NULL(hit);
-            if (hit != NULL) TEST_ASSERT_TRUE(hit > stt_test);
+            if (hit != NULL) {
+                TEST_ASSERT_TRUE(hit > stt_test);
+                const char *first = strstr(html, stt_ids[i]);
+                TEST_ASSERT_NOT_NULL(first);
+                if (first != NULL) {
+                    TEST_ASSERT_NULL(strstr(first + strlen(stt_ids[i]), stt_ids[i]));
+                }
+            }
         }
     }
     printf("Portal embedded asset size: %ld bytes\n", size);
