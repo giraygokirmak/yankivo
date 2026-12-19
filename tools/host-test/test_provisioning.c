@@ -300,32 +300,114 @@ static void test_portal_html_has_no_external_assets(void)
      * and the settings-backed fields are the single source in each panel. */
     TEST_ASSERT_NULL(strstr(html, "Temel URL (/v1 ile bitmeli)"));
     static const char *const duplicate_controls[] = {
-        "id=\"llm-url\"", "id=\"llm-model\"",
-        "id=\"tts-url\"", "id=\"tts-model\"",
-        "id=\"stt-url\"", "id=\"stt-model\"",
+        "id=\"llm-url\"", "id=\"llm-model\"", "id=\"llm-timeout\"",
+        "id=\"tts-url\"", "id=\"tts-model\"", "id=\"tts-voice\"",
+        "id=\"tts-timeout\"",
+        "id=\"stt-url\"", "id=\"stt-model\"", "id=\"stt-language\"",
+        "id=\"stt-timeout\"",
     };
     for (size_t i = 0U; i < sizeof(duplicate_controls) / sizeof(duplicate_controls[0]); ++i) {
         TEST_ASSERT_NULL(strstr(html, duplicate_controls[i]));
     }
+    TEST_ASSERT_NULL(strstr(html, "1\u2026600 s"));
     static const char *const url_label = "Temel URL";
     static const char *const model_label = ">Model</label>";
+    static const char *const timeout_label = "Zaman a\u015f\u0131m\u0131";
+    static const char *const language_label = ">Dil</label>";
+    static const char *const voice_label = "Ses kimli\u011fi";
+    static const char *const panel_single_labels[3][2] = {
+        {timeout_label, language_label},
+        {timeout_label, NULL},
+        {timeout_label, voice_label},
+    };
     for (size_t g = 0U; g < 3U; ++g) {
         if (panel_start[g] == NULL || panel_end[g] == NULL) continue;
-        size_t url_labels = 0U;
-        for (const char *p = strstr(panel_start[g], url_label);
-             p != NULL && p < panel_end[g];
-             p = strstr(p + strlen(url_label), url_label)) {
-            ++url_labels;
+        const char *labels[3] = {url_label, model_label,
+                                 panel_single_labels[g][0]};
+        for (size_t l = 0U; l < 3U; ++l) {
+            if (labels[l] == NULL) continue;
+            size_t count = 0U;
+            for (const char *p = strstr(panel_start[g], labels[l]);
+                 p != NULL && p < panel_end[g];
+                 p = strstr(p + strlen(labels[l]), labels[l])) {
+                ++count;
+            }
+            TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)count);
         }
-        TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)url_labels);
-        size_t model_labels = 0U;
-        for (const char *p = strstr(panel_start[g], model_label);
-             p != NULL && p < panel_end[g];
-             p = strstr(p + strlen(model_label), model_label)) {
-            ++model_labels;
+        if (panel_single_labels[g][1] != NULL) {
+            size_t count = 0U;
+            for (const char *p = strstr(panel_start[g], panel_single_labels[g][1]);
+                 p != NULL && p < panel_end[g];
+                 p = strstr(p + strlen(panel_single_labels[g][1]),
+                            panel_single_labels[g][1])) {
+                ++count;
+            }
+            TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)count);
         }
-        TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)model_labels);
     }
+    /* Retained timeout/voice/language controls are the ones the panel
+     * loaders and save handlers read; no removed test-only id survives. */
+    static const char *const retained_scripts[] = {
+        "$('ltimeout').value", "$('ttimeout').value", "$('stimeout').value",
+        "$('slang').value", "$('voice').value",
+    };
+    for (size_t i = 0U; i < sizeof(retained_scripts) / sizeof(retained_scripts[0]); ++i) {
+        TEST_ASSERT_NOT_NULL(strstr(html, retained_scripts[i]));
+    }
+    TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('ltimeout').value)"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('ttimeout').value)"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('stimeout').value)"));
+    /* Each panel keeps one dedicated Authorization label/control and no
+     * custom-header default duplicates it; Authorization is rejected in the
+     * custom-header rows and retained only when the test record already has
+     * it. A panel checkbox reflects the test record, not main appcfg. */
+    static const char *const auth_label = "Tam Authorization ba\u015fl\u0131k sat\u0131r\u0131";
+    static const char *const auth_ids[3][2] = {
+        {"id=\"sauth\"", "id=\"sconfigured\""},
+        {"id=\"lauth\"", "id=\"lconfigured\""},
+        {"id=\"tauth\"", "id=\"tconfigured\""},
+    };
+    for (size_t g = 0U; g < 3U; ++g) {
+        if (panel_start[g] == NULL || panel_end[g] == NULL) continue;
+        size_t auth_labels = 0U;
+        for (const char *p = strstr(panel_start[g], auth_label);
+             p != NULL && p < panel_end[g];
+             p = strstr(p + strlen(auth_label), auth_label)) {
+            ++auth_labels;
+        }
+        TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)auth_labels);
+        for (size_t i = 0U; i < 2U; ++i) {
+            const char *hit = strstr(panel_start[g], auth_ids[g][i]);
+            TEST_ASSERT_NOT_NULL(hit);
+            if (hit != NULL) {
+                TEST_ASSERT_TRUE(hit < panel_end[g]);
+                TEST_ASSERT_NULL(strstr(hit + 1U, auth_ids[g][i]));
+            }
+        }
+    }
+    TEST_ASSERT_NULL(strstr(html, "headerRow(box,'Authorization',false)"));
+    TEST_ASSERT_NULL(strstr(html, "appAuthConfigured"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "Ba\u015fl\u0131k ad\u0131 (\u00f6r. X-Trace)"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "isAuthorizationName(name)"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "Authorization yaln\u0131zca kendi alan\u0131ndan girilir"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "Authorization sat\u0131r\u0131 \"Authorization: <de\u011fer>\" bi\u00e7iminde olmal\u0131d\u0131r"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "if(line.length>399||value.length>384)"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "$(configuredId).checked=parsed.auth;"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "else if(llmTestAuth)headers.push({name:'Authorization',value:''});"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "else if(ttsTestAuth)headers.push({name:'Authorization',value:''});"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "else if(sttTestAuth)headers.push({name:'Authorization',value:''});"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "if(appConfig&&appConfig.llm)service(appConfig.llm,'l');"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "if(appConfig&&appConfig.tts){service(appConfig.tts,'t');"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "if(appConfig&&appConfig.stt){service(appConfig.stt,'s');"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "Authorization reddedilir; Authorization yaln\u0131zca yukar\u0131daki alandan girilir."));
+    TEST_ASSERT_NOT_NULL(strstr(html, "varsay\u0131lan 0,6 s"));
+    TEST_ASSERT_NULL(strstr(html, "yakla\u015f\u0131k 1 s"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "Panel kaydet d\u00fc\u011fmeleri yaln\u0131zca ilgili test kayd\u0131n\u0131 (llmtest/ttstest/stttest) g\u00fcnceller;"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "appcfg"));
     /* Service fields keep submitting with the main settings form even though
      * they are now physically inside the test panels. */
     const char *settings_form = strstr(html, "<form id=\"settings\">");
@@ -376,7 +458,7 @@ static void test_portal_html_has_no_external_assets(void)
         TEST_ASSERT_TRUE(save != NULL && save < stt_test);
         TEST_ASSERT_TRUE(stt_id > stt_test);
         TEST_ASSERT_NULL(strstr(stt_id + strlen("id=\"stt-test\""), "id=\"stt-test\""));
-        const char *stt_ids[] = {"id=\"stt-language\"", "id=\"stt-timeout\"",
+        const char *stt_ids[] = {"id=\"slang\"", "id=\"stimeout\"",
                                  "id=\"stt-silence\""};
         for (size_t i = 0U; i < sizeof(stt_ids) / sizeof(stt_ids[0]); ++i) {
             const char *hit = strstr(html, stt_ids[i]);

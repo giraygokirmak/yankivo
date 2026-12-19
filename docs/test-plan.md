@@ -69,6 +69,20 @@ per-service `headers_configured` booleans and `password_configured` are exposed.
 are overwritten in RAM as feasible, without claiming NVS encryption or eliminating plaintext-NVS risk.
 Plain HTTP and no portal auth/CSRF remain accepted risks, not security mitigations.
 
+**Implementation review note (2026-12-19).** The current implementation does not match the
+canonical `{service}.headers_json` object grammar above: schema-4 `appcfg` POST/GET uses
+per-service `authorization_header` full `Authorization: <value>` line fields and
+`headers_configured` booleans. Each test panel has one dedicated full-line Authorization input
+(`lauth`/`tauth`/`sauth`); custom-header rows reject `Authorization` client-side, and panel saves
+update only `llmtest`/`ttstest`/`stttest` while main `#save` updates `appcfg`. The test-record
+backend API still accepts `Authorization` as a header name in its historical `headers` array for
+direct API callers (duplicates rejected case-insensitively, empty value retains), and its GET
+returns header-name arrays plus extras/voice/language/system prompt/timeout/silence and
+`configured`. Panel/POST test timeouts accept 1-120 s (default 30 s); historical stored NVS
+receipts up to 600 s still load through `ykv_llm_test_apply_stored_json()` while the portal clamps
+displayed/saved values to 120 s. These differences are review findings, not canonical pass
+claims.
+
 ## 2. Approved decisions and safety boundaries
 
 1. All connection settings live on the device in the versioned opaque `appcfg` NVS layout. Validation
@@ -539,28 +553,37 @@ This **HOST-UNIT** test list is populated only from actual host build/test runs;
 coverage (`tools/host-test`, 9/9 tests PASS, unsanitized MinGW GCC 16.2.0 build with
 `-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
 `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan pass is claimed) exercises
-the schema-4 parser, store mock, portal markup and protocol budgets. Device partial evidence from
-the COM7 flash (`yankivo.bin` `0xfb6b0`, dedupe firmware `014097b`): first-setup save to `corpse`
-on the earlier `0xfb6e0` image produced schema-4 generation 1; boot logged `Verified Wi-Fi
-configuration generation 1; STA-only boot` and `STA ready: 192.168.2.117`;
-`GET /api/diagnostics` reported `firmware_version:"014097b"`, `generation:1`,
-`sta_connected:true`, `ap_active:false`, `portal_asset_bytes:12238`; `GET /api/config` reported
-`schema:4`, `wifi_ready:true`, `complete:false`, no secrets; headless Chrome against the device
-showed `#save` before the single bottom `#stt-test`, each service's settings inside its matching
-test panel and unique, exactly one `Temel URL` and one `Model` label per panel (the duplicate
-test-only URL/model controls and `Temel URL (/v1 ile bitmeli)` removed), no
-`id="services"`/`.service-settings` and no combined `Hizmet ayarları (STT, LLM, TTS)` heading,
-and zero `maxlength`. Captive-prompt, full
-service-save, reboot/factory-reset, power-loss and mDNS-collision cases remain NOT EXECUTED /
-NOT MEASURED. The placeholders below must not be read as passing physical measurements.
+the schema-4 parser, store mock, portal markup and protocol budgets; a mocked-fetch
+headless-Chrome DOM check additionally passed 52/52 assertions (HOST-UNIT/DOM only). Device
+partial evidence from COM7 current review firmware (`yankivo.bin` `0xfba80` = 1,030,784 bytes,
+project version `de04107-dirty`; prior dedupe image `014097b`/`0xfb6b0` and first-setup image
+`0xfb6e0` are historical): first-setup save to `corpse` on the earlier `0xfb6e0` image produced
+schema-4 generation 1; boot logged `Verified Wi-Fi configuration generation 1; STA-only boot`
+and `STA ready: 192.168.2.117`; current `GET /api/diagnostics` reported
+`firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+`ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
+`portal_asset_bytes:13013`; `GET /api/config` reported `schema:4`, `wifi_ready:true`,
+`complete:false`, timeouts 30, no secrets; each test-config GET returned schema 1 with empty
+endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`, `silence_ms:600`,
+`headers:[]`, `extras:[]`, `configured:false`. The device `/` gzip body is 13,013 bytes (sha256
+`85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`), decompressing byte-equal
+to `portal.html` (50,156 bytes, sha256
+`01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`). Live-device headless
+Chrome passed 31/31 checks: `#save` before the single bottom `#stt-test`, each service's
+settings inside its matching test panel and unique, one URL/model/timeout/Authorization label
+and control per panel, one STT language, one TTS voice, default 0.6 s silence status text, no old
+duplicate controls, no `id="services"`/`.service-settings` and no combined `Hizmet ayarları (STT,
+LLM, TTS)` heading, and zero `maxlength`. Captive-prompt, full-service-save, reboot/factory-reset,
+power-loss and mDNS-collision cases remain NOT EXECUTED / NOT MEASURED. The placeholders below
+must not be read as passing physical measurements.
 
 | Case group | Planned inputs and required outcome | Execution record |
 |---|---|---|
-| Exact valid Authorization object | Separately for `stt`, `tts`, `llm`: JSON object with exactly one `Authorization` string of ASCII 32..126 and at least one nonspace; retain complete string verbatim, including spaces within a nonempty value | NOT EXECUTED — build/test ID and result pending |
-| Duplicate and alternate members | Duplicate `Authorization`, case variants `authorization`/`AUTHORIZATION`, `X-API-Key`, `Cookie`, `X-Session`, two headers, nested object/array, numeric/bool/null values | Reject entire submitted service update without selection or token echo; never treat an alternate header as Authorization | NOT EXECUTED |
-| Secret characters and bounds | `""`, all spaces/tabs, ASCII 31/127, non-ASCII Unicode, CR, LF, CRLF, escaped control characters, overlength value, trailing/leading JSON junk | Reject; only visible ASCII 32..126 and >=1 nonspace is valid; no CR/LF/token leak in response | NOT EXECUTED |
-| Retention and Wi-Fi clearing | Missing/omitted service field and exact `""` retain old service secret; nonempty invalid input never overwrites it; JSON `null` password clears Wi-Fi only; missing/empty password retains it; initial absent service secret fails closed | Required state transitions validated in parser/model test; no secret is included in fixtures/results | NOT EXECUTED |
-| GET and UI separation | Three separate POST inputs, GET responses and rendered HTML for configured/unconfigured combinations and rejected writes | GET has `{service}.headers_configured` and `password_configured` only; never actual, masked, generated or re-presented secret, `.authorization_value` or input `headers_json`; no shared service auth UI | NOT EXECUTED |
+| Exact valid Authorization object | Separately for `stt`, `tts`, `llm`: JSON object with exactly one `Authorization` string of ASCII 32..126 and at least one nonspace; retain complete string verbatim, including spaces within a nonempty value | PARTIAL — host `test_portal_config` validates the implemented full `Authorization: <value>` line parser (`authorization_header`, 9/9 ctest PASS); canonical `headers_json` object grammar is NOT implemented; live portal NOT EXECUTED |
+| Duplicate and alternate members | Duplicate `Authorization`, case variants `authorization`/`AUTHORIZATION`, `X-API-Key`, `Cookie`, `X-Session`, two headers, nested object/array, numeric/bool/null values | Reject entire submitted service update without selection or token echo; never treat an alternate header as Authorization | PARTIAL — implemented schema-4 parser rejects duplicate/unknown members; historical test-record parser rejects duplicate header names case-insensitively but still accepts `Authorization` and other custom header names via direct API (portal UI rejects Authorization in custom rows); canonical `headers_json` grammar NOT EXECUTED |
+| Secret characters and bounds | `""`, all spaces/tabs, ASCII 31/127, non-ASCII Unicode, CR, LF, CRLF, escaped control characters, overlength value, trailing/leading JSON junk | Reject; only visible ASCII 32..126 and >=1 nonspace is valid; no CR/LF/token leak in response | PARTIAL — host parser tests (`test_portal_config`, `test_llm_test_config`) cover implemented line/header bounds (384-byte value, 399-byte line) and control-character rejection; canonical `headers_json` object cases NOT EXECUTED |
+| Retention and Wi-Fi clearing | Missing/omitted service field and exact `""` retain old service secret; nonempty invalid input never overwrites it; JSON `null` password clears Wi-Fi only; missing/empty password retains it; initial absent service secret fails closed | Required state transitions validated in parser/model test; no secret is included in fixtures/results | PARTIAL — host tests cover `appcfg` authorization retain and Wi-Fi password null/empty retain; test-record header empty-value retain covered; full live portal transition NOT EXECUTED |
+| GET and UI separation | Three separate POST inputs, GET responses and rendered HTML for configured/unconfigured combinations and rejected writes | GET has `{service}.headers_configured` and `password_configured` only; never actual, masked, generated or re-presented secret, `.authorization_value` or input `headers_json`; no shared service auth UI | PARTIAL — `appcfg` GET has `headers_configured`/`password_configured` only and HTML/host checks show one dedicated Authorization control per panel with no shared service auth UI; test-record GET additionally returns header names, extras, voice, language, system prompt, timeout, silence and `configured`; live portal NOT EXECUTED |
 | Base URL acceptance | `https://<service-host>/v1` template and reserved `https://configured-host.example/v1`, independently per service; valid DNS/IPv4, optional port | Accept exact absolute HTTPS `/v1` base only; construct only the specified three endpoint suffixes; no `/models` request | NOT EXECUTED |
 | Base URL rejection | HTTP/other schemes, missing/empty host, invalid DNS/IPv4/port, userinfo/embedded credentials, `/v1/`, additional path, query, fragment, whitespace/control/backslash and ambiguous encoded path | Reject before commit/networking; report field without secret details; no URL canonicalization into a prohibited alternate | NOT EXECUTED |
 | Schema-4 fields | Presence/type/range of `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s`; similar STT/TTS authorization fields; removed `llm.max_chars`/`tts.max_chars` rejected; no agent/conversation ID | Validate independent service values and required secret/model presence; no plaintext build default | HOST-UNIT PASS (`test_portal_config`, 9/9 ctest); SERIAL/NETWORK HIL NOT EXECUTED |

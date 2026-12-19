@@ -30,13 +30,12 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="lmodel">Model</label><input form="settings" id="lmodel" required autocomplete="off">
 <label for="lauth">Tam Authorization başlık satırı</label><input form="settings" id="lauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
-<label for="ltimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ltimeout" class="small" type="number" min="1" max="120" value="60">
-<label for="llm-timeout">Zaman aşımı (1…600 s)</label><input id="llm-timeout" class="small" type="number" min="1" max="600" value="120">
+<label for="ltimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ltimeout" class="small" type="number" min="1" max="120" value="30">
 <label for="llm-system">Sistem istemi (system rolü; boşsa gönderilmez)</label><textarea id="llm-system" rows="3"></textarea>
 <span class="muted">Kaydedilir ve LLM test paneli ile cihazdaki STT→LLM→TTS zinciri dahil tüm LLM isteklerinde <code>system</code> mesajı olarak gönderilir. Kullanıcı mesajı yine istek metni veya STT transkriptidir.</span>
 <div><strong>Özel başlıklar</strong> <button type="button" id="llm-add-header">Başlık ekle</button></div>
 <div id="llm-headers"></div>
-<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
+<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar ve Authorization reddedilir; Authorization yalnızca yukarıdaki alandan girilir.</span>
 <div><strong>Ek istek alanları</strong> <button type="button" id="llm-add-extra">Alan ekle</button></div>
 <div id="llm-extras"></div>
 <span class="muted">İstek gövdesine eklenir (ör. <code>user</code>, <code>max_completion_tokens</code>). Tür: metin, sayı, true/false veya JSON. Yönetilen alanlar (model, messages, stream, input, voice, file, language, response_format, speed, temperature) reddedilir.</span>
@@ -54,13 +53,11 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="tauth">Tam Authorization başlık satırı</label><input form="settings" id="tauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="tconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="voice">Ses kimliği</label><input form="settings" id="voice" required autocomplete="off">
-<label for="ttimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ttimeout" class="small" type="number" min="1" max="120" value="60">
+<label for="ttimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ttimeout" class="small" type="number" min="1" max="120" value="30">
 <label for="speed">Hız</label><select form="settings" id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
-<label for="tts-voice">Ses kimliği</label><input id="tts-voice" placeholder="alloy" autocomplete="off">
-<label for="tts-timeout">Zaman aşımı (1…600 s)</label><input id="tts-timeout" class="small" type="number" min="1" max="600" value="120">
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
 <div id="tts-headers"></div>
-<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
+<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar ve Authorization reddedilir; Authorization yalnızca yukarıdaki alandan girilir.</span>
 <div><strong>Ek istek alanları</strong> <button type="button" id="tts-add-extra">Alan ekle</button></div>
 <div id="tts-extras"></div>
 <span class="muted">Ses isteği gövdesine eklenir (ör. <code>speed</code> dışında <code>instructions</code>). Yönetilen alanlar (model, messages, stream, input, voice, file, language, response_format, speed, temperature) reddedilir.</span>
@@ -78,14 +75,12 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="sauth">Tam Authorization başlık satırı</label><input form="settings" id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="sconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="slang">Dil</label><input form="settings" id="slang" class="small" value="tr" required>
-<label for="stimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="stimeout" class="small" type="number" min="1" max="120" value="60">
+<label for="stimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="stimeout" class="small" type="number" min="1" max="120" value="30">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input form="settings" id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
-<label for="stt-language">Dil</label><input id="stt-language" class="small" value="tr" autocomplete="off">
-<label for="stt-timeout">Zaman aşımı (1…600 s)</label><input id="stt-timeout" class="small" type="number" min="1" max="600" value="120">
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
 <div><strong>Özel başlıklar</strong> <button type="button" id="stt-add-header">Başlık ekle</button></div>
 <div id="stt-headers"></div>
-<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar reddedilir.</span>
+<span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar ve Authorization reddedilir; Authorization yalnızca yukarıdaki alandan girilir.</span>
 <div><strong>Ek form alanları</strong> <button type="button" id="stt-add-extra">Alan ekle</button></div>
 <div id="stt-extras"></div>
 <span class="muted">Çok parçalı forma metin alanı olarak eklenir (ör. <code>prompt</code>). Değerler tek satır olmalı. Yönetilen alanlar (model, messages, stream, input, voice, file, language, response_format, speed, temperature) reddedilir.</span>
@@ -109,7 +104,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <dt>Portal varlığı</dt><dd id="d-asset">—</dd>
 </dl>
 </fieldset>
-<p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası cihazdan geri okunmaz. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır.</p>
+<p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası cihazdan geri okunmaz. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
 <p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. DSP/FIR, VAD, AEC ve session/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, ESP” kabulü anlamına gelmez.</p>
 <script>
 'use strict';
@@ -117,11 +112,12 @@ const $=id=>document.getElementById(id);
 const text=s=>String(s??'');
 let fullMode=false;
 let joinedSeen=false;
+let appConfig=null;
+let llmTestAuth=false,ttsTestAuth=false,sttTestAuth=false;
 function report(s,bad=false){$('status').textContent=s;$('status').className=bad?'error':''}
 function service(c,prefix){
  $(prefix+'url').value=text(c.base_url);$(prefix+'model').value=text(c.model_id);
- $(prefix+'timeout').value=Number(c.timeout_s||60);
- $(prefix+'configured').checked=Boolean(c.headers_configured);
+ $(prefix+'timeout').value=Number(c.timeout_s||30);
 }
 function setServices(enabled){
  for(const id of ['llm-test','tts-test','stt-test']){
@@ -160,7 +156,7 @@ async function loadDiagnostics(silent){
 async function load(){
  try{
   const r=await fetch('/api/config',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
-  const c=await r.json();
+  const c=await r.json();appConfig=c;
   $('device').value=text(c.wifi.device_name||'yankivo');$('ssid').value=text(c.wifi.ssid);
   $('insecure').checked=Boolean(c.wifi.allow_insecure_http);$('open').checked=false;
   $('wifi-state').textContent=c.wifi.password_configured?'Kayıtlı parola var; değeri gösterilmez.':'Kayıtlı parola yok.';
@@ -225,11 +221,40 @@ $('settings').addEventListener('submit',async event=>{event.preventDefault();
 $('turn').addEventListener('click',async()=>{try{const r=await fetch('/api/turn',{method:'POST'});const v=await r.json();if(!r.ok)throw Error(v.error||'HTTP '+r.status);report('Tur kuyruğa alındı; yapılandırılmış STT/LLM/TTS sağlayıcıları kullanılacak.')}catch(e){report('Tur başlatılamadı: '+e.message,true)}});
 function headerRow(box,name,configured){
  const row=document.createElement('div');row.className='hrow';row.dataset.configured=configured?'1':'0';
- const n=document.createElement('input');n.className='hname';n.placeholder='Authorization';n.value=text(name);n.autocomplete='off';
+ const n=document.createElement('input');n.className='hname';n.placeholder='Başlık adı (ör. X-Trace)';n.value=text(name);n.autocomplete='off';
  const v=document.createElement('input');v.className='hvalue';v.type='password';v.autocomplete='off';
  v.placeholder=configured?'kayıtlı (değiştirmek için girin)':'değer';
  const del=document.createElement('button');del.type='button';del.textContent='Sil';del.addEventListener('click',()=>row.remove());
  row.appendChild(n);row.appendChild(v);row.appendChild(del);$(box).appendChild(row);
+}
+function headerName(h){return text(typeof h==='string'?h:(h&&h.name));}
+function isAuthorizationName(name){return name.trim().toLowerCase()==='authorization';}
+function splitHeaderNames(headers){
+ let auth=false;const custom=[];
+ for(const h of (Array.isArray(headers)?headers:[])){
+  const name=headerName(h);
+  if(!name)continue;
+  if(isAuthorizationName(name)){auth=true;continue;}
+  custom.push(name);
+ }
+ return {auth,custom};
+}
+function parseAuthorizationLine(line){
+ if(line==='')return null;
+ if(!/^Authorization: +\S/.test(line)||/[^\x20-\x7e]/.test(line)||line.endsWith(' '))
+  throw Error('Authorization satırı "Authorization: <değer>" biçiminde olmalıdır');
+ let value=line.slice('Authorization:'.length);
+ while(value.startsWith(' '))value=value.slice(1);
+ if(line.length>399||value.length>384)
+  throw Error('Authorization satırı çok uzun');
+ return value;
+}
+function applyPanelAuth(configuredId,box,headers){
+ const parsed=splitHeaderNames(headers);
+ $(configuredId).checked=parsed.auth;
+ const b=$(box);b.innerHTML='';
+ for(const n of parsed.custom)headerRow(box,n,true);
+ return parsed.auth;
 }
 function readHeaders(box){
  const headers=[];
@@ -238,6 +263,7 @@ function readHeaders(box){
   const value=row.querySelector('.hvalue').value;
   if(!name&&!value)continue;
   if(!name)throw Error('Başlık adı boş olamaz');
+  if(isAuthorizationName(name))throw Error('Authorization yalnızca kendi alanından girilir');
   if(!value&&row.dataset.configured!=='1')continue;
   headers.push({name,value});
  }
@@ -245,9 +271,7 @@ function readHeaders(box){
 }
 function fillHeaderRows(box,headers){
  const b=$(box);b.innerHTML='';
- const names=Array.isArray(headers)?headers:[];
- if(names.length){for(const n of names)headerRow(box,n,true);}
- else headerRow(box,'Authorization',false);
+ for(const n of splitHeaderNames(headers).custom)headerRow(box,n,true);
 }
 const EXTRA_TYPES=[['string','metin'],['number','sayı'],['boolean','true/false'],['json','JSON']];
 function extraRow(box,extra){
@@ -280,11 +304,12 @@ async function loadLlmTest(){
  try{
   const r=await fetch('/api/llm-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
-  if(!$('lurl').value)$('lurl').value=text(c.base_url);
-  if(!$('lmodel').value)$('lmodel').value=text(c.model_id);
-  $('llm-timeout').value=Number(c.timeout_s||120);
+  const stored=Boolean(text(c.base_url)||text(c.model_id));
+  if(stored||!$('lurl').value)$('lurl').value=text(c.base_url);
+  if(stored||!$('lmodel').value)$('lmodel').value=text(c.model_id);
+  if(stored||!$('ltimeout').value)$('ltimeout').value=Math.min(120,Math.max(1,Number((stored&&c.timeout_s)||30)));
   $('llm-system').value=text(c.system_prompt);
-  fillHeaderRows('llm-headers',c.headers);
+  llmTestAuth=applyPanelAuth('lconfigured','llm-headers',c.headers);
   fillExtraRows('llm-extras',c.extras);
  }catch(e){$('llm-save-status').textContent='LLM ayarları okunamadı: '+e.message;}
 }
@@ -293,15 +318,22 @@ $('llm-add-header').addEventListener('click',()=>headerRow('llm-headers','',fals
 $('llm-add-extra').addEventListener('click',()=>extraRow('llm-extras',null));
 $('llm-save').addEventListener('click',async()=>{
  let headers,extras;
- try{headers=readHeaders('llm-headers');extras=readExtras('llm-extras');}catch(e){llmStatus('llm-save-status',e.message,true);return;}
+ try{
+  headers=readHeaders('llm-headers');
+  const auth=parseAuthorizationLine($('lauth').value);
+  if(auth!==null)headers.push({name:'Authorization',value:auth});
+  else if(llmTestAuth)headers.push({name:'Authorization',value:''});
+  extras=readExtras('llm-extras');
+ }catch(e){llmStatus('llm-save-status',e.message,true);return;}
  try{
   const r=await fetch('/api/llm-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    base_url:$('lurl').value.trim(),model_id:$('lmodel').value.trim(),
    system_prompt:$('llm-system').value,
-   timeout_s:Number($('llm-timeout').value),headers,extras
+   timeout_s:Number($('ltimeout').value),headers,extras
   })});
   const v=await r.json();
   if(!r.ok)throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+  $('lauth').value='';
   llmStatus('llm-save-status','LLM ayarları kaydedildi.');
   await loadLlmTest();
  }catch(e){llmStatus('llm-save-status','Kaydedilmedi: '+e.message,true);}
@@ -310,7 +342,10 @@ $('llm-clear').addEventListener('click',async()=>{
  try{
   const r=await fetch('/api/llm-test/config',{method:'DELETE'});const v=await r.json();
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
-  $('lurl').value='';$('lmodel').value='';
+  if(appConfig&&appConfig.llm)service(appConfig.llm,'l');
+  else{$('lurl').value='';$('lmodel').value='';$('ltimeout').value=30;}
+  $('lauth').value='';$('lconfigured').checked=false;$('llm-system').value='';
+  llmTestAuth=false;fillHeaderRows('llm-headers',[]);fillExtraRows('llm-extras',[]);
   llmStatus('llm-save-status','LLM ayarları silindi.');
   await loadLlmTest();
  }catch(e){llmStatus('llm-save-status','Silinemedi: '+e.message,true);}
@@ -343,10 +378,12 @@ async function loadTtsTest(){
  try{
   const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
-  if(!$('turl').value)$('turl').value=text(c.base_url);
-  if(!$('tmodel').value)$('tmodel').value=text(c.model_id);
-  $('tts-voice').value=text(c.voice_id);$('tts-timeout').value=Number(c.timeout_s||120);
-  fillHeaderRows('tts-headers',c.headers);
+  const stored=Boolean(text(c.base_url)||text(c.model_id));
+  if(stored||!$('turl').value)$('turl').value=text(c.base_url);
+  if(stored||!$('tmodel').value)$('tmodel').value=text(c.model_id);
+  if(stored||!$('voice').value)$('voice').value=text(c.voice_id);
+  if(stored||!$('ttimeout').value)$('ttimeout').value=Math.min(120,Math.max(1,Number((stored&&c.timeout_s)||30)));
+  ttsTestAuth=applyPanelAuth('tconfigured','tts-headers',c.headers);
   fillExtraRows('tts-extras',c.extras);
  }catch(e){$('tts-save-status').textContent='TTS ayarları okunamadı: '+e.message;}
 }
@@ -354,15 +391,22 @@ $('tts-add-header').addEventListener('click',()=>headerRow('tts-headers','',fals
 $('tts-add-extra').addEventListener('click',()=>extraRow('tts-extras',null));
 $('tts-save').addEventListener('click',async()=>{
  let headers,extras;
- try{headers=readHeaders('tts-headers');extras=readExtras('tts-extras');}catch(e){llmStatus('tts-save-status',e.message,true);return;}
+ try{
+  headers=readHeaders('tts-headers');
+  const auth=parseAuthorizationLine($('tauth').value);
+  if(auth!==null)headers.push({name:'Authorization',value:auth});
+  else if(ttsTestAuth)headers.push({name:'Authorization',value:''});
+  extras=readExtras('tts-extras');
+ }catch(e){llmStatus('tts-save-status',e.message,true);return;}
  try{
   const r=await fetch('/api/tts-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    base_url:$('turl').value.trim(),model_id:$('tmodel').value.trim(),
-   voice_id:$('tts-voice').value.trim(),
-   timeout_s:Number($('tts-timeout').value),headers,extras
+   voice_id:$('voice').value.trim(),
+   timeout_s:Number($('ttimeout').value),headers,extras
   })});
   const v=await r.json();
   if(!r.ok)throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+  $('tauth').value='';
   llmStatus('tts-save-status','TTS ayarları kaydedildi.');
   await loadTtsTest();
  }catch(e){llmStatus('tts-save-status','Kaydedilmedi: '+e.message,true);}
@@ -371,7 +415,10 @@ $('tts-clear').addEventListener('click',async()=>{
  try{
   const r=await fetch('/api/tts-test/config',{method:'DELETE'});const v=await r.json();
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
-  $('turl').value='';$('tmodel').value='';
+  if(appConfig&&appConfig.tts){service(appConfig.tts,'t');$('voice').value=text(appConfig.tts.voice_id);}
+  else{$('turl').value='';$('tmodel').value='';$('voice').value='';$('ttimeout').value=30;}
+  $('tauth').value='';$('tconfigured').checked=false;
+  ttsTestAuth=false;fillHeaderRows('tts-headers',[]);fillExtraRows('tts-extras',[]);
   llmStatus('tts-save-status','TTS ayarları silindi.');
   await loadTtsTest();
  }catch(e){llmStatus('tts-save-status','Silinemedi: '+e.message,true);}
@@ -489,11 +536,13 @@ async function loadSttTest(){
  try{
   const r=await fetch('/api/stt-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
-  if(!$('surl').value)$('surl').value=text(c.base_url);
-  if(!$('smodel').value)$('smodel').value=text(c.model_id);
-  $('stt-language').value=text(c.language||'tr');$('stt-timeout').value=Number(c.timeout_s||120);
+  const stored=Boolean(text(c.base_url)||text(c.model_id));
+  if(stored||!$('surl').value)$('surl').value=text(c.base_url);
+  if(stored||!$('smodel').value)$('smodel').value=text(c.model_id);
+  if(stored||!$('slang').value)$('slang').value=text((stored&&c.language)||'tr');
+  if(stored||!$('stimeout').value)$('stimeout').value=Math.min(120,Math.max(1,Number((stored&&c.timeout_s)||30)));
   $('stt-silence').value=Number(c.silence_ms||600);
-  fillHeaderRows('stt-headers',c.headers);
+  sttTestAuth=applyPanelAuth('sconfigured','stt-headers',c.headers);
   fillExtraRows('stt-extras',c.extras);
  }catch(e){$('stt-save-status').textContent='STT ayarları okunamadı: '+e.message;}
 }
@@ -502,15 +551,22 @@ $('stt-add-header').addEventListener('click',()=>headerRow('stt-headers','',fals
 $('stt-add-extra').addEventListener('click',()=>extraRow('stt-extras',null));
 $('stt-save').addEventListener('click',async()=>{
  let headers,extras;
- try{headers=readHeaders('stt-headers');extras=readExtras('stt-extras');}catch(e){sttSaveStatus(e.message,true);return;}
+ try{
+  headers=readHeaders('stt-headers');
+  const auth=parseAuthorizationLine($('sauth').value);
+  if(auth!==null)headers.push({name:'Authorization',value:auth});
+  else if(sttTestAuth)headers.push({name:'Authorization',value:''});
+  extras=readExtras('stt-extras');
+ }catch(e){sttSaveStatus(e.message,true);return;}
  try{
   const r=await fetch('/api/stt-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    base_url:$('surl').value.trim(),model_id:$('smodel').value.trim(),
-   language:$('stt-language').value.trim(),timeout_s:Number($('stt-timeout').value),headers,
+   language:$('slang').value.trim(),timeout_s:Number($('stimeout').value),headers,
    silence_ms:Number($('stt-silence').value),extras
   })});
   const v=await r.json();
   if(!r.ok)throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
+  $('sauth').value='';
   sttSaveStatus('STT ayarları kaydedildi.');
   await loadSttTest();
  }catch(e){sttSaveStatus('Kaydedilmedi: '+e.message,true);}
@@ -519,7 +575,10 @@ $('stt-clear').addEventListener('click',async()=>{
  try{
   const r=await fetch('/api/stt-test/config',{method:'DELETE'});const v=await r.json();
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
-  $('surl').value='';$('smodel').value='';
+  if(appConfig&&appConfig.stt){service(appConfig.stt,'s');$('slang').value=text(appConfig.stt.language||'tr');}
+  else{$('surl').value='';$('smodel').value='';$('slang').value='tr';$('stimeout').value=30;}
+  $('sauth').value='';$('sconfigured').checked=false;
+  sttTestAuth=false;fillHeaderRows('stt-headers',[]);fillExtraRows('stt-extras',[]);
   sttSaveStatus('STT ayarları silindi.');
   await loadSttTest();
  }catch(e){sttSaveStatus('Silinemedi: '+e.message,true);}
@@ -554,7 +613,7 @@ async function recordedToWav(blob){
   return encodeWav16(out,rate);
  }finally{try{await ctx.close();}catch(_){}}
 }
-function pipelineError(v){
+function pipelineError(v,r){
  if(v.error==='sta_down')return Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
  if(v.error==='not_configured')return Error(v.stage==='tts'?'Önce TTS endpoint ayarlarını kaydedin.':'Önce LLM endpoint ayarlarını kaydedin.');
  if(v.error==='audio_unavailable')return Error('Cihaz ses donanımı hazır değil.');
@@ -621,7 +680,7 @@ async function sttDevPoll(){
    sttDevIdle();return;
   }else if(state==='error'){
    const kind=v.stage==='llm'||v.stage==='tts'
-    ?'Zincir başarısız ('+(v.stage==='tts'?'TTS':'LLM')+'): '+pipelineError(v).message
+    ?'Zincir başarısız ('+(v.stage==='tts'?'TTS':'LLM')+'): '+pipelineError(v,r).message
     :'STT isteği başarısız: '+sttError(v,r).message;
    if(v.text!=null)$('stt-response').textContent=text(v.text);
    if(v.answer)$('llm-response').textContent=text(v.answer);
@@ -647,7 +706,7 @@ $('stt-device-record').addEventListener('click',async()=>{
  }
  if(sttDevState!=='idle')return;
  button.disabled=true;$('stt-response').textContent='';$('llm-response').textContent='';
- sttStatus('Voice HAT slot 0 mikrofonundan dinleniyor… konuşmayı bıraktıktan yaklaşık 1 s sonra kendiliğinden durur. Transkripsiyon gelince LLM’e ve Voice HAT’te seslendirmeye otomatik gönderilir.');
+ sttStatus('Voice HAT slot 0 mikrofonundan dinleniyor… konuşmayı bıraktıktan sonra ayarlanan sessizlik süresi (varsayılan 0,6 s) kadar bekleyip kendiliğinden durur. Transkripsiyon gelince LLM’e ve Voice HAT’te seslendirmeye otomatik gönderilir.');
  try{
   const r=await fetch('/api/stt-test/record/start',{method:'POST'});
   let v={};try{v=await r.json();}catch(_){}

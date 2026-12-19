@@ -40,31 +40,34 @@ blocked**.
   Wi-Fi loss retries with capped exponential backoff and never reopens AP. Factory reset erases
   the whole `appcfg` namespace, including the `attempt` marker.
 - LLM test panel: the portal embeds a separate `LLM test paneli` fieldset for an
-  OpenAI-compatible `/v1` endpoint (base URL, model, timeout, up to 8 custom headers such as
-  `Authorization`) and a prompt box with its own response `<div>` (`#llm-response`). Settings are
-  stored as a plaintext JSON blob in the same `appcfg` NVS namespace (`llmtest` key, erased by
-  factory reset). `GET /api/llm-test/config` never returns header values, only header names and
-  `configured`; an empty header value on POST retains the stored secret for that header. Managed
-  headers (`Content-Type`, `Accept`, `Host`, etc.) and CR/LF values are rejected. The device-side
-  proxy `POST /api/llm-test/request` calls `{base_url}/chat/completions` with `stream:false`
-  using the saved custom headers and CA bundle validation; it returns `409 sta_down` when the
-  STA link is down and `not_configured` before settings exist. `DELETE /api/llm-test/config`
-  clears the record. The test-panel reader accepts both a normal JSON completion body and an
-  OpenAI-compatible SSE stream (`text/event-stream`, `data: {...}` / `data: [DONE]`) even when
-  a provider streams despite `stream:false`; SSE is parsed incrementally so the raw stream is
-  not retained and long streams do not hit the non-stream JSON body bound. A non-2xx upstream
-  status is reported as `upstream_status`; a malformed 2xx body is `invalid_response`. Live LAN
-  check through the device: a deliberate fake token surfaced HTTP 401, and a configured
+  OpenAI-compatible `/v1` endpoint (base URL, model, timeout, dedicated full `Authorization: <value>`
+  line, and up to 8 custom headers excluding `Authorization`) and a prompt box with its own
+  response `<div>` (`#llm-response`). Settings are stored as a plaintext JSON blob in the same
+  `appcfg` NVS namespace (`llmtest` key, erased by factory reset). `GET /api/llm-test/config`
+  never returns header values, only header names and `configured`; an empty header value on POST
+  retains the stored secret for that header. Managed headers (`Content-Type`, `Accept`, `Host`,
+  etc.) and CR/LF values are rejected; the portal rejects `Authorization` in custom-header rows
+  because it is entered only through the dedicated `lauth` field. The device-side proxy
+  `POST /api/llm-test/request` calls `{base_url}/chat/completions` with `stream:false` using the
+  saved custom headers and CA bundle validation; it returns `409 sta_down` when the STA link is
+  down and `not_configured` before settings exist. `DELETE /api/llm-test/config` clears the
+  record without mutating `appcfg`. The test-panel reader accepts both a normal JSON completion
+  body and an OpenAI-compatible SSE stream (`text/event-stream`, `data: {...}` / `data: [DONE]`)
+  even when a provider streams despite `stream:false`; SSE is parsed incrementally so the raw
+  stream is not retained and long streams do not hit the non-stream JSON body bound. A non-2xx
+  upstream status is reported as `upstream_status`; a malformed 2xx body is `invalid_response`.
+  Live LAN check through the device: a deliberate fake token surfaced HTTP 401, and a configured
   authorized endpoint returned a real model completion (`{"ok":true,"status":200,
   "response":"..."}`). This is command-level LLM test-panel evidence; full STT/turn/TTS
-  provider acceptance is not claimed.
+  provider acceptance is not claimed. Panel saves update only `llmtest`/`ttstest`/`stttest`;
+  the main `#save` updates the schema-4 `appcfg` product configuration.
 - TTS test panel: a sibling `TTS test paneli` fieldset provides an OpenAI-compatible `/v1`
-  endpoint (base URL, model, voice id, timeout, up to 8 custom headers such as `Authorization`)
-  stored as plaintext JSON under the `appcfg` namespace key `ttstest` (erased by factory reset;
-  GET returns header names only, never values). `POST /api/tts-test/request` accepts the same
-  `{"input":"..."}` envelope with no fixed character cap (bounded only by the 16 KiB request
-  body/heap budget; longer text is spoken in ~180-scalar sentence/word pieces with no piece-count
-  cap), calls
+  endpoint (base URL, model, voice id, timeout, dedicated full `Authorization: <value>` line, and
+  up to 8 custom headers excluding `Authorization`) stored as plaintext JSON under the `appcfg`
+  namespace key `ttstest` (erased by factory reset; GET returns header names only, never values).
+  `POST /api/tts-test/request` accepts the same `{"input":"..."}` envelope with no fixed character
+  cap (bounded only by the 16 KiB request body/heap budget; longer text is spoken in ~180-scalar
+  sentence/word pieces with no piece-count cap), calls
   `{base_url}/audio/speech` with custom headers and CA validation, and streams the chunked WAV
   response incrementally through `httpd_resp_send_chunk` without retaining the full audio in
   RAM. A non-2xx upstream status is `upstream_status`; a 2xx body that does not begin with a
@@ -73,12 +76,14 @@ blocked**.
   the TTS panel's "LLM yanitini TTS'e gonder" button sends the LLM response directly; the
   returned audio is exposed in an `<audio controls>` element for playback. Local chunked WAV
   mock through the device returned byte-identical audio/wav and confirmed the saved header was
-  sent. The test-panel timeout accepts 1-600 s (default 120 s) for long synthesis. Large
-  streaming checks after the lwIP tuning fix: fast 2 MiB mock (3/3 runs) and 5 ms/chunk paced
-  1 MiB mock (2/2 runs) completed byte-identical without stalling, and a live command-level TTS
-  test-panel request to the configured real provider returned HTTP 200, 169004-byte RIFF/WAVE
-  in 10.9 s (saved Authorization header name present, value never read back), and a longer real
-  request completed with a 2672684-byte RIFF/WAVE response. Playback in the browser: the CSP now
+  sent. The panel/POST timeout contract is 1–120 s (default 30 s) matching schema-4 `appcfg`;
+  historical stored NVS receipts up to 600 s still load through
+  `ykv_llm_test_apply_stored_json()`, while the portal displays/saves historical values clamped
+  to 120 s. Large streaming checks after the lwIP tuning fix: fast 2 MiB mock (3/3 runs) and
+  5 ms/chunk paced 1 MiB mock (2/2 runs) completed byte-identical without stalling, and a live
+  command-level TTS test-panel request to the configured real provider returned HTTP 200,
+  169004-byte RIFF/WAVE in 10.9 s (saved Authorization header name present, value never read
+  back), and a longer real request completed with a 2672684-byte RIFF/WAVE response. Playback in the browser: the CSP now
   includes `media-src 'self' blob:` (without it `default-src 'none'` blocked the blob audio URL,
   so the native player stayed at 0:00 / 0:00 with play disabled); the UI also validates the
   RIFF/data lengths against the received blob before creating the audio URL and reports decode
@@ -96,11 +101,12 @@ blocked**.
   test-panel evidence only (no acoustic measurement); full product STT/turn/TTS upstream
   acceptance remains **NOT EXECUTED**.
 - STT test panel (2026-12-17): a sibling `STT test paneli` fieldset provides an OpenAI-compatible
-  `/v1` endpoint (base URL, model, language, timeout 1-600 s, up to 8 custom headers such as
-  `Authorization`) stored as plaintext JSON under the `appcfg` namespace key `stttest` (erased by
-  factory reset; GET returns header names only, never values; an empty header value on POST
-  retains the stored secret). The shared test-panel record now also carries `language` (default
-  `tr`). The browser records from the microphone with `MediaRecorder`, decodes the clip with
+  `/v1` endpoint (base URL, model, language, timeout 1–120 s default 30 s, dedicated full
+  `Authorization: <value>` line, and up to 8 custom headers excluding `Authorization`) stored as
+  plaintext JSON under the `appcfg` namespace key `stttest` (erased by factory reset; GET returns
+  header names only, never values; an empty header value on POST retains the stored secret). The
+  shared test-panel record also carries `language` (default `tr`) and `silence_ms` (600 ms default,
+  300–2000 ms). The browser records from the microphone with `MediaRecorder`, decodes the clip with
   Web Audio and converts it to 16 kHz mono 16-bit WAV (max 30 s) in the page, then POSTs the raw
   `audio/wav` body (44 bytes to 1 MiB) to `POST /api/stt-test/request`. The device validates the
   RIFF/WAVE prefix and streams the WAV in 2048-byte chunks into a `multipart/form-data` request
@@ -111,12 +117,9 @@ blocked**.
   `upstream_status`, `invalid_response`, `request_failed`, plus `invalid_wav`, `too_large`).
   Browser microphone capture (`getUserMedia`) is only available in a secure context (HTTPS or
   localhost); on the plain-HTTP LAN portal the page reports that limitation instead of
-  recording. Host tests remain 7/7 PASS (config/secret, multipart prefix, language validation)
-  and the firmware built cleanly (`yankivo.bin` = `0x101120`, 43% app slot free). This increment
-  was NOT flashed or exercised on the device: COM7 was unavailable and the device was
-  unreachable at test time, so no live STT request or browser recording evidence exists yet.
-  Evidence is HOST-UNIT/build only; full product STT/turn/TTS REAL-UPSTREAM acceptance remains
-  **NOT EXECUTED**.
+  recording. At that historical increment host tests were 7/7 PASS and the firmware built cleanly
+  (`yankivo.bin` = `0x101120`, 43% app slot free); later device evidence is recorded below. Full
+  product STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 - Streaming stall fix (2026-12-16): concurrent outbound upstream reads (`esp_http_client_read`)
   and downstream chunked writes (`httpd_resp_send_chunk`) on the same portal task stalled with
   the default 5760-byte lwIP TCP send window/buffer, eventually dropping the connection and
@@ -156,14 +159,14 @@ blocked**.
   was evaluated and deliberately deferred; no acoustic measurement exists and full product
   STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; source size is **47,111 bytes**. To stay inside the fixed 1 MiB app
-  partition, `firmware/main/CMakeLists.txt` gzip-compresses it at configure time
-  (`portal.html.gz`; current build 12,238 bytes served, sha256
-  `0fba64627f4fc91bc14e3d7fce778374dc3bc5980c5d97112908ccf36904c98c`; earlier note recorded
-  9530 bytes) and serves it with `Content-Encoding: gzip`.
-  The source remains readable/editable; re-run CMake configure (idf.py does automatically via
-  the configure dependency) after HTML edits.
-- Build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
+  font or external script; current source size is **50,156 bytes** (sha256
+  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`, strict UTF-8, zero `maxlength`).
+  To stay inside the fixed 1 MiB app partition, `firmware/main/CMakeLists.txt` gzip-compresses
+  it at configure time (`portal.html.gz`; current build/device asset 13,013 bytes, sha256
+  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`) and serves it with
+  `Content-Encoding: gzip`. The source remains readable/editable; re-run CMake configure (idf.py
+  does automatically via the configure dependency) after HTML edits.
+- Historical build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
   `idf.py build` with `MinSizeRel` and LTO produced `yankivo.bin` = 0xFF7F0 bytes, leaving
   0x0810 bytes free in the fixed 1 MiB factory partition. Linker-fragment `(noflash)` objects
   are kept non-LTO so cache-disabled code stays in IRAM (`cache_hal_esp32` and other mapping
@@ -192,39 +195,66 @@ blocked**.
   `302 Found` with `Location: http://192.168.4.1/`; `/` returned the embedded portal (200,
   gzip portal asset) and unknown `/api/*` returned JSON 404. This is command-level device probe
   evidence, not confirmation that each OS auto-opened its captive-portal UI.
-- Service settings inside their test panels and schema-4 first-setup device verification
-  (2026-12-19, dedupe firmware `014097b`, `yankivo.bin` `0xfb6b0` = 1,029,808 bytes, COM7): the
-  rejected combined `#services` fieldset/legend and the intermediate standalone
-  `.service-settings` fieldsets are gone; STT fields (`surl`..`smax`) live only in `#stt-test`,
-  LLM fields (`lurl`..`ltimeout`) only in `#llm-test`, and TTS fields (`turl`..`speed`) only in
-  `#tts-test`, with no duplicate field or shared container. Dedupe `014097b` removed the
-  duplicate test-only `llm-url`/`llm-model`, `tts-url`/`tts-model`, `stt-url`/`stt-model` controls
-  and the `Temel URL (/v1 ile bitmeli)` label; each panel now has exactly one `Temel URL` label
-  and one `Model` label backed by `lurl`/`lmodel`, `turl`/`tmodel`, `surl`/`smodel`, loaders fill
-  them only when empty, and clearing a test config empties the retained fields. The fields keep
-  `form="settings"` association so they submit with `#save`; all three test panels start
-  `hidden disabled` in raw markup and `setServices()` toggles them when `wifi_ready&&connected`
-  (staged `complete:false` records can be completed after STA verification). After the authorized
-  provisioning save to `corpse`, the boot log (earlier image `0xfb6e0`) shows `Verified Wi-Fi
-  configuration generation 1; STA-only boot`, `Free heap: 168384; largest: 110592; config
-  generation: 1`, `STA ready: 192.168.2.117; portal http://192.168.2.117`, `Portal mDNS:
-  http://yankivo.local` (SERIAL-HIL). Over LAN HTTP (`bride`; host never joined `yankivo-setup`):
-  `GET /api/diagnostics` returned 200 with `firmware_version:"014097b"`, `generation:1`,
-  `sta_connected:true`, `ap_active:false`, `portal_asset_bytes:12238`; `GET /api/config`
-  returned 200 with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
-  `wifi_ready:true`, `complete:false` and no secret values. The embedded portal gzip asset is
-  12,238 bytes (sha256 `0fba64627f4fc91bc14e3d7fce778374dc3bc5980c5d97112908ccf36904c98c`) and
-  decompresses byte-equal to `portal.html` (strict UTF-8 47,111 bytes, sha256
-  `9d3c8c60883d56dc619ecbe8c3097b6e1f3232b1bf45e28f397adfb80fc948c6`, zero `maxlength`, no
+- Service settings inside their test panels, dedupe review and schema-4 first-setup device
+  verification (2026-12-19, current firmware `de04107-dirty`, `yankivo.bin` `0xfba80` =
+  1,030,784 bytes, sha256
+  `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`, COM7; prior dedupe images
+  `014097b`/`0xfb6b0` and `0xfb6e0` are historical): the rejected combined `#services`
+  fieldset/legend and the intermediate standalone `.service-settings` fieldsets are gone; STT
+  fields (`surl`..`smax`) live only in `#stt-test`, LLM fields (`lurl`..`ltimeout`) only in
+  `#llm-test`, and TTS fields (`turl`..`speed`) only in `#tts-test`, with no duplicate field or
+  shared container. Dedupe `014097b` removed the duplicate test-only `llm-url`/`llm-model`,
+  `tts-url`/`tts-model`, `stt-url`/`stt-model` controls and `Temel URL (/v1 ile bitmeli)`; the
+  final review removed the duplicate test-only `llm-timeout`, `tts-voice`, `tts-timeout`,
+  `stt-language` and `stt-timeout` controls, leaving `ltimeout`/`ttimeout`/`stimeout` (1–120 s,
+  default 30 s), `voice`, `slang`, one dedicated Authorization line (`lauth`/`tauth`/`sauth`) per
+  panel, and `stt-silence` as the sole test-only service setting. Each panel has exactly one
+  `Temel URL` label/control, one `Model` label/control, one timeout label/control, one
+  Authorization label/control, and one language or voice label/control where applicable; loaders
+  fill retained URL/model/language/voice only when empty or when a test record exists, and
+  clearing a test config restores matching `appcfg` values when present, otherwise defaults.
+  Custom-header rows reject `Authorization` client-side; panel saves submit the dedicated full
+  `Authorization: <value>` line or retain the stored test auth with an empty value, and only
+  update `llmtest`/`ttstest`/`stttest` (the main `#save` updates `appcfg`). Panel/POST timeout
+  validation is 1–120 s default 30 s; historical stored NVS receipts up to 600 s still load via
+  `ykv_llm_test_apply_stored_json()` while the portal clamps displayed/saved values to 120 s. The
+  fields keep `form="settings"` association so they submit with `#save`; all three test panels
+  start `hidden disabled` in raw markup and `setServices()` toggles them when
+  `wifi_ready&&connected` (staged `complete:false` records can be completed after STA
+  verification). After the authorized provisioning save to `corpse`, the boot log (earlier image
+  `0xfb6e0`) shows `Verified Wi-Fi configuration generation 1; STA-only boot`, `Free heap:
+  168384; largest: 110592; config generation: 1`, `STA ready: 192.168.2.117; portal
+  http://192.168.2.117`, `Portal mDNS: http://yankivo.local` (SERIAL-HIL). Over LAN HTTP
+  (`bride`; host never joined `yankivo-setup`): current `GET /api/diagnostics` returned 200 with
+  `firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
+  `portal_asset_bytes:13013`, RSSI -66 dBm; `GET /api/config` returned 200 with `schema:4`,
+  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false` and no
+  secret values; the three test-config GETs returned 200 schema 1 with empty endpoints/model,
+  `language:"tr"`, `system_prompt:""`, `timeout_s:30`, `silence_ms:600`, `headers:[]`,
+  `extras:[]`, `configured:false`. The embedded portal gzip asset is 13,013 bytes (sha256
+  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`) and decompresses
+  byte-equal to `portal.html` (strict UTF-8 50,156 bytes, sha256
+  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`, zero `maxlength`, no
   `id="services"`/`.service-settings` and no combined `Hizmet ayarları (STT, LLM, TTS)` heading,
-  single bottom `#stt-test`). Headless Chrome against the device confirmed `#save` precedes the
+  single bottom `#stt-test`). A mocked-fetch headless-Chrome DOM check passed 52/52 assertions; a
+  live-device headless-Chrome DOM check passed 31/31 checks and confirmed `#save` precedes the
   single bottom `#stt-test`, the three test panels are visible/enabled for the staged
   `wifi_ready&&connected` record with each service's fields inside its matching panel and unique,
-  one `Temel URL` and one `Model` label per panel (3 total each, no `Temel URL (/v1 ile bitmeli)`
-  and no duplicate controls), and the status reads `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını
-  tamamlayın.` Host `ctest` 9/9 PASS is an **unsanitized** MinGW GCC 16.2.0 build
-  (`-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported `YKV_SANITIZER_RUNTIME_WORKS - Failed`),
-  so no ASan/UBSan result is claimed.
+  exactly one timeout/Authorization/URL/model label and control per panel, one STT language, one
+  TTS voice, the default 0.6 s silence status text, no old duplicate controls and the status
+  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.` Host `ctest` 9/9 PASS is an
+  **unsanitized** MinGW GCC 16.2.0 build (`-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
+  `YKV_SANITIZER_RUNTIME_WORKS - Failed`), so no ASan/UBSan result is claimed.
+- Review boundaries/remaining findings: the test-record backend API still accepts `Authorization`
+  as a header name in its historical `headers` array for direct API callers (duplicates rejected
+  case-insensitively and empty value retains; the portal UI restricts Authorization to the
+  dedicated field), test-record GET returns a header-name array plus extras/voice/language/prompt/
+  timeout/silence and `configured` rather than `appcfg`'s `headers_configured`-only view, and
+  panel save buttons do not update `appcfg` (documented in the portal footer). The canonical
+  requirements describe a strict `headers_json` public grammar on `appcfg` while the implemented
+  public `appcfg` contract uses per-service `authorization_header` line strings and `headers_configured`
+  booleans; this implementation/canonical difference is recorded, not silently resolved.
 - Not yet device-verified: Android/iOS/Windows captive prompts, full-service save to
   `complete:true` and reboot persistence of services, real scan/join/recovery timing, BOOT30
   reset and LED indication, mDNS collision suffix, physical power-loss generation wrap. The

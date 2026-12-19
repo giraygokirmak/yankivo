@@ -188,8 +188,8 @@ not test passes and supply no compatibility evidence.**
 | **YKV-CFG-001** | All runtime configuration is decoded from a valid schema-4 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Gate not stated (rules) | H0-CONTRACT-001; H0-SECRET-SCAN-001; HOST-UNIT-PORTAL-CONFIG-001 | Repository and binary string audit finds approved placeholders only, with no compiled secret/default identity. | DOCUMENT; HOST-UNIT | NOT EXECUTED | NOT MEASURED — schema-4 implementation and host config tests exist (9/9 host ctest PASS), but no repository/binary/portal secret audit or physical H2A closure is recorded; H1 image has no product config. |
 | **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); full serial/network H2A closure is NOT MEASURED and no live secret test is claimed. |
 | **YKV-CFG-003** | Schema-4 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | HOST-UNIT config-store mock coverage exists; physical `appcfg` keys are `submitted`, `active`, `meta`. Power-loss generation wraps/commit/recovery remain NOT MEASURED on device. |
-| **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); live portal NETWORK-HIL closure is NOT MEASURED. No secret is masked/generated for representation; GET exposes `headers_configured` and `password_configured` booleans only. |
-| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL (partial) | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS, unsanitized MinGW). SERIAL-HIL: post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`); after the authorized provisioning save to `corpse`, a fresh boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready: 192.168.2.117`. NETWORK-HIL partial: `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`, `ap_active:false`, `join_state:"connected"`; `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false` with no secrets. H2a acceptance (captive prompts, full-service save, BOOT30, mDNS collision) and physical power-loss generation wrap remain NOT MEASURED. |
+| **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | **PARTIAL / implementation differs from canonical grammar** | HOST-UNIT parser coverage exists (9/9 host ctest PASS); live portal NETWORK-HIL closure is NOT MEASURED. Implemented schema-4 `appcfg` public/POST contract uses per-service `authorization_header` full-line fields and `headers_configured` booleans rather than the canonical input-only `headers_json` object; no secret is masked/generated or read back. This canonical/implementation difference is a recorded review finding, not a pass. |
+| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL (partial) | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS, unsanitized MinGW). SERIAL-HIL: post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`); after the authorized provisioning save to `corpse`, a fresh boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready: 192.168.2.117`. NETWORK-HIL partial: current firmware `de04107-dirty` `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`, `ap_active:false`, `join_state:"connected"`, `portal_asset_bytes:13013`; `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false` with no secrets. H2a acceptance (captive prompts, full-service save, BOOT30, mDNS collision) and physical power-loss generation wrap remain NOT MEASURED. |
 | **YKV-SEC-001** | Upstream TLS certificate validation is mandatory for STT, TTS and LLM. Disabling validation is not a supported option. | H2b | H2B-TLS-001 | A wrong/expired certificate fails the request; no bypass switch exists. | DEV-MOCK-HIL for negatives; REAL-UPSTREAM for closure | NOT EXECUTED | NOT MEASURED — no TLS client exists. |
 | **YKV-SEC-002** | SNTP time sync is required before TLS requests; failure is reported and blocks the turn. | H2b | H2B-SNTP-001; H2B-TLS-001 | Boot with SNTP blocked produces a clear error, not an unvalidated request. | DEV-MOCK-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-SEC-003** | Logs never contain secrets or conversation content. Diagnostics may contain status codes, timings, sizes and error IDs. | H2b | H2B-LOG-SECRET-001 | Log audit with a live turn shows no key, transcript or response text. | SERIAL-HIL; REAL-UPSTREAM log review | NOT EXECUTED | NOT MEASURED. |
@@ -229,7 +229,7 @@ not test passes and supply no compatibility evidence.**
 | **YKV-LLM006** | Each request carries text only: the saved optional `system_prompt` as the leading `role=system` message (omitted when empty) followed by current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | DEV-LLM-MOCK-001; HOST-UNIT-LLM-PARSER-001 | Body audit finds the frozen fields, optional system message, one current user message and no foreign configuration or secret. | HOST-UNIT; DEV-MOCK-HIL | **PARTIAL** | HOST-UNIT request-body tests cover exact system+user order, escaping and empty/NULL omission; device/provider closure remains NOT EXECUTED. |
 | **YKV-LLM007** | Upstream connect/read/overall timeout, HTTP status error, TLS failure, disconnect or response validation failure ends the turn safely with an error indication and idle/recoverable state; the next valid turn works. | H4 | DEV-LLM-MOCK-001; H5-RECOVERY-002 | Controlled fault matrix shows bounded failure, no hang/reboot/amplifier enable/partial TTS and next-turn recovery. | DEV-MOCK-HIL; REAL-UPSTREAM | **BLOCKED** | No direct LLM client/turn engine or upstream credentials. |
 | **YKV-LLM008** | No transcript, answer or request history is persisted on the device or sent in later turns. Each request is stateless and contains current transcript only; no remote conversation context or service-side memory is assumed or claimed. | H4 | H4-LLM-STATELESS-001; DEV-LLM-MOCK-001 | Consecutive-turn sanitized request comparison and NVS/RAM review show no transcript/answer history or conversation identifier and no history-dependent second body. | SERIAL-HIL; DOCUMENT | **NOT EXECUTED** | This renamed planned test has no execution record and is not legacy acceptance. No product state or history path is claimed. |
-| **YKV-LLM009** | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | HOST-UNIT-PORTAL-CONFIG-001; H2A-PORTAL-SEC-001; DEV-LLM-MOCK-001 | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. | HOST-UNIT; NETWORK-HIL; DEV-MOCK-HIL | **NOT EXECUTED** | Planned config-integrity coverage. Host schema-4 parser tests exist, but no live portal schema-4 runtime or provider credential isolation test is recorded. |
+| **YKV-LLM009** | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | HOST-UNIT-PORTAL-CONFIG-001; H2A-PORTAL-SEC-001; DEV-LLM-MOCK-001 | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. | HOST-UNIT; NETWORK-HIL; DEV-MOCK-HIL | **NOT EXECUTED** | Planned config-integrity coverage. Host schema-4 parser and test-record duplicate/Authorization checks exist (9/9 host ctest PASS), but no live portal schema-4 runtime or provider credential isolation test is recorded. Review finding: canonical `headers_json` is not implemented; test records retain historical header arrays/extras, and the portal UI restricts Authorization to each panel's dedicated field. |
 | **YKV-WAKE-001** | H4 requires a ready pre-trained **English** microWakeWord model embedded in firmware. No custom Turkish model, no training, no fine-tuning. | H3b | H3B-WAKE-001 | Firmware contains the model; build log names its source and license. | ACOUSTIC; SERIAL-HIL | NOT EXECUTED | NOT MEASURED — no wake model or H3b build. |
 | **YKV-WAKE-002** | Model source and license are included in the repository third-party notices. | H3b | H3B-NOTICE-001 | Notice file lists model name, source URL and license. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
 | **YKV-WAKE-003** | The exact model file and its wake phrase are **not** fixed by this document; they are a verification item. | H3b | H3B-WAKE-001; H3B-NOTICE-001 | `VERIFY`: chosen model, phrase and license recorded before H3b closes. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
@@ -373,15 +373,17 @@ BOOT30 or mDNS device run has been performed. This note does not turn host-unit,
 boot-smoke or probe results into H2a PASS.
 
 LLM test panel increment (2026-12-16): the portal now has a separate LLM test panel for an
-OpenAI-compatible `/v1` endpoint with base URL, model id, timeout, up to 8 custom headers
-(including `Authorization`), prompt input and a separate response `div`. Endpoint configuration
-is stored as plaintext JSON in the existing `appcfg` NVS namespace (`llmtest` key; factory
-reset erases it). `GET /api/llm-test/config` returns header names and configured state but never
-header values; POST with an empty value retains that named stored secret; managed headers and
-CR/LF values are rejected. `POST /api/llm-test/request` proxies to `{base_url}/chat/completions`
-with `stream:false`, custom headers and CA bundle validation; `DELETE /api/llm-test/config`
-clears the record. Host-unit tests cover config validation, secret-free public JSON, prompt
-parsing and JSON/SSE answer extraction (7/7 suites PASS). The test-panel reader accepts both a
+OpenAI-compatible `/v1` endpoint with base URL, model id, timeout, dedicated full
+`Authorization: <value>` line, up to 8 custom headers excluding `Authorization`, prompt input and
+a separate response `div`. Endpoint configuration is stored as plaintext JSON in the existing
+`appcfg` NVS namespace (`llmtest` key; factory reset erases it). `GET /api/llm-test/config`
+returns header names and configured state but never header values; POST with an empty value
+retains that named stored secret; managed headers and CR/LF values are rejected, and the portal
+UI rejects `Authorization` in custom-header rows. `POST /api/llm-test/request` proxies to
+`{base_url}/chat/completions` with `stream:false`, custom headers and CA bundle validation;
+`DELETE /api/llm-test/config` clears the record. Host-unit tests cover config validation,
+secret-free public JSON, prompt parsing and JSON/SSE answer extraction (7/7 suites at that
+increment). The test-panel reader accepts both a
 normal JSON completion and an OpenAI-compatible SSE stream (`text/event-stream`, `data: {...}`,
 `data: [DONE]`) even when a provider streams despite `stream:false`; SSE is consumed
 incrementally without retaining the raw stream, and 2xx parse failures are reported as
@@ -394,9 +396,10 @@ raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFF7
 0x0810 bytes free in the fixed 1 MiB partition.
 
 TTS test panel increment (2026-12-16): the portal now has a sibling TTS fieldset with base URL,
-model, voice id, timeout, up to 8 custom headers (including `Authorization`), request textarea,
-and a playable `<audio controls>` result. Endpoint configuration is stored as plaintext JSON in
-the same `appcfg` NVS namespace under `ttstest`; GET returns header names only and no values.
+model, voice id, timeout, dedicated full `Authorization: <value>` line, up to 8 custom headers
+excluding `Authorization`, request textarea, and a playable `<audio controls>` result. Endpoint
+configuration is stored as plaintext JSON in the same `appcfg` NVS namespace under `ttstest`;
+GET returns header names only and no values.
 `POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 16 KiB request-body/heap budget; TTS input is spoken in ~180-scalar pieces with no piece-count cap), calls
 `{base_url}/audio/speech` with the saved custom headers and CA validation, and streams the
 incremental chunked WAV response to the browser via `httpd_resp_send_chunk` (RIFF/WAVE prefix
@@ -463,9 +466,12 @@ deferred. No acoustic measurement exists; full product STT/turn/TTS REAL-UPSTREA
 remains **NOT EXECUTED**.
 
 STT test-panel increment (2026-12-17): the portal adds a separate `STT test paneli` fieldset
-(base URL, model, language, timeout 1-600 s, up to 8 custom headers) stored under the `appcfg`
-key `stttest`; GET exposes header names only and empty POST values retain stored secrets. The
-shared test-panel record carries `language` (default `tr`). Browser microphone capture uses
+(base URL, model, language, timeout, dedicated full `Authorization: <value>` line, up to 8
+custom headers excluding `Authorization`) stored under the `appcfg` key `stttest`; GET exposes
+header names only and empty POST values retain stored secrets. The shared test-panel record
+carries `language` (default `tr`). At that historical increment the timeout ceiling was 1-600 s;
+the current panel/POST contract is 1-120 s default 30 s with historical stored NVS receipts up
+to 600 s still loadable through `ykv_llm_test_apply_stored_json()`. Browser microphone capture uses
 `MediaRecorder` + Web Audio decode, converts to 16 kHz mono 16-bit WAV (max 30 s), and POSTs it
 as `audio/wav` (44 bytes to 1 MiB) to `/api/stt-test/request`; the device validates RIFF/WAVE
 and streams the WAV in chunks into multipart/form-data to `{base_url}/audio/transcriptions`
@@ -533,7 +539,8 @@ STT transport evidence on the flashed device (2026-12-17):
   dynamic TX buffer increase was retained.
 - Known limitation (accepted for the trusted-LAN Phase 1 scope): the STT handler connects to the
   upstream before consuming the browser upload, so an unreachable upstream can hold one of the
-  four `httpd` sockets until `timeout_s` (1-600 s) expires.
+  four `httpd` sockets until `timeout_s` expires (panel/POST 1-120 s; historical stored receipts
+  up to 600 s remain loadable).
 - Browser microphone capture was not re-exercised in this increment; it still requires a secure
   context (HTTPS or `http://localhost`), so the plain-HTTP LAN portal cannot record. These are
   command-level device transport/upstream observations. No acoustic measurement exists, and full
@@ -935,48 +942,72 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   schema-4 non-overwrite. The host build is an **unsanitized** MinGW GCC 16.2.0 build
   (`-DYKV_HOST_SANITIZERS=OFF`): MinGW configure reported
   `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan result is claimed.
-  Build/flash: firmware build produced `yankivo.bin` `0xfb6b0` bytes (1,029,808; 44% app slot
-  free; dedupe firmware `014097b`) and was flashed to COM7 at 460,800 baud.
+  A mocked-fetch headless-Chrome DOM check passed 52/52 assertions (HOST-UNIT/DOM only).
+  Historical build/flash: `yankivo.bin` `0xfb6b0` bytes (1,029,808; 44% app slot free; dedupe
+  firmware `014097b`) was flashed to COM7; current review firmware is described below.
   SERIAL-HIL boot after reset (earlier image `0xfb6e0`, device still holding schema-3 NVS records
   because the app-only flash did not erase NVS): `No committed schema-4 configuration; opening
   setup AP`, `Incompatible appcfg schema; provisioning will replace it`, `Setup AP ready at
   http://192.168.4.1`, `Free heap: 160944; largest: 110592; config generation: 0`,
   `Audio capture arena unavailable; I2S playback remains available`.
-- **Service settings inside test panels and first-setup provisioning to `corpse` (SERIAL-HIL +
-  partial NETWORK-HIL).** The rejected `475418e` combined `#services` fieldset/legend
-  `Hizmet ayarları (STT, LLM, TTS)` and the intermediate standalone `.service-settings`
-  fieldsets are gone. STT fields (`surl`/`smodel`/`sauth`/`sconfigured`/`slang`/`stimeout`/`smax`)
-  live permanently inside `#stt-test`, LLM fields (`lurl`/`lmodel`/`lauth`/`lconfigured`/
-  `ltimeout`) inside `#llm-test`, and TTS fields (`turl`/`tmodel`/`tauth`/`tconfigured`/`voice`/
-  `ttimeout`/`speed`) inside `#tts-test`; there is no duplicate field and no shared/combined
-  container. Dedupe commit `014097b` removed the duplicate test-only `llm-url`/`llm-model`,
-  `tts-url`/`tts-model`, `stt-url`/`stt-model` controls and `Temel URL (/v1 ile bitmeli)`, so
-  each panel has exactly one `Temel URL` label and one `Model` label backed by the settings
-  controls (`lurl`/`lmodel`, `turl`/`tmodel`, `surl`/`smodel`), loaders only fill empty retained
-  fields and clearing a test config empties them. The moved fields carry `form="settings"` so
-  they still submit with `#save`. All three test panels start `hidden disabled` in raw markup;
+- **Service settings inside test panels, final dedupe review and provisioning to `corpse`
+  (SERIAL-HIL + partial NETWORK-HIL).** The rejected `475418e` combined `#services`
+  fieldset/legend `Hizmet ayarları (STT, LLM, TTS)` and the intermediate standalone
+  `.service-settings` fieldsets are gone. STT fields (`surl`/`smodel`/`sauth`/`sconfigured`/
+  `slang`/`stimeout`/`smax`) live permanently inside `#stt-test`, LLM fields (`lurl`/`lmodel`/
+  `lauth`/`lconfigured`/`ltimeout`) inside `#llm-test`, and TTS fields (`turl`/`tmodel`/`tauth`/
+  `tconfigured`/`voice`/`ttimeout`/`speed`) inside `#tts-test`; there is no duplicate field and
+  no shared/combined container. Dedupe commit `014097b` removed the duplicate test-only
+  `llm-url`/`llm-model`, `tts-url`/`tts-model`, `stt-url`/`stt-model` controls and
+  `Temel URL (/v1 ile bitmeli)`; the final review removed `llm-timeout`, `tts-voice`,
+  `tts-timeout`, `stt-language` and `stt-timeout`, leaving each panel with exactly one `Temel URL`
+  label/control, one `Model` label/control, one timeout label/control (`ltimeout`/`ttimeout`/
+  `stimeout`, 1-120 s default 30 s), one dedicated Authorization label/control
+  (`lauth`/`tauth`/`sauth`) and one language (`slang`) or voice (`voice`) control where
+  applicable. Panel loaders only fill retained URL/model/language/voice/timeout fields when
+  empty or when a test record exists; clearing a test config restores the matching `appcfg`
+  values when available, otherwise defaults (`30`, `tr`, empty), clears the dedicated auth input
+  and reloads the deleted test record. The moved fields carry `form="settings"` so they still
+  submit with `#save`; all three test panels start `hidden disabled` in raw markup;
   `setServices()` toggles them when `wifi_ready&&connected`, so a staged Wi-Fi-only
-  `complete:false` record can be completed after STA verification. An authorized save connected
-  the device to `corpse` and wrote schema-4 generation 1. A fresh boot log (captured at
+  `complete:false` record can be completed after STA verification. Panel saves update only
+  `llmtest`/`ttstest`/`stttest`; main `#save` updates schema-4 `appcfg`. An authorized save
+  connected the device to `corpse` and wrote schema-4 generation 1. A fresh boot log (captured at
   1,500,000 baud) shows `Audio capture arena unavailable; I2S playback remains available`,
   `Verified Wi-Fi configuration generation 1; STA-only boot`, `Free heap: 168384; largest:
   110592; config generation: 1`, `STA ready: 192.168.2.117; portal http://192.168.2.117`,
   `Portal mDNS: http://yankivo.local`. Over `bride` (host did not join `yankivo-setup`),
-  `GET http://192.168.2.117/api/diagnostics` returned 200 with `firmware_version:"014097b"`,
-  `sta_connected:true`, `ap_active:false`, `ip:"192.168.2.117"`, `join_state:"connected"`,
-  `last_error:""`, `generation:1`, `portal_asset_bytes:12238` (RSSI -68 dBm); `GET /api/config`
-  returned 200 with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
-  `wifi_ready:true`, `complete:false`, no secret values, and `missing` listing the ten
-  STT/LLM/TTS endpoint/model/secret fields. The device `/` gzip body on `014097b` is 12,238 bytes
-  (sha256 `0fba64627f4fc91bc14e3d7fce778374dc3bc5980c5d97112908ccf36904c98c`), decompresses
-  byte-equal to the source portal (strict UTF-8, 47,111 bytes, sha256
-  `9d3c8c60883d56dc619ecbe8c3097b6e1f3232b1bf45e28f397adfb80fc948c6`), and is served with
-  `Content-Encoding: gzip`. Headless-Chrome DOM against the real device showed the corrected
-  layout: status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the
-  single bottom `#stt-test`, each service's fields inside its matching test panel and unique,
-  exactly one `Temel URL` and one `Model` label per panel (3 total each; zero old duplicate
-  labels/controls), no `id="services"`/`.service-settings` and no combined
-  `Hizmet ayarları (STT, LLM, TTS)` heading, one `#stt-test`, zero `maxlength`.
+  current firmware `de04107-dirty` `GET http://192.168.2.117/api/diagnostics` returned 200 with
+  `firmware_version:"de04107-dirty"`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `generation:1`,
+  `portal_asset_bytes:13013`, `free_heap:162840` (RSSI -66 dBm); `GET /api/config` returned 200
+  with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`,
+  `complete:false`, no secret values, timeouts 30 and `missing` listing the ten STT/LLM/TTS
+  endpoint/model/secret fields. Each test-config GET returned 200 schema 1 with empty
+  endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`, `silence_ms:600`,
+  `headers:[]`, `extras:[]`, `configured:false`. Current firmware `yankivo.bin` is `0xfba80`
+  (1,030,784 bytes, sha256
+  `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`, 44% app slot free,
+  project version `de04107-dirty`). The device `/` gzip body is 13,013 bytes (sha256
+  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`), decompresses
+  byte-equal to `portal.html` (strict UTF-8, 50,156 bytes, sha256
+  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`), and is served with
+  `Content-Encoding: gzip`. Live-device headless-Chrome DOM check passed 31/31 checks: status
+  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the single bottom
+  `#stt-test`, each service's fields inside its matching test panel and unique, exactly one URL/
+  model/timeout/Authorization label and control per panel, one STT language, one TTS voice, the
+  default 0.6 s silence status text, no old duplicate labels/controls, no `id="services"`/
+  `.service-settings` and no combined `Hizmet ayarları (STT, LLM, TTS)` heading, one `#stt-test`,
+  zero `maxlength`.
+- **Review boundaries/findings.** The implemented schema-4 `appcfg` contract uses per-service
+  `authorization_header` full-line strings and `headers_configured` booleans rather than the
+  canonical §4.5 input-only `headers_json` object; the historical test-record API still accepts
+  `Authorization` as a header name for direct API callers (the portal UI restricts it to the
+  dedicated field; duplicates are rejected case-insensitively and an empty value retains the
+  stored value) and its GET returns header names/extras/voice/language/system prompt/timeout/
+  silence plus `configured` rather than `headers_configured` only. Panel save buttons do not
+  update `appcfg` (the portal footer states this); historical stored test timeouts above 120 s
+  are displayed/saved clamped to 120 s while the stored-record loader still accepts up to 600 s.
 - **Limits.** NETWORK-HIL remains **PARTIAL**: Android/iOS/Windows captive prompts, full-service
   save to `complete:true`, reboot persistence of services, mDNS collision and BOOT30 factory
   reset are **NOT MEASURED**; `appcfg` is staged Wi-Fi-only (`complete:false`, service endpoints

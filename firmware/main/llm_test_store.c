@@ -68,7 +68,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
     ykv_llm_test_defaults(&loaded);
     ykv_config_input_error_t input_error = {0};
     const bool parsed = result == ESP_OK && actual == length &&
-        ykv_llm_test_apply_json(&loaded, blob, length, true, &loaded, &input_error) ==
+        ykv_llm_test_apply_stored_json(&loaded, blob, length, true, &loaded, &input_error) ==
             YKV_CONFIG_INPUT_OK &&
         ykv_llm_test_config_valid(&loaded, true);
     wipe(blob, length);

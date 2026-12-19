@@ -27,7 +27,7 @@ static void test_defaults_and_apply_public_json(void)
     ykv_llm_test_config_t current;
     ykv_llm_test_config_t candidate;
     ykv_llm_test_defaults(&current);
-    TEST_ASSERT_EQUAL_UINT16(120U, current.timeout_s);
+    TEST_ASSERT_EQUAL_UINT16(30U, current.timeout_s);
     TEST_ASSERT_EQUAL_UINT16(600U, current.silence_ms);
     TEST_ASSERT_EQUAL_UINT16(600U, ykv_llm_test_silence_ms(&current));
     TEST_ASSERT_EQUAL_STRING("tr", current.language);
@@ -228,13 +228,26 @@ static void test_defaults_and_apply_public_json(void)
         apply_ok(&with_extras, "{\"extras\":[]}", false, &extras_restored));
     TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)extras_restored.extra_count);
 
-    /* The maximum test-panel timeout is 600 s (long TTS synthesis). */
+    /* Panel/POST timeout contract is 1..120 s, default 30 s, matching
+     * schema-4 appcfg; the stored record validator still accepts up to 600 s
+     * for historical NVS receipts. */
     ykv_llm_test_config_t long_tts;
     ykv_llm_test_defaults(&long_tts);
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
-        apply_ok(&tts, "{\"timeout_s\":600}", false, &long_tts));
-    TEST_ASSERT_EQUAL_UINT16(600U, long_tts.timeout_s);
+        apply_ok(&tts, "{\"timeout_s\":120}", false, &long_tts));
+    TEST_ASSERT_EQUAL_UINT16(120U, long_tts.timeout_s);
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&long_tts, false));
+    const char *stored_600 =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"tts-1\","
+        "\"voice_id\":\"alloy\",\"timeout_s\":600}";
+    ykv_llm_test_config_t historical;
+    ykv_llm_test_defaults(&historical);
+    ykv_config_input_error_t historical_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_stored_json(&tts, stored_600, strlen(stored_600),
+                                       false, &historical, &historical_error));
+    TEST_ASSERT_EQUAL_UINT16(600U, historical.timeout_s);
+    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&historical, false));
 
     /* System prompt: optional, preserved when omitted, clearable, round-trips
      * through NVS encode/public JSON, and appears in the public view. */
@@ -470,7 +483,7 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v2\",\"model_id\":\"m\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":0}",
-        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":601}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":121}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":299}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":2001}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":600.5}",
@@ -522,6 +535,9 @@ static void test_rejections(void)
         "\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer x\\r\\nY: z\"}]}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
         "\"headers\":[{\"name\":\"X-A\",\"value\":\"1\"},{\"name\":\"x-a\",\"value\":\"2\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
+        "\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer a\"},"
+        "{\"name\":\"authorization\",\"value\":\"Bearer b\"}]}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","
         "\"headers\":[{\"name\":\"X-New\",\"value\":\"\"}]}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\","

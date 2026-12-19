@@ -23,7 +23,11 @@ extern "C" {
 #define YKV_LLM_TEST_MAX_HEADERS 8U
 #define YKV_LLM_TEST_HEADER_NAME_MAX 48U
 #define YKV_LLM_TEST_HEADER_VALUE_MAX APP_CONFIG_AUTH_VALUE_MAX
+/* Stored-record ceiling remains 600 s for existing NVS receipts; the panel
+ * POST contract is 1..120 s, matching schema-4 appcfg, default 30 s. */
 #define YKV_LLM_TEST_TIMEOUT_MAX 600U
+#define YKV_LLM_TEST_PANEL_TIMEOUT_MAX 120U
+#define YKV_LLM_TEST_TIMEOUT_DEFAULT 30U
 /* Extra request-body fields. The panel-managed keys (model, messages, stream,
  * input, voice, file, language, response_format, speed, temperature) are
  * rejected so a saved record cannot duplicate or override them. Values are
@@ -139,6 +143,13 @@ bool ykv_stt_test_config_valid(const ykv_llm_test_config_t *config,
  * values are rejected. On error candidate is restored to a deep copy of
  * current. Any previous owned prompt in candidate is released. */
 ykv_config_input_status_t ykv_llm_test_apply_json(
+    const ykv_llm_test_config_t *current, const char *body, size_t body_length,
+    bool allow_insecure_http, ykv_llm_test_config_t *candidate,
+    ykv_config_input_error_t *error);
+
+/* NVS receipt relay only: honours the historical 600 s stored ceiling while
+ * the portal POST path stays at 1..120 s. */
+ykv_config_input_status_t ykv_llm_test_apply_stored_json(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
     bool allow_insecure_http, ykv_llm_test_config_t *candidate,
     ykv_config_input_error_t *error);

@@ -171,7 +171,7 @@ unverified hardware-success claims.
   with a fresh schema-4 generation 1 so an upgraded device can still join Wi-Fi; corrupt
   current-schema records still fail closed rather than being overwritten.
 
-- **Service settings inside their test panels, schema-4 provisioning and device verification (2026-12-19).**
+- **Service settings inside their test panels, dedupe review, schema-4 provisioning and device verification (2026-12-19).**
   The rejected `475418e` shared `#services` layout and the later standalone `.service-settings`
   fieldsets are gone. STT configuration fields (`surl`/`smodel`/`sauth`/`sconfigured`/`slang`/
   `stimeout`/`smax`) live permanently inside `#stt-test`, LLM fields (`lurl`/`lmodel`/`lauth`/
@@ -181,40 +181,72 @@ unverified hardware-success claims.
   `form="settings"` association so they still submit with `#save`, while the three test panels
   start `hidden disabled` in raw markup; `setServices()` toggles all three panels and `load()`
   enables them when `wifi_ready&&connected` so a staged Wi-Fi-only record (`complete:false`) can
-  be completed after STA verification. Only the single bottom `#stt-test` panel carries
-  `stt-language`/`stt-timeout`/`stt-silence`. The 2026-12-19 dedupe commit (`014097b`) removed
-  the duplicate test-only `llm-url`/`llm-model`, `tts-url`/`tts-model`, `stt-url`/`stt-model`
-  controls and the `Temel URL (/v1 ile bitmeli)` label: each panel now has exactly one
-  settings-backed `Temel URL` control (`lurl`/`turl`/`surl`) and one `Model` control
-  (`lmodel`/`tmodel`/`smodel`), loaders only fill them when empty, and clearing a test config
-  empties its retained URL/model fields. Host regression assertions in
-  `tools/host-test/test_provisioning.c` enforce per-test-panel field ownership, unique service
-  fields, no duplicate URL/model labels or controls, no shared/combined container,
-  `form="settings"` association, raw hidden/disabled markup, `#save` before the single bottom
-  `#stt-test`, and `wifi_ready&&connected` activation.
-  `portal.html` is strict UTF-8 (47,111 bytes, sha256 `9d3c8c60883d56dc619ecbe8c3097b6e1f3232b1bf45e28f397adfb80fc948c6`,
-  zero `maxlength`); the embedded gzip asset is 12,238 bytes (sha256
-  `0fba64627f4fc91bc14e3d7fce778374dc3bc5980c5d97112908ccf36904c98c`) and serves byte-equal.
+  be completed after STA verification. Only the single bottom `#stt-test` panel carries the
+  test-only `stt-silence` service setting (600 ms default, 300–2000 ms) plus the test-only
+  `stt-record`/`stt-device-record` buttons. The 2026-12-19 dedupe commits (`014097b` and the
+  final panel review) removed the duplicate test-only `llm-url`/`llm-model`, `tts-url`/`tts-model`,
+  `stt-url`/`stt-model`, `llm-timeout`, `tts-voice`, `tts-timeout`, `stt-language`,
+  `stt-timeout` and the `Temel URL (/v1 ile bitmeli)` label: each panel now has exactly one
+  settings-backed `Temel URL` control (`lurl`/`turl`/`surl`), one `Model` control
+  (`lmodel`/`tmodel`/`smodel`), one timeout control (`ltimeout`/`ttimeout`/`stimeout`, 1–120 s,
+  default 30 s), one dedicated Authorization line field (`lauth`/`tauth`/`sauth`), and one
+  `slang` language or `voice` voice field where applicable. Panel POST timeout validation is
+  1–120 s default 30 s; historical stored NVS receipts up to 600 s still load through
+  `ykv_llm_test_apply_stored_json()`, while the portal clamps displayed/saved historical values
+  to 120 s. Panel loaders only fill empty retained URL/model/language/voice fields unless a test
+  record exists; clearing a test config restores the matching `appcfg` values when available,
+  otherwise defaults (`30`, `tr`, empty), and reloads the deleted test record.
+  Authorization is entered only through the dedicated `lauth`/`tauth`/`sauth` full
+  `Authorization: <value>` line; custom-header rows exclude `Authorization` and reject it
+  client-side. The panel checkbox reflects the matching test-record Authorization header, save
+  handlers submit the full line or retain an existing test auth header with an empty value, and
+  successful saves clear the dedicated password input. Panel save buttons write only
+  `llmtest`/`ttstest`/`stttest`; the main `#save` writes the complete schema-4 `appcfg` for
+  product STT→LLM→TTS and `turn.c`. Host regression assertions in
+  `tools/host-test/test_provisioning.c` and `test_llm_test_config.c` enforce per-test-panel field
+  ownership, unique service fields, single URL/model/timeout/Authorization/language/voice
+  controls, no shared/combined container, `form="settings"` association, raw hidden/disabled
+  markup, `#save` before the single bottom `#stt-test`, `wifi_ready&&connected` activation,
+  Authorization dedupe, timeout split, STT 0.6 s status text and the panel-save footer note.
+  `portal.html` is strict UTF-8 (50,156 bytes, sha256
+  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`, zero `maxlength`); the
+  embedded build/device gzip asset is 13,013 bytes (sha256
+  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`) and serves byte-equal.
   Host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW reported
-  `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). Firmware rebuilt to `yankivo.bin`
-  `0xfb6b0` (1,029,808 bytes, 44% app slot free), firmware `014097b`, and flashed to COM7.
-  Earlier SERIAL-HIL first-setup boot (image `0xfb6e0`, after the authorized save to `corpse`; host
-  stayed on `bride`, never joined `yankivo-setup`) logged `Verified Wi-Fi configuration generation
-  1; STA-only boot`, `Free heap: 168384; largest: 110592; config generation: 1`, `STA ready:
-  192.168.2.117; portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Current
-  `014097b` post-flash boot answered over LAN. NETWORK-HIL partial: `GET /api/diagnostics` returned
-  200 (`firmware_version:"014097b"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
-  `join_state:"connected"`, `last_error:""`, `portal_asset_bytes:12238`, RSSI -68 dBm);
-  `GET /api/config` returned 200 (`schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
-  `wifi_ready:true`, `complete:false`, no secrets, ten missing STT/LLM/TTS fields). Headless Chrome
-  against the real device showed the status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`,
-  `#save` before the single bottom `#stt-test`, no `id="services"`/`.service-settings` and no
-  combined `Hizmet ayarları (STT, LLM, TTS)` heading, each service's fields inside its own test
-  panel and unique, exactly one `Temel URL` label and one `Model` label per panel (3 total each),
-  no old duplicate labels/controls, and zero `maxlength`. Limits: autonomous `appcfg` remains staged Wi-Fi-only
-  (`complete:false`, service endpoints empty); full-service save, captive OS prompts, BOOT30, mDNS
-  collision and power-loss wrap are NOT MEASURED; no pipeline was re-recorded on this image;
-  ACOUSTIC remains **NOT EXECUTED**.
+  `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). A mocked-fetch headless-Chrome
+  DOM check passed 52/52 assertions (HOST-UNIT/DOM only). Firmware rebuilt to `yankivo.bin`
+  `0xfba80` (1,030,784 bytes, sha256
+  `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`, 44% app slot free),
+  project version `de04107-dirty`, and flashed to COM7. Earlier SERIAL-HIL first-setup boot
+  (image `0xfb6e0`, after the authorized save to `corpse`; host stayed on `bride`, never joined
+  `yankivo-setup`) logged `Verified Wi-Fi configuration generation 1; STA-only boot`, `Free heap:
+  168384; largest: 110592; config generation: 1`, `STA ready: 192.168.2.117; portal
+  http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Current `de04107-dirty` post-flash
+  boot answered over LAN. NETWORK-HIL partial: `GET /api/diagnostics` returned 200
+  (`firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
+  `portal_asset_bytes:13013`, RSSI -66 dBm); `GET /api/config` returned 200 (`schema:4`,
+  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false`, no
+  secrets, ten missing STT/LLM/TTS fields, timeouts 30); each test-config GET returned 200
+  schema 1 with empty endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`,
+  `silence_ms:600`, `headers:[]`, `extras:[]` and `configured:false`. The device `/` gzip body
+  is 13,013 bytes (sha256 `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`),
+  decompresses byte-equal to `portal.html` (sha256
+  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`) and is served as
+  `text/html`. Live-device headless Chrome DOM check passed 31/31 checks and showed the status
+  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the single bottom
+  `#stt-test`, no `id="services"`/`.service-settings` and no combined heading, each service's
+  fields inside its own test panel and unique, one timeout/Authorization/URL/model label and
+  control per panel, one STT language, one TTS voice, the default silence status text, no old
+  duplicate controls and zero `maxlength`. Limits and review findings: autonomous `appcfg`
+  remains staged Wi-Fi-only (`complete:false`, service endpoints empty); full-service save,
+  captive OS prompts, BOOT30, mDNS collision and power-loss wrap are NOT MEASURED; no pipeline
+  was re-recorded on this image; ACOUSTIC remains **NOT EXECUTED**. The test-record backend API
+  still accepts an `Authorization` name inside its historical `headers` array for direct API
+  callers (the UI enforces the dedicated field and duplicate names are rejected case-insensitively),
+  test-record GET returns header names/booleans rather than `appcfg`'s `headers_configured` only
+  view, and panel saves do not update `appcfg`; these are documented boundaries/findings rather
+  than product-config closure.
 
 - **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
   maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.

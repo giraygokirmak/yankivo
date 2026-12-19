@@ -31,7 +31,7 @@ void ykv_llm_test_defaults(ykv_llm_test_config_t *config)
      * pointer from stack/malloc garbage here. */
     memset(config, 0, sizeof(*config));
     config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
-    config->timeout_s = 120U;
+    config->timeout_s = YKV_LLM_TEST_TIMEOUT_DEFAULT;
     config->silence_ms = YKV_LLM_TEST_SILENCE_DEFAULT_MS;
     (void)memcpy(config->language, "tr", 3U);
 }
@@ -570,9 +570,9 @@ static void adopt_config(ykv_llm_test_config_t *destination,
     wipe(source, sizeof(*source));
 }
 
-ykv_config_input_status_t ykv_llm_test_apply_json(
+static ykv_config_input_status_t apply_json_internal(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
-    bool allow_insecure_http, ykv_llm_test_config_t *candidate,
+    bool allow_insecure_http, bool relax_timeout, ykv_llm_test_config_t *candidate,
     ykv_config_input_error_t *error)
 {
     if (error != NULL) {
@@ -688,8 +688,11 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
         } else if (strcmp(child->string, "timeout_s") == 0) {
             if (seen_timeout) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "timeout_s", &result); break; }
             seen_timeout = true;
+            const double timeout_max = relax_timeout
+                ? (double)YKV_LLM_TEST_TIMEOUT_MAX
+                : (double)YKV_LLM_TEST_PANEL_TIMEOUT_MAX;
             if (!cJSON_IsNumber(child) || child->valuedouble < 1.0 ||
-                child->valuedouble > (double)YKV_LLM_TEST_TIMEOUT_MAX ||
+                child->valuedouble > timeout_max ||
                 child->valuedouble != (double)(int)child->valuedouble) {
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "timeout_s", &result); break;
             }
@@ -746,17 +749,22 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
         (void)restore_candidate(current, candidate);
         return result;
     }
-    if (!ykv_llm_test_config_valid(&scratch, allow_insecure_http)) {
+    if ((!relax_timeout && scratch.timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX) ||
+        !ykv_llm_test_config_valid(&scratch, allow_insecure_http)) {
+        const bool bad_timeout =
+            !relax_timeout && scratch.timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX;
         const bool missing_url = scratch.base_url[0] == '\0';
         const bool missing_model = scratch.model_id[0] == '\0';
         ykv_llm_test_wipe(&scratch);
         (void)restore_candidate(current, candidate);
-        const ykv_config_input_status_t status = (missing_url || missing_model)
-                                                     ? YKV_CONFIG_INPUT_INCOMPLETE
-                                                     : YKV_CONFIG_INPUT_AUTH;
+        const ykv_config_input_status_t status = bad_timeout
+            ? YKV_CONFIG_INPUT_NUMBER
+            : ((missing_url || missing_model) ? YKV_CONFIG_INPUT_INCOMPLETE
+                                              : YKV_CONFIG_INPUT_AUTH);
         if (error != NULL) {
             error->status = status;
-            error->field = missing_url ? "base_url" :
+            error->field = bad_timeout ? "timeout_s" :
+                           missing_url ? "base_url" :
                            missing_model ? "model_id" : "headers";
         }
         return status;
@@ -764,6 +772,24 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     adopt_config(candidate, &scratch);
     ykv_llm_test_wipe(&scratch);
     return YKV_CONFIG_INPUT_OK;
+}
+
+ykv_config_input_status_t ykv_llm_test_apply_json(
+    const ykv_llm_test_config_t *current, const char *body, size_t body_length,
+    bool allow_insecure_http, ykv_llm_test_config_t *candidate,
+    ykv_config_input_error_t *error)
+{
+    return apply_json_internal(current, body, body_length, allow_insecure_http,
+                               false, candidate, error);
+}
+
+ykv_config_input_status_t ykv_llm_test_apply_stored_json(
+    const ykv_llm_test_config_t *current, const char *body, size_t body_length,
+    bool allow_insecure_http, ykv_llm_test_config_t *candidate,
+    ykv_config_input_error_t *error)
+{
+    return apply_json_internal(current, body, body_length, allow_insecure_http,
+                               true, candidate, error);
 }
 
 static bool add_extras_json(cJSON *root, const ykv_llm_test_config_t *config)
