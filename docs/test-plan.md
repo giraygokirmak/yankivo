@@ -85,6 +85,15 @@ claims.
 
 ## 2. Approved decisions and safety boundaries
 
+> **Operator correction (2026-12-19), recorded in
+> [requirements-v1.4-supplement.md](requirements-v1.4-supplement.md).** The implemented validator
+> accepts both `http://` and `https://` for exact `/v1` base URLs regardless of the legacy
+> `wifi.allow_insecure_http` NVS value, and the portal has no browser-required field or checkbox
+> (`#settings` is `novalidate`, no `required`, no `reportValidity()`). The baseline wording below
+> is preserved as authority text; the supplement governs this implemented correction. The device
+> still validates named URL, host/port, path and Authorization rules, and the backend
+> schema/completeness contract is unchanged.
+
 1. All connection settings live on the device in the versioned opaque `appcfg` NVS layout. Validation
    requires absolute HTTPS with DNS/IPv4 host, optional port, exact `/v1` and no trailing slash; HTTP,
    credentials/userinfo, query, fragment, backslash/control characters and additional paths are rejected.
@@ -521,7 +530,7 @@ IDs in traceability are aliases, not a different H2b gate.
 | H2A-CAP-WINDOWS | Repeat on Windows | Same fields, with actual NCSI/browser behaviour recorded |
 | H2A-AP-RETRY-001 | Enter wrong STA password during first provisioning, then retry correct credentials | Distinguishable join failure, AP/portal retained for retry; successful retry joins STA and closes AP; valid-credential reboot uses STA without AP |
 | H2A-SAVE-001 | Provision valid development settings, observe save and transition | Required Wi-Fi/STT/TTS/direct-LLM settings and three independently entered exact Authorization JSON values saved into schema-4 `appcfg`; active generation/commit matches; STA proceeds/AP closes; no secret is returned or logged |
-| H2A-SAVE-NEG | First setup: invalid SSID/password, oversized Unicode fields, malformed URL or Authorization JSON, missing required value; separately attempt an invalid post-setup write with valid saved config | Initial failure: field error/no partial active config/AP retry/no secret echo; reject non-HTTPS, userinfo/query/fragment/credentials/control/backslash, `/v1/`, extra path and invalid host/port. Post-setup: retain last active generation/AP retry under `PRV-001(b)`; no partial application/watchdog. Successful commit clears failure; ordinary Wi-Fi loss remains no-AP |
+| H2A-SAVE-NEG | First setup: invalid SSID/password, oversized Unicode fields, malformed URL or Authorization JSON, missing required value; separately attempt an invalid post-setup write with valid saved config | Initial failure: field error/no partial active config/AP retry/no secret echo; reject non-HTTP/HTTPS schemes, userinfo/query/fragment/credentials/control/backslash, `/v1/`, extra path and invalid host/port (HTTP is accepted per the 2026-12-19 supplement). Post-setup: retain last active generation/AP retry under `PRV-001(b)`; no partial application/watchdog. Successful commit clears failure; ordinary Wi-Fi loss remains no-AP |
 | H2A-AP-ABUSE | Multiple clients, repeated captive probes, malformed HTTP/JSON, duplicate members, oversized bodies/headers, rapid saves | Bounded resources, no crash/reset/corruption, no secret/token echo or file/debug exposure; placeholder retains; no authentication/CSRF mechanism required |
 | H2A-POWERLOSS-001 | Interrupt power before/during complete `submitted` write, pending-generation record, `active` commit and final `meta.commit_marker`; exercise generation wrap | Only matching complete active schema-4 generation boots or fail closed; stale/incomplete pending cannot become active; no mixed fields or silent old-secret import |
 | H2A-CFG-FIELD-001 | Omit/invalidate each required logical field inside `appcfg`: `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s` and independent STT/TTS fields; verify removed `llm.max_chars`/`tts.max_chars` fields are rejected as unknown | Named field error; no conversation loop or default/agent/chat identity; invalid timeout and a missing secret fail closed; logical names are not independent NVS keys |
@@ -555,21 +564,26 @@ coverage (`tools/host-test`, 9/9 tests PASS, unsanitized MinGW GCC 16.2.0 build 
 `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan pass is claimed) exercises
 the schema-4 parser, store mock, portal markup and protocol budgets; a mocked-fetch
 headless-Chrome DOM check additionally passed 52/52 assertions (HOST-UNIT/DOM only). Device
-partial evidence from COM7 current review firmware (`yankivo.bin` `0xfba80` = 1,030,784 bytes,
-project version `de04107-dirty`; prior dedupe image `014097b`/`0xfb6b0` and first-setup image
-`0xfb6e0` are historical): first-setup save to `corpse` on the earlier `0xfb6e0` image produced
-schema-4 generation 1; boot logged `Verified Wi-Fi configuration generation 1; STA-only boot`
-and `STA ready: 192.168.2.117`; current `GET /api/diagnostics` reported
-`firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
-`ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
-`portal_asset_bytes:13013`; `GET /api/config` reported `schema:4`, `wifi_ready:true`,
+partial evidence from COM7 current review firmware (`yankivo.bin` `0xfb720` = 1,029,920 bytes,
+sha256 `bd60797757577efa67bf3c279b63c3e2c97c3fd86ff693cb0c0115a243be06c5`, project version
+`332c19f-dirty`; prior dedupe/first-setup images `014097b`/`0xfb6b0`, `0xfb6e0` and
+`de04107-dirty`/`0xfba80` are historical): first-setup save to `corpse` on the earlier `0xfb6e0`
+image produced schema-4 generation 1; boot logged `Verified Wi-Fi configuration generation 1;
+STA-only boot` and `STA ready: 192.168.2.117`; current `GET /api/diagnostics` reported
+`firmware_version:"332c19f-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+`ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162548-162856`,
+`portal_asset_bytes:12962`; `GET /api/config` reported `schema:4`, `wifi_ready:true`,
 `complete:false`, timeouts 30, no secrets; each test-config GET returned schema 1 with empty
 endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`, `silence_ms:600`,
-`headers:[]`, `extras:[]`, `configured:false`. The device `/` gzip body is 13,013 bytes (sha256
-`85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`), decompressing byte-equal
-to `portal.html` (50,156 bytes, sha256
-`01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`). Live-device headless
-Chrome passed 31/31 checks: `#save` before the single bottom `#stt-test`, each service's
+`headers:[]`, `extras:[]`, `configured:false`. Live COM7 POST/GET/update/DELETE test-config
+checks for LLM/TTS/STT all returned 200 (HTTP `http://192.168.2.10:2099/v1` saved; trailing
+slash returned 400 `invalid_base_url`; update applied `auto2`/45 s; DELETE cleared to
+`configured:false`) with no reset or panic. The device `/` gzip body is 12,962 bytes (sha256
+`29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`), decompressing byte-equal
+to `portal.html` (49,988 bytes, sha256
+`969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`) with zero `required`,
+`novalidate` present, and no `id="insecure"`/`allow_insecure_http` markup. Live-device headless
+Chrome passed 31/31 checks on the prior asset: `#save` before the single bottom `#stt-test`, each service's
 settings inside its matching test panel and unique, one URL/model/timeout/Authorization label
 and control per panel, one STT language, one TTS voice, default 0.6 s silence status text, no old
 duplicate controls, no `id="services"`/`.service-settings` and no combined `Hizmet ayarları (STT,
@@ -584,8 +598,8 @@ must not be read as passing physical measurements.
 | Secret characters and bounds | `""`, all spaces/tabs, ASCII 31/127, non-ASCII Unicode, CR, LF, CRLF, escaped control characters, overlength value, trailing/leading JSON junk | Reject; only visible ASCII 32..126 and >=1 nonspace is valid; no CR/LF/token leak in response | PARTIAL — host parser tests (`test_portal_config`, `test_llm_test_config`) cover implemented line/header bounds (384-byte value, 399-byte line) and control-character rejection; canonical `headers_json` object cases NOT EXECUTED |
 | Retention and Wi-Fi clearing | Missing/omitted service field and exact `""` retain old service secret; nonempty invalid input never overwrites it; JSON `null` password clears Wi-Fi only; missing/empty password retains it; initial absent service secret fails closed | Required state transitions validated in parser/model test; no secret is included in fixtures/results | PARTIAL — host tests cover `appcfg` authorization retain and Wi-Fi password null/empty retain; test-record header empty-value retain covered; full live portal transition NOT EXECUTED |
 | GET and UI separation | Three separate POST inputs, GET responses and rendered HTML for configured/unconfigured combinations and rejected writes | GET has `{service}.headers_configured` and `password_configured` only; never actual, masked, generated or re-presented secret, `.authorization_value` or input `headers_json`; no shared service auth UI | PARTIAL — `appcfg` GET has `headers_configured`/`password_configured` only and HTML/host checks show one dedicated Authorization control per panel with no shared service auth UI; test-record GET additionally returns header names, extras, voice, language, system prompt, timeout, silence and `configured`; live portal NOT EXECUTED |
-| Base URL acceptance | `https://<service-host>/v1` template and reserved `https://configured-host.example/v1`, independently per service; valid DNS/IPv4, optional port | Accept exact absolute HTTPS `/v1` base only; construct only the specified three endpoint suffixes; no `/models` request | NOT EXECUTED |
-| Base URL rejection | HTTP/other schemes, missing/empty host, invalid DNS/IPv4/port, userinfo/embedded credentials, `/v1/`, additional path, query, fragment, whitespace/control/backslash and ambiguous encoded path | Reject before commit/networking; report field without secret details; no URL canonicalization into a prohibited alternate | NOT EXECUTED |
+| Base URL acceptance | `https://<service-host>/v1` template and reserved `https://configured-host.example/v1`, independently per service; valid DNS/IPv4, optional port | Accept exact absolute HTTPS `/v1` base only; construct only the specified three endpoint suffixes; no `/models` request | PARTIAL - host `test_portal_config`/`test_llm_test_config` accept HTTPS and HTTP `/v1`; live COM7 firmware accepts HTTP `http://192.168.2.10:2099/v1` for LLM/TTS/STT test records (supplement operator correction 2026-12-19); no live `/models` request observed; canonical HTTPS-only baseline retained as authority |
+| Base URL rejection | HTTP/other schemes, missing/empty host, invalid DNS/IPv4/port, userinfo/embedded credentials, `/v1/`, additional path, query, fragment, whitespace/control/backslash and ambiguous encoded path | Reject before commit/networking; report field without secret details; no URL canonicalization into a prohibited alternate | PARTIAL - HTTP is accepted per 2026-12-19 operator correction; host tests and live COM7 reject trailing slash `/v1/` with `invalid_base_url`; malformed host/port, userinfo/query/fragment and other schemes covered by host parser tests; full live negative matrix NOT EXECUTED |
 | Schema-4 fields | Presence/type/range of `llm.base_url`, `llm.model_id`, `llm.authorization_value`, `llm.timeout_s`; similar STT/TTS authorization fields; removed `llm.max_chars`/`tts.max_chars` rejected; no agent/conversation ID | Validate independent service values and required secret/model presence; no plaintext build default | HOST-UNIT PASS (`test_portal_config`, 9/9 ctest); SERIAL/NETWORK HIL NOT EXECUTED |
 | Opaque blob generations | Only `appcfg` keys `submitted`, `active`, `meta`; schema marker=4; u32 generation equality, commit-marker-last, length/integrity, pending interruption, wrapped serial arithmetic | Recover last matching active or fail closed; never activate partial submitted data; submitted/active/meta consistency required | HOST-UNIT mock PASS (`test_config_store_esp`); SERIAL-HIL power-loss NOT EXECUTED |
 | Unknown old data | schema 3/2/1, downgrade, unknown future schema, torn blob, legacy individual keys including retired `oc.*`; explicit first-setup save against incompatible-schema store; corrupt current-schema store | Boot rejects old/unknown data with **no migration** and no old gateway secret import; authorized provisioning replaces incompatible-schema namespace with fresh schema-4 generation 1; corrupt current-schema data still fails closed | HOST-UNIT mock PASS (`test_config_store_esp`: old-schema rejection/replacement, failed first-setup retry, corrupt schema-4 rejection). SERIAL-HIL PARTIAL (firmware `0xfb6e0`, COM7): schema-3 boot logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it` at generation 0; after authorized `corpse` provisioning save, boot logged `Verified Wi-Fi configuration generation 1; STA-only boot`; HTTP `GET /api/diagnostics` returned `generation:1`, `sta_connected:true`, `ap_active:false`; `GET /api/config` returned `schema:4`, `wifi_ready:true`, `complete:false`, no secrets. Captive-prompt/full-save/BOOT30/power-loss/mDNS-collision and corrupt-storage physical tests NOT EXECUTED |

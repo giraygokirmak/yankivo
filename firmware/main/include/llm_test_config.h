@@ -129,6 +129,8 @@ bool ykv_llm_test_set_system_prompt(ykv_llm_test_config_t *config,
  * is inside the accepted range, otherwise the default. */
 uint16_t ykv_llm_test_silence_ms(const ykv_llm_test_config_t *config);
 
+/* allow_insecure_http is a legacy compatibility parameter and is ignored:
+ * the validator accepts both http:// and https:// for exact /v1 base URLs. */
 bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http);
 bool ykv_tts_test_config_valid(const ykv_llm_test_config_t *config,

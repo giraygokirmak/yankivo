@@ -159,11 +159,12 @@ blocked**.
   was evaluated and deliberately deferred; no acoustic measurement exists and full product
   STT/turn/TTS REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 - Embedded portal asset: `portal.html` is single-file inline HTML/CSS/JS with no CDN, external
-  font or external script; current source size is **50,156 bytes** (sha256
-  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`, strict UTF-8, zero `maxlength`).
-  To stay inside the fixed 1 MiB app partition, `firmware/main/CMakeLists.txt` gzip-compresses
-  it at configure time (`portal.html.gz`; current build/device asset 13,013 bytes, sha256
-  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`) and serves it with
+  font or external script; current source size is **49,988 bytes** (sha256
+  `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`, strict UTF-8, zero `maxlength`,
+  zero `required`, `#settings novalidate`). To stay inside the fixed 1 MiB app partition,
+  `firmware/main/CMakeLists.txt` gzip-compresses it at configure time (`portal.html.gz`; current
+  build/device asset 12,962 bytes, sha256
+  `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`) and serves it with
   `Content-Encoding: gzip`. The source remains readable/editable; re-run CMake configure (idf.py
   does automatically via the configure dependency) after HTML edits.
 - Historical build check (2026-12-16): host tests 7/7 PASS (GCC 16.2.0, unsanitized); ESP-IDF v5.4.1
@@ -196,10 +197,10 @@ blocked**.
   gzip portal asset) and unknown `/api/*` returned JSON 404. This is command-level device probe
   evidence, not confirmation that each OS auto-opened its captive-portal UI.
 - Service settings inside their test panels, dedupe review and schema-4 first-setup device
-  verification (2026-12-19, current firmware `de04107-dirty`, `yankivo.bin` `0xfba80` =
-  1,030,784 bytes, sha256
-  `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`, COM7; prior dedupe images
-  `014097b`/`0xfb6b0` and `0xfb6e0` are historical): the rejected combined `#services`
+  verification (2026-12-19, current firmware `332c19f-dirty`, `yankivo.bin` `0xfb720` =
+  1,029,920 bytes, sha256
+  `bd60797757577efa67bf3c279b63c3e2c97c3fd86ff693cb0c0115a243be06c5`, COM7; prior dedupe/first-setup
+  images `014097b`/`0xfb6b0`, `0xfb6e0` and `de04107-dirty`/`0xfba80` are historical): the rejected combined `#services`
   fieldset/legend and the intermediate standalone `.service-settings` fieldsets are gone; STT
   fields (`surl`..`smax`) live only in `#stt-test`, LLM fields (`lurl`..`ltimeout`) only in
   `#llm-test`, and TTS fields (`turl`..`speed`) only in `#tts-test`, with no duplicate field or
@@ -226,19 +227,24 @@ blocked**.
   168384; largest: 110592; config generation: 1`, `STA ready: 192.168.2.117; portal
   http://192.168.2.117`, `Portal mDNS: http://yankivo.local` (SERIAL-HIL). Over LAN HTTP
   (`bride`; host never joined `yankivo-setup`): current `GET /api/diagnostics` returned 200 with
-  `firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
-  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
-  `portal_asset_bytes:13013`, RSSI -66 dBm; `GET /api/config` returned 200 with `schema:4`,
-  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false` and no
-  secret values; the three test-config GETs returned 200 schema 1 with empty endpoints/model,
-  `language:"tr"`, `system_prompt:""`, `timeout_s:30`, `silence_ms:600`, `headers:[]`,
-  `extras:[]`, `configured:false`. The embedded portal gzip asset is 13,013 bytes (sha256
-  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`) and decompresses
-  byte-equal to `portal.html` (strict UTF-8 50,156 bytes, sha256
-  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`, zero `maxlength`, no
+  `firmware_version:"332c19f-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`,
+  `free_heap:162548-162856`, `portal_asset_bytes:12962`, RSSI -66 dBm; `GET /api/config`
+  returned 200 with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
+  `wifi_ready:true`, `complete:false` and no secret values; the three test-config GETs returned
+  200 schema 1 with empty endpoints/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`,
+  `silence_ms:600`, `headers:[]`, `extras:[]`, `configured:false`. Live COM7 POST/GET/update/DELETE checks for LLM/TTS/STT test records all returned 200 (HTTP
+  `http://192.168.2.10:2099/v1` saved; trailing slash returned 400 `invalid_base_url`; update
+  applied `auto2`/45 s; DELETE cleared to `configured:false`) with no reset or panic after the
+  test-record scratch/load objects were heap-allocated off the 12 KiB HTTP task stack. The
+  embedded portal gzip asset is 12,962 bytes (sha256
+  `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`) and decompresses
+  byte-equal to `portal.html` (strict UTF-8 49,988 bytes, sha256
+  `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`, zero `maxlength`, zero
+  `required`, `#settings novalidate`, no `id="insecure"`/`allow_insecure_http` markup, no
   `id="services"`/`.service-settings` and no combined `Hizmet ayarları (STT, LLM, TTS)` heading,
   single bottom `#stt-test`). A mocked-fetch headless-Chrome DOM check passed 52/52 assertions; a
-  live-device headless-Chrome DOM check passed 31/31 checks and confirmed `#save` precedes the
+  live-device headless-Chrome DOM check passed 31/31 checks on the prior asset and confirmed `#save` precedes the
   single bottom `#stt-test`, the three test panels are visible/enabled for the staged
   `wifi_ready&&connected` record with each service's fields inside its matching panel and unique,
   exactly one timeout/Authorization/URL/model label and control per panel, one STT language, one

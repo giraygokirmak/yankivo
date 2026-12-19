@@ -165,6 +165,16 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NULL(strstr(html, "url("));
     TEST_ASSERT_NULL(strstr(html, "src=\"http"));
     TEST_ASSERT_NULL(strstr(html, "href=\"http"));
+    /* No portal control is required and the main form does not run mandatory
+     * browser validation; empty or partial values are judged by the backend. */
+    TEST_ASSERT_NULL(strstr(html, "required"));
+    TEST_ASSERT_NULL(strstr(html, "reportValidity"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "<form id=\"settings\" novalidate>"));
+    /* HTTP URLs are always accepted; the obsolete insecure-HTTP checkbox and
+     * its submitted flag are gone from the portal while schema/NVS keeps the
+     * legacy field for existing records. */
+    TEST_ASSERT_NULL(strstr(html, "id=\"insecure\""));
+    TEST_ASSERT_NULL(strstr(html, "allow_insecure_http"));
     /* LLM test panel markup and separate response element must stay inline. */
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-test\""));
     TEST_ASSERT_NOT_NULL(strstr(html, "id=\"llm-system\""));
@@ -395,6 +405,28 @@ static void test_portal_html_has_no_external_assets(void)
         "Authorization sat\u0131r\u0131 \"Authorization: <de\u011fer>\" bi\u00e7iminde olmal\u0131d\u0131r"));
     TEST_ASSERT_NOT_NULL(strstr(html, "if(line.length>399||value.length>384)"));
     TEST_ASSERT_NOT_NULL(strstr(html, "$(configuredId).checked=parsed.auth;"));
+    /* The LLM panel save handler posts only its own fields and never reads or
+     * validates the Wi-Fi, STT or TTS controls. */
+    const char *llm_save = strstr(html, "$('llm-save').addEventListener('click'");
+    TEST_ASSERT_NOT_NULL(llm_save);
+    if (llm_save != NULL) {
+        const char *llm_save_end = strstr(llm_save, "$('llm-clear').addEventListener");
+        TEST_ASSERT_NOT_NULL(llm_save_end);
+        if (llm_save_end != NULL) {
+            const char *forbidden[] = {
+                "$('surl')", "$('turl')", "$('smodel')", "$('tmodel')",
+                "$('slang')", "$('voice')", "$('ssid')", "$('device')",
+                "$('settings')", "reportValidity",
+            };
+            for (size_t i = 0U; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
+                const char *hit = strstr(llm_save, forbidden[i]);
+                TEST_ASSERT_TRUE(hit == NULL || hit >= llm_save_end);
+            }
+            const char *post = strstr(llm_save, "'/api/llm-test/config'");
+            TEST_ASSERT_NOT_NULL(post);
+            TEST_ASSERT_TRUE(post != NULL && post < llm_save_end);
+        }
+    }
     TEST_ASSERT_NOT_NULL(strstr(html, "else if(llmTestAuth)headers.push({name:'Authorization',value:''});"));
     TEST_ASSERT_NOT_NULL(strstr(html, "else if(ttsTestAuth)headers.push({name:'Authorization',value:''});"));
     TEST_ASSERT_NOT_NULL(strstr(html, "else if(sttTestAuth)headers.push({name:'Authorization',value:''});"));
@@ -410,7 +442,7 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "appcfg"));
     /* Service fields keep submitting with the main settings form even though
      * they are now physically inside the test panels. */
-    const char *settings_form = strstr(html, "<form id=\"settings\">");
+    const char *settings_form = strstr(html, "<form id=\"settings\" novalidate>");
     TEST_ASSERT_NOT_NULL(settings_form);
     const char *form_end = settings_form != NULL ? strstr(settings_form, "</form>") : NULL;
     TEST_ASSERT_NOT_NULL(form_end);

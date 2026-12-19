@@ -98,17 +98,23 @@ static void test_defaults_and_apply_public_json(void)
         apply_ok(&candidate, "{\"headers\":[]}", false, &updated));
     TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)updated.header_count);
 
-    /* HTTP base URL is accepted only when insecure HTTP is allowed. */
+    /* HTTP base URLs are accepted by the test panels without requiring the
+     * legacy insecure-HTTP flag; canonical /v1 rules still apply. */
     const char *plain =
-        "{\"base_url\":\"http://192.168.1.20:8080/v1\",\"model_id\":\"local\"}";
+        "{\"base_url\":\"http://192.168.2.10:2099/v1\",\"model_id\":\"auto\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&current, plain, false, &candidate));
+    TEST_ASSERT_EQUAL_STRING("http://192.168.2.10:2099/v1", candidate.base_url);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&current, plain, true, &candidate));
+    const char *plain_slash =
+        "{\"base_url\":\"http://192.168.2.10:2099/v1/\",\"model_id\":\"auto\"}";
     ykv_config_input_error_t insecure_error = {0};
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_URL,
-        ykv_llm_test_apply_json(&current, plain, strlen(plain), false,
+        ykv_llm_test_apply_json(&current, plain_slash, strlen(plain_slash), false,
                                 &candidate, &insecure_error));
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_URL, insecure_error.status);
     TEST_ASSERT_EQUAL_STRING("base_url", insecure_error.field);
-    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
-                          apply_ok(&current, plain, true, &candidate));
 
     /* TTS reuses the record but additionally requires a visible voice id. */
     TEST_ASSERT_FALSE(ykv_tts_test_config_valid(&candidate, true));

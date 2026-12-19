@@ -46,8 +46,9 @@ typedef struct {
     char ssid[APP_CONFIG_SSID_MAX + 1U];
     char password[APP_CONFIG_WIFI_PASS_MAX + 1U];
     char device_name[APP_CONFIG_DEVICE_NAME_MAX + 1U];
-    /* Sponsor-authorized Phase 1 development choice. All three upstream URLs
-     * must use HTTP when true; production defaults remain HTTPS-only. */
+    /* Retained for schema-4/NVS compatibility with existing records. Provider
+     * base URLs accept http:// and https:// regardless of this legacy flag;
+     * the portal no longer edits it and validation ignores it. */
     bool allow_insecure_http;
 } ykv_network_config_t;
 
@@ -86,9 +87,10 @@ typedef struct {
 
 void ykv_app_config_defaults(ykv_app_config_t *config);
 
-/* HTTP base URL whose path is exactly /v1. Host is ASCII DNS or dotted IPv4,
- * optionally followed by a port. No query, fragment, userinfo, credentials,
- * alternate scheme, implicit /v1 or arbitrary endpoint path is accepted.
+/* Absolute HTTP or HTTPS base URL whose path is exactly /v1. Host is ASCII DNS
+ * or dotted IPv4, optionally followed by a port. No query, fragment, userinfo,
+ * credentials, other scheme, implicit /v1 or arbitrary endpoint path is accepted.
+ * allow_insecure_http is a legacy compatibility parameter and is ignored.
  */
 bool ykv_config_valid_base_url(const char *base_url, bool allow_insecure_http);
 
@@ -130,7 +132,9 @@ bool ykv_app_config_complete(const ykv_app_config_t *config,
 bool ykv_app_config_public_json(const ykv_app_config_t *config,
                                 char *output, size_t output_size);
 
-/* Only these three fixed downstream routes are allowed. */
+/* Only these three fixed downstream routes are allowed. allow_insecure_http is
+ * a legacy compatibility parameter and is ignored; both http:// and https://
+ * service base URLs are accepted. */
 bool ykv_app_config_endpoint(const ykv_service_config_t *service, bool allow_insecure_http,
                              const char *suffix, char *output, size_t output_size);
 

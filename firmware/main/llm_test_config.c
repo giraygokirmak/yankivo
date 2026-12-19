@@ -306,6 +306,7 @@ bool ykv_llm_test_extras_valid(const ykv_llm_test_config_t *config)
 bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
                                bool allow_insecure_http)
 {
+    /* allow_insecure_http is legacy and ignored by ykv_config_valid_base_url(). */
     if (config == NULL || config->schema != YKV_LLM_TEST_SCHEMA_VERSION ||
         !ykv_config_valid_base_url(config->base_url, allow_insecure_http) ||
         !visible_text(config->model_id, strlen(config->model_id)) ||
@@ -591,13 +592,27 @@ static ykv_config_input_status_t apply_json_internal(
         (void)restore_candidate(current, candidate);
         return status;
     }
-    ykv_llm_test_config_t scratch;
-    ykv_llm_test_defaults(&scratch);
-    if (!config_clone(current, &scratch)) {
+    /* Heap-owned: ykv_llm_test_config_t is over 4 KiB (8 headers and 8
+     * extras), and the HTTP task stack is 12 KiB. Keeping it off the stack
+     * avoids overflow during store load or panel POST validation. */
+    ykv_llm_test_config_t *scratch =
+        (ykv_llm_test_config_t *)malloc(sizeof(*scratch));
+    if (scratch == NULL) {
         if (error != NULL) {
             error->status = YKV_CONFIG_INPUT_MEMORY;
             error->field = NULL;
         }
+        (void)restore_candidate(current, candidate);
+        return YKV_CONFIG_INPUT_MEMORY;
+    }
+    ykv_llm_test_defaults(scratch);
+    if (!config_clone(current, scratch)) {
+        if (error != NULL) {
+            error->status = YKV_CONFIG_INPUT_MEMORY;
+            error->field = NULL;
+        }
+        ykv_llm_test_wipe(scratch);
+        free(scratch);
         (void)restore_candidate(current, candidate);
         return YKV_CONFIG_INPUT_MEMORY;
     }
@@ -607,7 +622,8 @@ static ykv_config_input_status_t apply_json_internal(
             error->status = YKV_CONFIG_INPUT_MEMORY;
             error->field = NULL;
         }
-        ykv_llm_test_wipe(&scratch);
+        ykv_llm_test_wipe(scratch);
+        free(scratch);
         (void)restore_candidate(current, candidate);
         return YKV_CONFIG_INPUT_MEMORY;
     }
@@ -642,11 +658,11 @@ static ykv_config_input_status_t apply_json_internal(
             }
             const size_t length = strlen(child->valuestring);
             if (length == 0U || length > YKV_LLM_TEST_URL_MAX ||
-                !copy_string(scratch.base_url, sizeof(scratch.base_url),
+                !copy_string(scratch->base_url, sizeof(scratch->base_url),
                              child->valuestring, length)) {
                 fail(error, YKV_CONFIG_INPUT_LENGTH, "base_url", &result); break;
             }
-            if (!ykv_config_valid_base_url(scratch.base_url, allow_insecure_http)) {
+            if (!ykv_config_valid_base_url(scratch->base_url, allow_insecure_http)) {
                 fail(error, YKV_CONFIG_INPUT_URL, "base_url", &result); break;
             }
         } else if (strcmp(child->string, "model_id") == 0) {
@@ -657,7 +673,7 @@ static ykv_config_input_status_t apply_json_internal(
             }
             const size_t length = strlen(child->valuestring);
             if (!visible_text(child->valuestring, length) ||
-                !copy_string(scratch.model_id, sizeof(scratch.model_id),
+                !copy_string(scratch->model_id, sizeof(scratch->model_id),
                              child->valuestring, length)) {
                 fail(error, YKV_CONFIG_INPUT_LENGTH, "model_id", &result); break;
             }
@@ -669,7 +685,7 @@ static ykv_config_input_status_t apply_json_internal(
             }
             const size_t length = strlen(child->valuestring);
             if ((length > 0U && !visible_text(child->valuestring, length)) ||
-                !copy_string(scratch.voice_id, sizeof(scratch.voice_id),
+                !copy_string(scratch->voice_id, sizeof(scratch->voice_id),
                              child->valuestring, length)) {
                 fail(error, YKV_CONFIG_INPUT_LENGTH, "voice_id", &result); break;
             }
@@ -681,7 +697,7 @@ static ykv_config_input_status_t apply_json_internal(
             }
             const size_t length = strlen(child->valuestring);
             if (!visible_text(child->valuestring, length) ||
-                !copy_string(scratch.language, sizeof(scratch.language),
+                !copy_string(scratch->language, sizeof(scratch->language),
                              child->valuestring, length)) {
                 fail(error, YKV_CONFIG_INPUT_LENGTH, "language", &result); break;
             }
@@ -696,7 +712,7 @@ static ykv_config_input_status_t apply_json_internal(
                 child->valuedouble != (double)(int)child->valuedouble) {
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "timeout_s", &result); break;
             }
-            scratch.timeout_s = (uint16_t)child->valuedouble;
+            scratch->timeout_s = (uint16_t)child->valuedouble;
         } else if (strcmp(child->string, "silence_ms") == 0) {
             if (seen_silence) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "silence_ms", &result); break; }
             seen_silence = true;
@@ -706,15 +722,15 @@ static ykv_config_input_status_t apply_json_internal(
                 child->valuedouble != (double)(int)child->valuedouble) {
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "silence_ms", &result); break;
             }
-            scratch.silence_ms = (uint16_t)child->valuedouble;
+            scratch->silence_ms = (uint16_t)child->valuedouble;
         } else if (strcmp(child->string, "headers") == 0) {
             if (seen_headers) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "headers", &result); break; }
             seen_headers = true;
-            if (!apply_headers(child, current, &scratch, error, &result)) break;
+            if (!apply_headers(child, current, scratch, error, &result)) break;
         } else if (strcmp(child->string, "extras") == 0) {
             if (seen_extras) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "extras", &result); break; }
             seen_extras = true;
-            if (!apply_extras(child, &scratch, error, &result)) break;
+            if (!apply_extras(child, scratch, error, &result)) break;
         } else if (strcmp(child->string, "system_prompt") == 0) {
             if (seen_system_prompt) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "system_prompt", &result); break; }
             seen_system_prompt = true;
@@ -733,9 +749,9 @@ static ykv_config_input_status_t apply_json_internal(
                 }
                 memcpy(prompt, child->valuestring, length + 1U);
             }
-            prompt_release(&scratch);
-            scratch.system_prompt = prompt;
-            scratch.system_prompt_length = length;
+            prompt_release(scratch);
+            scratch->system_prompt = prompt;
+            scratch->system_prompt_length = length;
         } else {
             fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown", &result);
             break;
@@ -745,17 +761,19 @@ static ykv_config_input_status_t apply_json_internal(
     memset(copy, 0, body_length + 1U);
     free(copy);
     if (result != YKV_CONFIG_INPUT_OK) {
-        ykv_llm_test_wipe(&scratch);
+        ykv_llm_test_wipe(scratch);
+        free(scratch);
         (void)restore_candidate(current, candidate);
         return result;
     }
-    if ((!relax_timeout && scratch.timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX) ||
-        !ykv_llm_test_config_valid(&scratch, allow_insecure_http)) {
+    if ((!relax_timeout && scratch->timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX) ||
+        !ykv_llm_test_config_valid(scratch, allow_insecure_http)) {
         const bool bad_timeout =
-            !relax_timeout && scratch.timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX;
-        const bool missing_url = scratch.base_url[0] == '\0';
-        const bool missing_model = scratch.model_id[0] == '\0';
-        ykv_llm_test_wipe(&scratch);
+            !relax_timeout && scratch->timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX;
+        const bool missing_url = scratch->base_url[0] == '\0';
+        const bool missing_model = scratch->model_id[0] == '\0';
+        ykv_llm_test_wipe(scratch);
+        free(scratch);
         (void)restore_candidate(current, candidate);
         const ykv_config_input_status_t status = bad_timeout
             ? YKV_CONFIG_INPUT_NUMBER
@@ -769,8 +787,9 @@ static ykv_config_input_status_t apply_json_internal(
         }
         return status;
     }
-    adopt_config(candidate, &scratch);
-    ykv_llm_test_wipe(&scratch);
+    adopt_config(candidate, scratch);
+    ykv_llm_test_wipe(scratch);
+    free(scratch);
     return YKV_CONFIG_INPUT_OK;
 }
 

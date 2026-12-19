@@ -36,8 +36,10 @@ static void test_url_contract(void)
     TEST_ASSERT_TRUE(ykv_config_valid_base_url("https://api.example.com:8443/v1", false));
     TEST_ASSERT_TRUE(ykv_config_valid_base_url("https://192.168.1.20/v1", false));
     TEST_ASSERT_TRUE(ykv_config_valid_base_url("https://stt.local/v1", false));
-    TEST_ASSERT_FALSE(ykv_config_valid_base_url("http://stt.local/v1", false));
+    TEST_ASSERT_TRUE(ykv_config_valid_base_url("http://stt.local/v1", false));
     TEST_ASSERT_TRUE(ykv_config_valid_base_url("http://stt.local/v1", true));
+    TEST_ASSERT_TRUE(ykv_config_valid_base_url("http://192.168.2.10:2099/v1", false));
+    TEST_ASSERT_FALSE(ykv_config_valid_base_url("http://192.168.2.10:2099/v1/", false));
     TEST_ASSERT_FALSE(ykv_config_valid_base_url("https://api.example.com/v1/", false));
     TEST_ASSERT_FALSE(ykv_config_valid_base_url("https://api.example.com/v2", false));
     TEST_ASSERT_FALSE(ykv_config_valid_base_url("https://api.example.com", false));
@@ -67,8 +69,9 @@ static void test_endpoint_contract(void)
                                               output, sizeof(output)));
     TEST_ASSERT_FALSE(ykv_app_config_endpoint(&service, true, "/models",
                                               output, sizeof(output)));
-    TEST_ASSERT_FALSE(ykv_app_config_endpoint(&service, false, "/chat/completions",
-                                              output, sizeof(output)));
+    TEST_ASSERT_TRUE(ykv_app_config_endpoint(&service, false, "/chat/completions",
+                                             output, sizeof(output)));
+    TEST_ASSERT_EQUAL_STRING("http://llm.local/v1/chat/completions", output);
 }
 
 static void test_authorization_header(void)
@@ -221,6 +224,20 @@ static void test_retain_and_password_null(void)
     apply_ok(&current, "{\"wifi\":{\"password\":null}}", &candidate);
     TEST_ASSERT_EQUAL_STRING("", candidate.network.password);
     TEST_ASSERT_TRUE(ykv_app_config_complete(&candidate, NULL, 0U));
+}
+
+static void test_http_service_url_allowed_without_flag(void)
+{
+    ykv_app_config_t current;
+    ykv_app_config_t candidate;
+    fill_complete(&current);
+    current.network.allow_insecure_http = false;
+    const char *body =
+        "{\"llm\":{\"base_url\":\"http://192.168.2.10:2099/v1\"}}";
+    apply_ok(&current, body, &candidate);
+    TEST_ASSERT_FALSE(candidate.network.allow_insecure_http);
+    TEST_ASSERT_EQUAL_STRING("http://192.168.2.10:2099/v1",
+                             candidate.llm.base_url);
 }
 
 static void test_secret_replacement_is_isolated(void)
@@ -495,6 +512,7 @@ int main(void)
     RUN_TEST(test_full_post_and_public_json);
     RUN_TEST(test_rejected_post_restores_previous);
     RUN_TEST(test_retain_and_password_null);
+    RUN_TEST(test_http_service_url_allowed_without_flag);
     RUN_TEST(test_secret_replacement_is_isolated);
     RUN_TEST(test_unknown_duplicate_and_type_rejection);
     RUN_TEST(test_numeric_bounds);

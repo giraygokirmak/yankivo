@@ -10,24 +10,24 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <h1>Yankivo Faz 1 • Yapılandırma</h1>
 <div class="warning"><strong>Güvenlik uyarısı:</strong> Bu portal şifrelenmemiş ve kimlik doğrulamasız HTTP kullanır. Aynı ağdaki kişiler ayarları değiştirebilir ve buraya yazdığınız kimlik bilgilerini görebilir. Yalnız güvendiğiniz izole test ağında kullanın.</div>
 <p id="status" role="status">Ayarlar yükleniyor…</p>
-<form id="settings">
+<form id="settings" novalidate>
 <fieldset><legend>Wi‑Fi ve cihaz</legend>
-<label for="device">Cihaz adı (bulunduğun yere göre en fazla 32 bayt)</label><input id="device" name="device_name" data-wifi required value="yankivo">
-<label for="ssid">Wi‑Fi adı (SSID; 802.11 sınırı en fazla 32 bayt)</label><input id="ssid" data-wifi required autocomplete="off">
+<label for="device">Cihaz adı (bulunduğun yere göre en fazla 32 bayt)</label><input id="device" name="device_name" data-wifi value="yankivo">
+<label for="ssid">Wi‑Fi adı (SSID; 802.11 sınırı en fazla 32 bayt)</label><input id="ssid" data-wifi autocomplete="off">
 <button type="button" id="scan">Ağları Tara</button>
 <label for="scan-list">Görünen ağlar</label><select id="scan-list" disabled><option value="">— Ağları taramak için “Ağları Tara” —</option></select>
 <label for="password">Wi‑Fi parolası</label><input id="password" type="password" data-wifi autocomplete="new-password">
 <span class="muted">Boş bırakmak kayıtlı parolayı korur. Açık ağ için “Açık ağ” işaretleyin.</span>
 <label><input id="open" type="checkbox"> Açık ağ (kayıtlı parolayı temizle)</label>
-<label><input id="insecure" type="checkbox" data-wifi> Geliştirme için sağlayıcılarda HTTP’ye izin ver (şifresiz)</label>
+<span class="muted">Sağlayıcı URL’si <code>http://</code> veya <code>https://</code> olabilir; yol tam olarak <code>/v1</code> olmalıdır (şifresiz HTTP de kabul edilir).</span>
 <div id="wifi-state" class="muted"></div>
 </fieldset>
 <button type="submit" id="save">Wi‑Fi’yi doğrula, kaydet ve yeniden başlat</button><button type="button" id="turn" hidden>Bir tur dene</button>
 </form>
 <fieldset id="llm-test" hidden disabled><legend>LLM test paneli (OpenAI uyumlu /v1)</legend>
 <p class="muted">İstek cihaz üzerinden gönderilir; STA bağlantısı gerekir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
-<label for="lurl">Temel URL</label><input form="settings" id="lurl" placeholder="https://sağlayıcı.example/v1" required>
-<label for="lmodel">Model</label><input form="settings" id="lmodel" required autocomplete="off">
+<label for="lurl">Temel URL</label><input form="settings" id="lurl" placeholder="https://sağlayıcı.example/v1">
+<label for="lmodel">Model</label><input form="settings" id="lmodel" autocomplete="off">
 <label for="lauth">Tam Authorization başlık satırı</label><input form="settings" id="lauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="ltimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ltimeout" class="small" type="number" min="1" max="120" value="30">
@@ -48,11 +48,11 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 </fieldset>
 <fieldset id="tts-test" hidden disabled><legend>TTS test paneli (OpenAI uyumlu /v1)</legend>
 <p class="muted">Ses isteği cihaz üzerinden <code>/audio/speech</code> adresine gönderilir; yanıt WAV akışı olarak alınır. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
-<label for="turl">Temel URL</label><input form="settings" id="turl" placeholder="https://sağlayıcı.example/v1" required>
-<label for="tmodel">Model</label><input form="settings" id="tmodel" required autocomplete="off">
+<label for="turl">Temel URL</label><input form="settings" id="turl" placeholder="https://sağlayıcı.example/v1">
+<label for="tmodel">Model</label><input form="settings" id="tmodel" autocomplete="off">
 <label for="tauth">Tam Authorization başlık satırı</label><input form="settings" id="tauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="tconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
-<label for="voice">Ses kimliği</label><input form="settings" id="voice" required autocomplete="off">
+<label for="voice">Ses kimliği</label><input form="settings" id="voice" autocomplete="off">
 <label for="ttimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ttimeout" class="small" type="number" min="1" max="120" value="30">
 <label for="speed">Hız</label><select form="settings" id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
@@ -70,11 +70,11 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 </fieldset>
 <fieldset id="stt-test" hidden disabled><legend>STT test paneli (OpenAI uyumlu /v1)</legend>
 <p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonu 16 kHz mono olarak kaydedilir ve kayıt cihazda biriktirilmeden, alınırken sağlayıcıya akıtılır. Konuşma başladıktan sonra ayarlanan süre kadar sessizlik (varsayılan 0,6 saniye) kaydı kendiliğinden bitirir; konuşma hiç başlamazsa 6 saniye sonra vazgeçilir, üst sınır 30 saniyedir. Düğmeye tekrar basmak kaydı hemen durdurup gönderir.</p>
-<label for="surl">Temel URL</label><input form="settings" id="surl" placeholder="https://sağlayıcı.example/v1" required>
-<label for="smodel">Model</label><input form="settings" id="smodel" required autocomplete="off">
+<label for="surl">Temel URL</label><input form="settings" id="surl" placeholder="https://sağlayıcı.example/v1">
+<label for="smodel">Model</label><input form="settings" id="smodel" autocomplete="off">
 <label for="sauth">Tam Authorization başlık satırı</label><input form="settings" id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="sconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
-<label for="slang">Dil</label><input form="settings" id="slang" class="small" value="tr" required>
+<label for="slang">Dil</label><input form="settings" id="slang" class="small" value="tr">
 <label for="stimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="stimeout" class="small" type="number" min="1" max="120" value="30">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input form="settings" id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
@@ -158,7 +158,7 @@ async function load(){
   const r=await fetch('/api/config',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
   const c=await r.json();appConfig=c;
   $('device').value=text(c.wifi.device_name||'yankivo');$('ssid').value=text(c.wifi.ssid);
-  $('insecure').checked=Boolean(c.wifi.allow_insecure_http);$('open').checked=false;
+  $('open').checked=false;
   $('wifi-state').textContent=c.wifi.password_configured?'Kayıtlı parola var; değeri gösterilmez.':'Kayıtlı parola yok.';
   service(c.stt,'s');
   $('smax').value=Number(c.stt.max_upload_bytes||192044);
@@ -201,8 +201,7 @@ $('scan-list').addEventListener('change',()=>{
  else {$('open').checked=false;}
 });
 $('settings').addEventListener('submit',async event=>{event.preventDefault();
- if(!$('settings').reportValidity())return;
- const wifi={ssid:$('ssid').value,device_name:$('device').value,password:$('open').checked?null:$('password').value,allow_insecure_http:$('insecure').checked};
+ const wifi={ssid:$('ssid').value,device_name:$('device').value,password:$('open').checked?null:$('password').value};
  try{
   let body;
   if(fullMode){

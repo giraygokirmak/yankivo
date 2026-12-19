@@ -351,7 +351,10 @@ static esp_err_t turn_post(httpd_req_t *request)
     return send_json(request, "202 Accepted", "{\"accepted\":true}");
 }
 
-static bool current_allow_insecure(void)
+/* Legacy schema-4/NVS compatibility flag, retained only so existing records
+ * still parse and serialize. URL validation ignores it and accepts both HTTP
+ * and HTTPS unconditionally (operator correction, 2026-12-19). */
+static bool current_legacy_insecure_http(void)
 {
     (void)xSemaphoreTake(s_lock, portMAX_DELAY);
     const bool allow = s_config->network.allow_insecure_http;
@@ -405,7 +408,7 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
     ykv_llm_test_defaults(current);
     ykv_llm_test_defaults(candidate);
     (void)ykv_llm_test_store_load_key(key, current, NULL);
-    const bool allow = current_allow_insecure();
+    const bool allow = current_legacy_insecure_http();
     ykv_config_input_error_t error = {0};
     ykv_config_input_status_t parsed = ykv_llm_test_apply_json(
         current, body, used, allow, candidate, &error);
@@ -557,7 +560,7 @@ static esp_err_t llm_test_request_post(httpd_req_t *request)
     ykv_llm_test_defaults(config);
     const ykv_llm_test_store_status_t loaded =
         ykv_llm_test_store_load(config, NULL);
-    const bool allow = current_allow_insecure();
+    const bool allow = current_legacy_insecure_http();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_llm_test_config_valid(config, allow)) {
         memset(prompt, 0, prompt_size);
@@ -739,7 +742,7 @@ static esp_err_t tts_test_request_post(httpd_req_t *request)
     ykv_llm_test_defaults(config);
     const ykv_llm_test_store_status_t loaded =
         ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, config, NULL);
-    const bool allow = current_allow_insecure();
+    const bool allow = current_legacy_insecure_http();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_tts_test_config_valid(config, allow)) {
         memset(prompt, 0, prompt_size);
@@ -864,7 +867,7 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
     ykv_llm_test_defaults(config);
     const ykv_llm_test_store_status_t loaded =
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, config, NULL);
-    const bool allow = current_allow_insecure();
+    const bool allow = current_legacy_insecure_http();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_stt_test_config_valid(config, allow)) {
         ykv_llm_test_wipe(config);
@@ -1448,7 +1451,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     ykv_llm_test_defaults(config);
     const ykv_llm_test_store_status_t loaded =
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, config, NULL);
-    const bool allow = current_allow_insecure();
+    const bool allow = current_legacy_insecure_http();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_stt_test_config_valid(config, allow)) {
         ykv_llm_test_wipe(config);
@@ -1811,7 +1814,7 @@ static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
  * are loaded per call and wiped afterwards. */
 static void pipeline_run(char *transcript)
 {
-    const bool allow = current_allow_insecure();
+    const bool allow = current_legacy_insecure_http();
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;

@@ -208,32 +208,37 @@ unverified hardware-success claims.
   controls, no shared/combined container, `form="settings"` association, raw hidden/disabled
   markup, `#save` before the single bottom `#stt-test`, `wifi_ready&&connected` activation,
   Authorization dedupe, timeout split, STT 0.6 s status text and the panel-save footer note.
-  `portal.html` is strict UTF-8 (50,156 bytes, sha256
-  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`, zero `maxlength`); the
-  embedded build/device gzip asset is 13,013 bytes (sha256
-  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`) and serves byte-equal.
+  `portal.html` is strict UTF-8 (49,988 bytes, sha256
+  `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`, zero `maxlength`); the
+  embedded build/device gzip asset is 12,962 bytes (sha256
+  `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`) and serves byte-equal.
   Host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW reported
   `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). A mocked-fetch headless-Chrome
   DOM check passed 52/52 assertions (HOST-UNIT/DOM only). Firmware rebuilt to `yankivo.bin`
-  `0xfba80` (1,030,784 bytes, sha256
-  `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`, 44% app slot free),
-  project version `de04107-dirty`, and flashed to COM7. Earlier SERIAL-HIL first-setup boot
+  `0xfb720` (1,029,920 bytes, sha256
+  `bd60797757577efa67bf3c279b63c3e2c97c3fd86ff693cb0c0115a243be06c5`, 44% app slot free),
+  project version `332c19f-dirty`, and flashed to COM7. Earlier SERIAL-HIL first-setup boot
   (image `0xfb6e0`, after the authorized save to `corpse`; host stayed on `bride`, never joined
   `yankivo-setup`) logged `Verified Wi-Fi configuration generation 1; STA-only boot`, `Free heap:
   168384; largest: 110592; config generation: 1`, `STA ready: 192.168.2.117; portal
-  http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Current `de04107-dirty` post-flash
+  http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Current `332c19f-dirty` post-flash
   boot answered over LAN. NETWORK-HIL partial: `GET /api/diagnostics` returned 200
-  (`firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
-  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
-  `portal_asset_bytes:13013`, RSSI -66 dBm); `GET /api/config` returned 200 (`schema:4`,
-  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false`, no
-  secrets, ten missing STT/LLM/TTS fields, timeouts 30); each test-config GET returned 200
-  schema 1 with empty endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`,
-  `silence_ms:600`, `headers:[]`, `extras:[]` and `configured:false`. The device `/` gzip body
-  is 13,013 bytes (sha256 `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`),
-  decompresses byte-equal to `portal.html` (sha256
-  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`) and is served as
-  `text/html`. Live-device headless Chrome DOM check passed 31/31 checks and showed the status
+  (`firmware_version:"332c19f-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`,
+  `free_heap:162548-162856`, `portal_asset_bytes:12962`, RSSI -66 dBm); `GET /api/config`
+  returned 200 (`schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`,
+  `complete:false`, no secrets, ten missing STT/LLM/TTS fields, timeouts 30); each
+  test-config GET returned 200 schema 1 with empty endpoint/model, `language:"tr"`,
+  `system_prompt:""`, `timeout_s:30`, `silence_ms:600`, `headers:[]`, `extras:[]` and
+  `configured:false`. Live COM7 POST/GET/update/DELETE checks for LLM/TTS/STT test configs all
+  returned 200 (HTTP `http://192.168.2.10:2099/v1` saved; trailing slash returned 400
+  `invalid_base_url`; update applied `auto2`/45 s; DELETE cleared to `configured:false`) with no
+  reset or panic after heap-allocating the test-record scratch/load objects off the 12 KiB HTTP
+  task stack. The device `/` gzip body is 12,962 bytes (sha256
+  `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`), decompresses byte-equal to
+  `portal.html` (sha256
+  `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`) and is served as
+  `text/html`. Live-device headless Chrome DOM check passed 31/31 checks on the prior asset and showed the status
   `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the single bottom
   `#stt-test`, no `id="services"`/`.service-settings` and no combined heading, each service's
   fields inside its own test panel and unique, one timeout/Authorization/URL/model label and
@@ -247,6 +252,19 @@ unverified hardware-success claims.
   test-record GET returns header names/booleans rather than `appcfg`'s `headers_configured` only
   view, and panel saves do not update `appcfg`; these are documented boundaries/findings rather
   than product-config closure.
+
+- **Portal optional-field and HTTP base URL fix (2026-12-19).** The main `#settings` form is
+  `novalidate` and no portal input/select/checkbox carries `required`; `reportValidity()` is gone,
+  so Wi-Fi and STT/LLM/TTS fields never trigger browser mandatory warnings and an LLM panel save
+  only posts its own fields. Provider base URLs accept both `http://` and `https://` (host DNS/IPv4,
+  optional port, exact `/v1`, no trailing slash/query/fragment/userinfo) regardless of the legacy
+  `wifi.allow_insecure_http` NVS value; that field is retained in schema-4/NVS for compatibility
+  but is no longer displayed or edited by the portal. The test-config parse/load objects are
+  heap-owned to stay off the 12 KiB HTTP task stack, fixing the post-save `SW_CPU_RESET` panic
+  observed while loading `llmtest`/`ttstest`/`stttest`. Host `ctest` 9/9 PASS (HOST-UNIT,
+  unsanitized MinGW GCC 16.2.0) and live COM7 HTTP save/get/update/delete verification are
+  recorded in `docs/requirements-traceability.md`; backend completeness/required schema checks
+  are unchanged.
 
 - **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
   maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.

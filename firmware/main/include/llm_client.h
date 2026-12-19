@@ -28,7 +28,9 @@ esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
 
 /* Portal test-panel call: OpenAI-compatible /chat/completions using the saved
  * test endpoint and its custom headers. status_out receives the upstream HTTP
- * status when headers were fetched. Never logs or returns header values. */
+ * status when headers were fetched. Never logs or returns header values.
+ * allow_insecure_http is a legacy compatibility parameter and is ignored:
+ * both http:// and https:// base URLs are accepted. */
 esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
                             bool allow_insecure_http, const char *input,
                             char *answer, size_t answer_size, int *status_out);

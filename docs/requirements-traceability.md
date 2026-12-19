@@ -189,7 +189,7 @@ not test passes and supply no compatibility evidence.**
 | **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (9/9 host ctest PASS); full serial/network H2A closure is NOT MEASURED and no live secret test is claimed. |
 | **YKV-CFG-003** | Schema-4 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | HOST-UNIT config-store mock coverage exists; physical `appcfg` keys are `submitted`, `active`, `meta`. Power-loss generation wraps/commit/recovery remain NOT MEASURED on device. |
 | **YKV-CFG-004** | `headers_json` is strict input-only per-service JSON; actual values are retained only as `.authorization_value`. GET has configuration booleans only, and no secret or masked/generated secret representation is returned. Missing/empty secret retains; password null separately clears Wi-Fi. | Gate not stated (rules) | H2A-PORTAL-SEC-001; HOST-UNIT-PORTAL-CONFIG-001 | Exact one-member Authorization grammar, duplicate/other headers, visible-ASCII/nonspace/no-CRLF bounds, no-echo/readback and all retain/password-null cases pass. | HOST-UNIT; NETWORK-HIL | **PARTIAL / implementation differs from canonical grammar** | HOST-UNIT parser coverage exists (9/9 host ctest PASS); live portal NETWORK-HIL closure is NOT MEASURED. Implemented schema-4 `appcfg` public/POST contract uses per-service `authorization_header` full-line fields and `headers_configured` booleans rather than the canonical input-only `headers_json` object; no secret is masked/generated or read back. This canonical/implementation difference is a recorded review finding, not a pass. |
-| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL (partial) | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS, unsanitized MinGW). SERIAL-HIL: post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`); after the authorized provisioning save to `corpse`, a fresh boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready: 192.168.2.117`. NETWORK-HIL partial: current firmware `de04107-dirty` `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`, `ap_active:false`, `join_state:"connected"`, `portal_asset_bytes:13013`; `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false` with no secrets. H2a acceptance (captive prompts, full-service save, BOOT30, mDNS collision) and physical power-loss generation wrap remain NOT MEASURED. |
+| **YKV-CFG-005** | Schema changes use schema 4 `appcfg`. Older, downgraded or unknown configurations fail closed with no migration or old-secret reuse. An explicit authorized first-setup provisioning save replaces an incompatible-schema `appcfg` namespace with a fresh schema-4 generation 1. | Gate not stated (rules) | H2A-CFG-VERSION-001; HOST-UNIT-PORTAL-CONFIG-001 | Unknown/old submitted and active data are rejected without silently migrating or entering a turn; no legacy `oc.*` secret is imported; an authorized provisioning save replaces an old-schema namespace with generation 1 while corrupt schema-4 records still fail closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL (partial) | **PARTIAL** | HOST-UNIT `config_store_esp_mock` covers old-schema rejection, first-setup replacement to generation 1, failed-first-setup retry and corrupt-schema-4 non-overwrite (9/9 host ctest PASS, unsanitized MinGW). SERIAL-HIL: post-fix COM7 boot with schema-3 NVS records logged `No committed schema-4 configuration; opening setup AP` and `Incompatible appcfg schema; provisioning will replace it`, then `Setup AP ready` at generation 0 (firmware `0xfb6e0`); after the authorized provisioning save to `corpse`, a fresh boot logged `Verified Wi-Fi configuration generation 1; STA-only boot` and `STA ready: 192.168.2.117`. NETWORK-HIL partial: current firmware `332c19f-dirty`/`0xfb720` `GET /api/diagnostics` reported `generation:1`, `sta_connected:true`, `ap_active:false`, `join_state:"connected"`, `portal_asset_bytes:12962` (prior `de04107-dirty` image reported 13013); `GET /api/config` reported `schema:4`, `wifi_ready:true`, `complete:false` with no secrets. H2a acceptance (captive prompts, full-service save, BOOT30, mDNS collision) and physical power-loss generation wrap remain NOT MEASURED. |
 | **YKV-SEC-001** | Upstream TLS certificate validation is mandatory for STT, TTS and LLM. Disabling validation is not a supported option. | H2b | H2B-TLS-001 | A wrong/expired certificate fails the request; no bypass switch exists. | DEV-MOCK-HIL for negatives; REAL-UPSTREAM for closure | NOT EXECUTED | NOT MEASURED — no TLS client exists. |
 | **YKV-SEC-002** | SNTP time sync is required before TLS requests; failure is reported and blocks the turn. | H2b | H2B-SNTP-001; H2B-TLS-001 | Boot with SNTP blocked produces a clear error, not an unvalidated request. | DEV-MOCK-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-SEC-003** | Logs never contain secrets or conversation content. Diagnostics may contain status codes, timings, sizes and error IDs. | H2b | H2B-LOG-SECRET-001 | Log audit with a live turn shows no key, transcript or response text. | SERIAL-HIL; REAL-UPSTREAM log review | NOT EXECUTED | NOT MEASURED. |
@@ -977,22 +977,26 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   `Verified Wi-Fi configuration generation 1; STA-only boot`, `Free heap: 168384; largest:
   110592; config generation: 1`, `STA ready: 192.168.2.117; portal http://192.168.2.117`,
   `Portal mDNS: http://yankivo.local`. Over `bride` (host did not join `yankivo-setup`),
-  current firmware `de04107-dirty` `GET http://192.168.2.117/api/diagnostics` returned 200 with
-  `firmware_version:"de04107-dirty"`, `sta_connected:true`, `ap_active:false`,
+  current firmware `332c19f-dirty` `GET http://192.168.2.117/api/diagnostics` returned 200 with
+  `firmware_version:"332c19f-dirty"`, `sta_connected:true`, `ap_active:false`,
   `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `generation:1`,
-  `portal_asset_bytes:13013`, `free_heap:162840` (RSSI -66 dBm); `GET /api/config` returned 200
+  `portal_asset_bytes:12962`, `free_heap:162548-162856` (RSSI -66 dBm); `GET /api/config` returned 200
   with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`,
   `complete:false`, no secret values, timeouts 30 and `missing` listing the ten STT/LLM/TTS
   endpoint/model/secret fields. Each test-config GET returned 200 schema 1 with empty
   endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`, `silence_ms:600`,
-  `headers:[]`, `extras:[]`, `configured:false`. Current firmware `yankivo.bin` is `0xfba80`
-  (1,030,784 bytes, sha256
-  `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`, 44% app slot free,
-  project version `de04107-dirty`). The device `/` gzip body is 13,013 bytes (sha256
-  `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`), decompresses
-  byte-equal to `portal.html` (strict UTF-8, 50,156 bytes, sha256
-  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`), and is served with
-  `Content-Encoding: gzip`. Live-device headless-Chrome DOM check passed 31/31 checks: status
+  `headers:[]`, `extras:[]`, `configured:false`. Current firmware `yankivo.bin` is `0xfb720`
+  (1,029,920 bytes, sha256
+  `bd60797757577efa67bf3c279b63c3e2c97c3fd86ff693cb0c0115a243be06c5`, 44% app slot free,
+  project version `332c19f-dirty`). The device `/` gzip body is 12,962 bytes (sha256
+  `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`), decompresses
+  byte-equal to `portal.html` (strict UTF-8, 49,988 bytes, sha256
+  `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`), and is served with
+  `Content-Encoding: gzip`. Live COM7 POST/GET/update/DELETE checks for the three test configs
+  all returned 200 (HTTP `http://192.168.2.10:2099/v1` saved; trailing slash returned 400
+  `invalid_base_url`; update applied `auto2`/45 s; DELETE cleared to `configured:false`) with no
+  reset/panic; `GET /api/diagnostics` showed `free_heap:162548-162856` and
+  `portal_asset_bytes:12962`. Live-device headless-Chrome DOM check passed 31/31 checks: status
   `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the single bottom
   `#stt-test`, each service's fields inside its matching test panel and unique, exactly one URL/
   model/timeout/Authorization label and control per panel, one STT language, one TTS voice, the
@@ -1008,9 +1012,24 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   silence plus `configured` rather than `headers_configured` only. Panel save buttons do not
   update `appcfg` (the portal footer states this); historical stored test timeouts above 120 s
   are displayed/saved clamped to 120 s while the stored-record loader still accepts up to 600 s.
+  The canonical HTTPS-only baseline wording conflicts with the 2026-12-19 supplement operator
+  correction: implemented `ykv_config_valid_base_url()` accepts HTTP and HTTPS unconditionally
+  and ignores the legacy `wifi.allow_insecure_http` NVS compatibility field; the portal no
+  longer edits or displays that field. The portal is optional-field only on the browser side
+  (`#settings` `novalidate`, no `required`, no `reportValidity()`); backend completeness and
+  named required-field validation (including `base_url`/`model_id`/`voice_id`/Authorization) are
+  intentionally unchanged. The test-record scratch/load configs are heap-owned to avoid the
+  observed post-save `SW_CPU_RESET` stack overflow on the 12 KiB HTTP task stack.
 - **Limits.** NETWORK-HIL remains **PARTIAL**: Android/iOS/Windows captive prompts, full-service
   save to `complete:true`, reboot persistence of services, mDNS collision and BOOT30 factory
   reset are **NOT MEASURED**; `appcfg` is staged Wi-Fi-only (`complete:false`, service endpoints
   empty) and no test-prompt pipeline was re-recorded on this image. ACOUSTIC remains
   **NOT EXECUTED**. The host's only Wi-Fi adapter stays on `bride`; it is never associated with
-  `yankivo-setup`.
+  `yankivo-setup`. Bounded live COM7 HTTP checks on the `332c19f-dirty` image (`0xfb720`) saved,
+  read, updated and cleared LLM/TTS/STT test records including HTTP `http://192.168.2.10:2099/v1`,
+  rejected trailing slash `/v1/` with `invalid_base_url`, confirmed zero portal `required`
+  attributes / `novalidate` / no `id="insecure"` or `allow_insecure_http`, and showed no
+  reset/panic after the heap-owned scratch/load fix; this is bounded API/asset evidence, not H2a
+  or H4 closure. The browser-side mandatory removal does not relax backend completeness/required
+  schema validation, and canonical HTTPS-only text remains the baseline authority where it
+  conflicts with the supplement's operator correction.

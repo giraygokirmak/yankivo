@@ -30,8 +30,11 @@ Historical test requirements and evidence are not rewritten into passes.
   **`Authorization: value`** input; test records (`llmtest`/`ttstest`/`stttest`) keep their
   historical JSON header arrays, with the UI entering Authorization only through the dedicated
   field and rejecting it in custom-header rows.
-  Base schemes are HTTPS by default or HTTP only when `wifi.allow_insecure_http=true`. Hosts are
-  DNS/IPv4 with optional port; path exactly `/v1`, no userinfo/query/fragment/control/percent tricks.
+  Base schemes are `https://` or `http://` regardless of the legacy
+  `wifi.allow_insecure_http` value (operator correction, 2026-12-19: HTTP service URLs must save
+  without requiring or displaying a separate permission checkbox; the legacy field stays in
+  schema-4/NVS as an ignored compatibility value). Hosts are DNS/IPv4 with optional port; path
+  exactly `/v1`, no userinfo/query/fragment/control/percent tricks.
 - HTTP upstream is a development choice, not TLS bypass. Official ESP-IDF HTTPS uses
   `esp_crt_bundle_attach` certificate validation; certificate-verification skipping is forbidden.
   Actual provider CA-chain verification remains a device/upstream test, not a host-test claim.
@@ -40,6 +43,13 @@ Historical test requirements and evidence are not rewritten into passes.
   blocked. Memory feasibility is measured on firmware build/device, never assumed from host tests.
 - Empty/missing replacement service values retain old secrets; empty Wi-Fi password retains and only
   JSON `null` selects open Wi-Fi. GET exposes presence booleans only, never a secret or masked replica.
+- **Operator correction (2026-12-19): no portal field or checkbox is browser-required.** The main
+  `#settings` form uses `novalidate`, all `required` attributes were removed (including Wi-Fi and
+  STT/LLM/TTS panel fields), and the submit handler no longer calls `reportValidity()`. Each test
+  panel save button posts only its own service record. The backend schema/completeness contract
+  (`appcfg` fields needed for product runtime, test-record endpoint/model/voice/language) is
+  unchanged and still returns named validation errors; browser-side mandatory bubbles no longer
+  intercept saves.
 - Local portal is unauthenticated plain HTTP with embedded HTML only. Other reachable network users
   can read public settings/change device configuration and observe submitted portal credentials. Use
   only a trusted isolated test LAN. Validated settings are written `submitted` → pending meta → active
@@ -126,9 +136,9 @@ Historical test requirements and evidence are not rewritten into passes.
   the prompt returned `"system_prompt":""` in GET. Pipeline end-to-end with the prompt was not
   re-recorded; ACOUSTIC **NOT EXECUTED**.
 - **Service settings inside test panels, dedupe review and first-setup/schema-4 device evidence
-  (2026-12-19; current firmware `de04107-dirty`, `yankivo.bin` `0xfba80` = 1,030,784 bytes,
-  sha256 `de39ce2336eaad60f52e563dfb57b0bff8edd79abe34baf3fb62160ca249ef8c`; prior dedupe image
-  `014097b`/`0xfb6b0` is historical).** The rejected combined `#services` fieldset/legend
+  (2026-12-19; current firmware `332c19f-dirty`, `yankivo.bin` `0xfb720` = 1,029,920 bytes,
+  sha256 `bd60797757577efa67bf3c279b63c3e2c97c3fd86ff693cb0c0115a243be06c5`; prior dedupe/first-setup
+  images `014097b`/`0xfb6b0`, `0xfb6e0` and `de04107-dirty`/`0xfba80` are historical).** The rejected combined `#services` fieldset/legend
   `Hizmet ayarları (STT, LLM, TTS)` and the intermediate standalone `.service-settings`
   fieldsets are gone. STT fields live permanently inside `#stt-test`, LLM fields inside
   `#llm-test`, and TTS fields inside `#tts-test`, with unique IDs and no combined container;
@@ -152,21 +162,27 @@ Historical test requirements and evidence are not rewritten into passes.
   generation: 1`, `STA ready: 192.168.2.117; portal http://192.168.2.117`, `Portal mDNS:
   http://yankivo.local`. NETWORK-HIL partial (host stayed on `bride`, never joined
   `yankivo-setup`): current `GET /api/diagnostics` returned 200 with
-  `firmware_version:"de04107-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
-  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `free_heap:162840`,
-  `portal_asset_bytes:13013`, RSSI -66 dBm; `GET /api/config` returned `schema:4`,
-  `wifi_ready:true`, `complete:false`, no secrets; the three test-config GETs returned 200
-  schema 1 with empty endpoint/model, `language:"tr"`, `system_prompt:""`, `timeout_s:30`,
-  `silence_ms:600`, `headers:[]`, `extras:[]`, `configured:false`. A mocked-fetch
-  headless-Chrome DOM check passed 52/52 assertions; live headless Chrome against the device
-  passed 31/31 checks and showed each service's fields inside its matching test panel and
-  unique, exactly one URL/model/timeout/Authorization label and control per panel, one STT
-  language, one TTS voice, the default 0.6 s silence status text, the panels visible/enabled for
-  the staged record, no combined heading, `#save` before the single bottom `#stt-test`, one
-  `#stt-test`, no old duplicate controls and zero `maxlength`. The device `/` gzip is 13,013
-  bytes (sha256 `85e653be93e12e8e2aaa417e600e5ce3c26ba9f2d0dc9925858133da415fb1ed`),
-  decompressing byte-equal to `portal.html` (50,156 bytes, sha256
-  `01c107c6a0330cbb6419b3121a0c1dcbe8174b15aa64f7a4a5736285398a20d8`). Review boundaries and
+  `firmware_version:"332c19f-dirty"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`,
+  `free_heap:162548-162856`, `portal_asset_bytes:12962`, RSSI -66 dBm; `GET /api/config`
+  returned `schema:4`, `wifi_ready:true`, `complete:false`, no secrets; the three test-config
+  GETs returned 200 schema 1 with empty endpoint/model, `language:"tr"`, `system_prompt:""`,
+  `timeout_s:30`, `silence_ms:600`, `headers:[]`, `extras:[]`, `configured:false`. Live COM7
+  POST/GET/update/DELETE checks for LLM/TTS/STT test records all returned 200 (HTTP
+  `http://192.168.2.10:2099/v1` saved; trailing slash returned 400 `invalid_base_url`; update
+  applied `auto2`/45 s; DELETE cleared to `configured:false`) with no reset or panic after the
+  test-record scratch/load objects were heap-allocated off the 12 KiB HTTP task stack. A
+  mocked-fetch headless-Chrome DOM check passed 52/52 assertions; live headless Chrome against
+  the device passed 31/31 checks on the prior asset and showed each service's fields inside its
+  matching test panel and unique, exactly one URL/model/timeout/Authorization label and control
+  per panel, one STT language, one TTS voice, the default 0.6 s silence status text, the panels
+  visible/enabled for the staged record, no combined heading, `#save` before the single bottom
+  `#stt-test`, one `#stt-test`, no old duplicate controls and zero `maxlength`. The device `/`
+  gzip is 12,962 bytes (sha256
+  `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`), decompressing byte-equal
+  to `portal.html` (49,988 bytes, sha256
+  `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`, zero `required`,
+  `#settings novalidate`, no `id="insecure"`/`allow_insecure_http` markup). Review boundaries and
   findings: the canonical `appcfg` §4.5 strict `headers_json` grammar differs from the
   implemented public `appcfg` contract (`authorization_header` line strings and
   `headers_configured` booleans); the test-record backend API still accepts `Authorization` in

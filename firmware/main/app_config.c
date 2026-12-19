@@ -455,13 +455,14 @@ bool ykv_config_valid_base_url(const char *base_url, bool allow_insecure_http)
     static const char http[] = "http://";
     const char *prefix;
     size_t prefix_length;
+    (void)allow_insecure_http;
     if (base_url == NULL) {
         return false;
     }
     if (memcmp(base_url, https, sizeof(https) - 1U) == 0) {
         prefix = https;
         prefix_length = sizeof(https) - 1U;
-    } else if (allow_insecure_http && memcmp(base_url, http, sizeof(http) - 1U) == 0) {
+    } else if (memcmp(base_url, http, sizeof(http) - 1U) == 0) {
         prefix = http;
         prefix_length = sizeof(http) - 1U;
     } else {
