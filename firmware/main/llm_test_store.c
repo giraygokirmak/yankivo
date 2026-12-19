@@ -5,8 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef YKV_HOST_NVS_MOCK
+#include "nvs_mock.h"
+#else
 #include "nvs.h"
 #include "nvs_flash.h"
+#endif
 
 static void wipe(void *memory, size_t length)
 {
@@ -16,11 +20,15 @@ static void wipe(void *memory, size_t length)
 
 static esp_err_t open_store(nvs_handle_t *handle, nvs_open_mode_t mode)
 {
-    esp_err_t result = nvs_flash_init();
+    esp_err_t result = nvs_flash_init_partition(YKV_LLM_TEST_STORE_PARTITION);
     if (result == ESP_ERR_NVS_NO_FREE_PAGES || result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         return result;
     }
-    if (result == ESP_OK) result = nvs_open(YKV_CONFIG_STORE_NAMESPACE, mode, handle);
+    if (result == ESP_OK) {
+        result = nvs_open_from_partition(YKV_LLM_TEST_STORE_PARTITION,
+                                         YKV_LLM_TEST_STORE_NAMESPACE,
+                                         mode, handle);
+    }
     return result;
 }
 
@@ -180,4 +188,16 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save(
 ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error)
 {
     return ykv_llm_test_store_clear_key(YKV_LLM_TEST_STORE_KEY, error);
+}
+
+ykv_llm_test_store_status_t ykv_llm_test_store_erase_all(const char **error)
+{
+    if (error != NULL) *error = NULL;
+    const esp_err_t result =
+        nvs_flash_erase_partition(YKV_LLM_TEST_STORE_PARTITION);
+    if (result != ESP_OK) {
+        if (error != NULL) *error = "store_erase";
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    return YKV_LLM_TEST_STORE_OK;
 }

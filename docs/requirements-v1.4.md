@@ -211,8 +211,9 @@ There are no `llm.max_chars` or `tts.max_chars` fields in schema 4. Text limits 
 only from device memory, HTTP, NVS and heap budgets, not from arbitrary character counts:
 system prompt, transcript, answer and TTS input have no fixed character cap. Persisted optional
 test records (`llmtest`/`ttstest`/`stttest`) are bounded by the NVS/JSON budget
-(`YKV_LLM_TEST_JSON_MAX` = 12 KiB, three 4 KiB NVS pages), prompt/config POST bodies by
-`YKV_LLM_TEST_REQUEST_BODY_MAX` = 16 KiB, LLM/TTS/STT responses/requests by
+(`YKV_LLM_TEST_JSON_MAX` = 24 KiB in the dedicated 64-page `nvs_test` partition, namespace
+`testcfg`), prompt/config POST bodies by `YKV_LLM_TEST_REQUEST_BODY_MAX` = 24 KiB,
+LLM/TTS/STT responses/requests by
 `YKV_HTTP_RESPONSE_MAX` (16 KiB) or the measured heap budget, and TTS input is spoken in
 sentence/word-boundary ~180-scalar provider pieces with no piece-count cap.
 
@@ -356,8 +357,9 @@ sized dynamically per request from the actual content length plus the JSON envel
 allocation/heap budget are rejected rather than truncated into JSON; ordinary UTF-8 is preserved and
 only required control/quote/backslash characters are escaped. The saved system prompt and the
 current transcript are bounded only by their storage/request/heap budget (system prompt persisted
-inside the 12 KiB NVS/JSON `llmtest` budget; request bodies at most 16 KiB by
-`YKV_LLM_TEST_REQUEST_BODY_MAX`). H2c must still measure actual allocations and headroom.
+inside the 24 KiB NVS/JSON `llmtest` budget in the dedicated `nvs_test` partition; request bodies
+at most 24 KiB by `YKV_LLM_TEST_REQUEST_BODY_MAX`). H2c must still measure actual allocations and
+headroom.
 
 A success response must have JSON Content-Type (`application/json` with optional parameters or a
 standards-compliant structured `+json` type), a top-level object with exactly a one-element `choices`

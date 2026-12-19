@@ -19,7 +19,7 @@
 #define MOCK_URL_MAX 256U
 #define MOCK_HEADERS_MAX 12U
 #define MOCK_VALUE_MAX 160U
-#define MOCK_BODY_MAX 16384U
+#define MOCK_BODY_MAX 32768U
 
 typedef struct {
     char name[48];
@@ -565,18 +565,20 @@ static void test_llm_extra_fields_in_body(void)
         "{\"role\":\"user\",\"content\":\"Merhaba\"}]"));
     TEST_ASSERT_NOT_NULL(strstr(system_body, "\"user\":\"yankivo/esp32/main\""));
 
-    /* A long system prompt and long user prompt (well over the old 2048 cap)
-     * must both round-trip into the request body. */
-    char *long_system = (char *)malloc(4097U);
-    char *long_user = (char *)malloc(2049U);
+    /* An 18,606-character system prompt and a long user prompt must both
+     * round-trip into the complete mocked request body. */
+    const size_t long_system_length = 18606U;
+    const size_t long_user_length = 2048U;
+    char *long_system = (char *)malloc(long_system_length + 1U);
+    char *long_user = (char *)malloc(long_user_length + 1U);
     TEST_ASSERT_NOT_NULL(long_system);
     TEST_ASSERT_NOT_NULL(long_user);
-    memset(long_system, 'S', 4096U);
-    long_system[4096] = '\0';
-    memset(long_user, 'u', 2048U);
-    long_user[2048] = '\0';
+    memset(long_system, 'S', long_system_length);
+    long_system[long_system_length] = '\0';
+    memset(long_user, 'u', long_user_length);
+    long_user[long_user_length] = '\0';
     TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, long_system));
-    static char big_body[16384];
+    static char big_body[MOCK_BODY_MAX];
     s_client.response = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
     s_client.response_length = strlen(s_client.response);
     s_client.body_written = 0U;
@@ -585,12 +587,15 @@ static void test_llm_extra_fields_in_body(void)
     TEST_ASSERT_EQUAL_INT(ESP_OK,
         ykv_llm_test_chat(&config, true, long_user, answer, sizeof(answer), &status));
     TEST_ASSERT_EQUAL_STRING("ok", answer);
+    TEST_ASSERT_EQUAL_UINT(s_client.written, (size_t)s_client.open_length);
+    TEST_ASSERT_EQUAL_UINT(s_client.written, s_client.body_written);
     TEST_ASSERT_TRUE((size_t)s_client.body_written < sizeof(big_body));
     memcpy(big_body, s_client.body, (size_t)s_client.body_written);
     big_body[s_client.body_written] = '\0';
     TEST_ASSERT_NOT_NULL(strstr(big_body, "\"role\":\"system\""));
     TEST_ASSERT_NOT_NULL(strstr(big_body, long_system));
     TEST_ASSERT_NOT_NULL(strstr(big_body, long_user));
+    TEST_ASSERT_TRUE(strlen(big_body) > long_system_length + long_user_length);
     free(long_system);
     free(long_user);
     ykv_llm_test_wipe(&config);

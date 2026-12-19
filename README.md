@@ -144,12 +144,13 @@ unverified hardware-success claims.
   gönderilmez)` textarea (`#llm-system`, no `maxlength`). The value is stored in the `llmtest`
   NVS record under `system_prompt`, returned by `GET /api/llm-test/config` (it is not a secret)
   and validated as strict UTF-8 with only TAB/LF/CR as C0 controls (DEL rejected). There is no
-  fixed character cap: persistence is bounded only by the `llmtest` JSON/NVS budget (3 NVS pages
-  = 12 KiB) and prompt request bodies by the 16 KiB HTTP/body budget plus available heap. When
+  fixed character cap: persistence is bounded only by the `llmtest` 24 KiB JSON/NVS budget in the
+  dedicated `nvs_test` partition and prompt request bodies by the 24 KiB HTTP/body budget plus
+  available heap. When
   non-empty it is sent as the leading `{"role":"system","content":...}` message in every LLM
   request: the panel request, the device STT->LLM->TTS pipeline (user content stays the unchanged
   STT transcript) and the product `turn.c` path (`ykv_direct_chat`); an empty value sends no
-  system message. Host `ctest` 9/9 PASS (system prompt apply/round-trip/encode/public/reject,
+  system message. Host `ctest` 10/10 PASS (system prompt apply/round-trip/encode/public/reject,
   exact request-body order, panel HTML ids). Device checks (firmware `b1a2179-dirty`, real LLM):
   saving the prompt returned `saved:true` and GET echoed it; a panel request returned HTTP 200
   with `[SYS]` at the start of the answer, proving the system message reached the model; the
@@ -162,8 +163,10 @@ unverified hardware-success claims.
   `tts.max_chars`/`llm.max_chars` fields are gone, `#llm-system`/`#llm-input`/`#tts-input` have no
   `maxlength`, and answer, transcript, TTS input, system prompt and pipeline/status text are not
   capped by fixed character counts. Limits now derive only from memory/NVS/HTTP budgets: one
-  `llmtest`/`ttstest`/`stttest` record fits the 12 KiB NVS JSON budget, prompt/config POST bodies
-  are limited to 16 KiB by the HTTP/heap budget, responses by `YKV_HTTP_RESPONSE_MAX` (16 KiB),
+  `llmtest`/`ttstest`/`stttest` record fits the 24 KiB JSON budget in the dedicated 64-page
+  `nvs_test` partition (`testcfg` namespace; factory reset erases it, old `appcfg` test records are
+  not migrated), prompt/config POST bodies are limited to 24 KiB by the HTTP/heap budget,
+  responses by `YKV_HTTP_RESPONSE_MAX` (16 KiB),
   STT/TTS requests are sized dynamically from the heap, and TTS input is spoken in
   sentence/word-boundary ~180-scalar provider pieces with no piece-count cap. `appcfg` is schema 4;
   older/unknown schemas never load, are never migrated and their secrets are never reused. An
@@ -212,7 +215,7 @@ unverified hardware-success claims.
   `969a210a8720213556556880f67f485748f5b6c65e4349a8820caf9ec693cf81`, zero `maxlength`); the
   embedded build/device gzip asset is 12,962 bytes (sha256
   `29d37adf524057c0639ee7dc61523eec1bad313133b833acc0479bb5f1be32da`) and serves byte-equal.
-  Host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW reported
+  Host `ctest` 10/10 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW reported
   `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). A mocked-fetch headless-Chrome
   DOM check passed 52/52 assertions (HOST-UNIT/DOM only). Firmware rebuilt to `yankivo.bin`
   `0xfb720` (1,029,920 bytes, sha256
@@ -261,7 +264,7 @@ unverified hardware-success claims.
   `wifi.allow_insecure_http` NVS value; that field is retained in schema-4/NVS for compatibility
   but is no longer displayed or edited by the portal. The test-config parse/load objects are
   heap-owned to stay off the 12 KiB HTTP task stack, fixing the post-save `SW_CPU_RESET` panic
-  observed while loading `llmtest`/`ttstest`/`stttest`. Host `ctest` 9/9 PASS (HOST-UNIT,
+  observed while loading `llmtest`/`ttstest`/`stttest`. Host `ctest` 10/10 PASS (HOST-UNIT,
   unsanitized MinGW GCC 16.2.0) and live COM7 HTTP save/get/update/delete verification are
   recorded in `docs/requirements-traceability.md`; backend completeness/required schema checks
   are unchanged.

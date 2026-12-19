@@ -89,7 +89,7 @@ Historical test requirements and evidence are not rewritten into passes.
 - The incremental decoder accepts streaming headers with `0xFFFFFFFF` RIFF/data sizes up to EOF
   (`ykv_wav_stream_init_unknown`); the whole-buffer parser remains strict. Headers and secrets are
   never logged; the chain logs stage, status, byte and sample counts only.
-- Evidence categories stay separate: host `ctest` 9/9 PASS and the firmware build are HOST-UNIT /
+- Evidence categories stay separate: host `ctest` 10/10 PASS and the firmware build are HOST-UNIT /
   build evidence; the recorded run (real STT panel capture, temporary local mock LLM, real TTS,
   Voice HAT playback `dma_ovf=0 result=0`) is SERIAL-HIL and REAL-UPSTREAM for TTS only. Real
   spoken end-to-end with the real LLM, and any listening test (ACOUSTIC), are **NOT EXECUTED**.
@@ -109,10 +109,13 @@ Historical test requirements and evidence are not rewritten into passes.
   UTF-8, C0 controls only TAB/LF/CR, DEL rejected). `POST /api/llm-test/config` accepts it
   (omitting retains, `""` clears, duplicates rejected, non-string rejected), `GET` returns it
   (not a secret) and NVS encode/decode round-trips it. Persistence is bounded only by the NVS/JSON
-  budget `YKV_LLM_TEST_JSON_MAX` = 12 KiB (3 NVS pages); the secret-free GET view allows
-  `YKV_LLM_TEST_PUBLIC_JSON_MAX` = 12.25 KiB, and prompt request bodies are bounded by
-  `YKV_LLM_TEST_REQUEST_BODY_MAX` = 16 KiB (HTTP/heap budget). Outgoing LLM/TTS request buffers
-  are sized dynamically per request (`ykv_json_llm_request_size`/`ykv_json_tts_request_size`).
+  budget `YKV_LLM_TEST_JSON_MAX` = 24 KiB in the dedicated `nvs_test`/`testcfg` partition
+  (64 NVS pages = 256 KiB; pre-update `appcfg` test records are not migrated and BOOT factory reset
+  erases `nvs_test` via `nvs_flash_erase_partition`); the secret-free GET view allows
+  `YKV_LLM_TEST_PUBLIC_JSON_MAX` = 24 KiB + 256 bytes, and prompt/config request bodies are
+  bounded by `YKV_LLM_TEST_REQUEST_BODY_MAX` = 24 KiB (HTTP/heap budget). Outgoing LLM/TTS request
+  buffers are sized dynamically per request
+  (`ykv_json_llm_request_size`/`ykv_json_tts_request_size`).
 - `ykv_json_write_llm_request()` now takes an optional system prompt and emits the system-role
   message before the single user message when non-empty; empty/NULL keeps the previous body
   byte-for-byte. `ykv_llm_test_chat()` (panel request and device STT->LLM->TTS pipeline) and
@@ -129,7 +132,7 @@ Historical test requirements and evidence are not rewritten into passes.
   transcript buffers are heap-owned and bounded only by `YKV_HTTP_RESPONSE_MAX` (16 KiB), and
   JSON/STT/TTS request/response writers no longer enforce character caps. TTS provider input is
   split at sentence/word boundaries (~180 Unicode scalars) with no piece-count cap.
-- Evidence: host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0), firmware build
+- Evidence: host `ctest` 10/10 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0), firmware build
   (historically `yankivo.bin` `0xfb6b0` = 1,029,808 bytes at `014097b`) and COM7 flash. Device
   (real LLM): `POST /api/llm-test/config` with a system prompt -> `saved:true`, GET echoed it; a
   panel request returned HTTP 200 with the prompt marker at the start of the answer; clearing
@@ -192,3 +195,26 @@ Historical test requirements and evidence are not rewritten into passes.
   historical stored test timeouts above 120 s are displayed/saved clamped to 120 s. Limits:
   full-service save, captive prompts, BOOT30, mDNS collision and physical power-loss are NOT
   MEASURED; appcfg remains Wi-Fi-only staged (`complete:false`); ACOUSTIC **NOT EXECUTED**.
+- **Long system prompt storage and save fix (2026-12-19).** An 18,606-character `system_prompt`
+  previously failed with HTTP 413 `body: too_large` because the one-record test budget was 12 KiB
+  in the 24 KiB shared `nvs` partition. The test records (`llmtest`/`ttstest`/`stttest`) now live
+  in a dedicated `nvs_test` partition (`0x1C0000`/`0x40000`, 256 KiB = 64 NVS pages), namespace
+  `testcfg`; the layout is `factory` `0x10000`/`0x190000`, `model` `0x1A0000`/`0x20000`,
+  `nvs_test` `0x1C0000`/`0x40000` and requires a full-layout flash. `YKV_LLM_TEST_JSON_MAX`,
+  `YKV_LLM_TEST_REQUEST_BODY_MAX` and the panel config POST ceiling are 24 KiB;
+  `YKV_LLM_TEST_PUBLIC_JSON_MAX` is 24 KiB + 256 bytes and GET sizing is dynamic. There is still
+  no fixed prompt character cap. Test-record scratch/load objects remain heap-owned off the
+  12 KiB HTTP task stack. Host evidence: 10/10 CTest targets PASS including `llm_test_store_mock`
+  (dedicated partition load/save/clear, 18,606-character round-trip, oversized rejection keeping
+  the committed record, `appcfg` isolation, erase-all failure, factory-reset clear order, post-
+  erase reuse) and exact-budget/18,606-character cases in `llm_test_config` and
+  `llm_client_transport` (mocked 24 KiB request body). Board rebuild succeeded (`yankivo.bin`
+  `0xfb810` = 1,030,160 bytes, sha256
+  `04ea1b3c76da7fb5f2490faa530e380a8a55b1a95228555f304872d8e29a51b4`, 37% free in the
+  `0x190000` app slot), and a full-layout COM7 flash of bootloader, partition table, app and
+  `srmodels.bin` booted the new layout. Live COM7 evidence (`27fb278-dirty`): diagnostics
+  `sta_connected:true`, `generation:1`, `portal_asset_bytes:12962`, `free_heap:144264-163104`;
+  portal gzip 12,962 bytes and UTF-8 49,988 bytes with matching hashes, zero `required`;
+  LLM/TTS/STT config saves/GET/update/delete 200 (trailing-slash rejected 400 `invalid_base_url`); an
+  18,606-character `system_prompt` POST returned 200 `{"saved":true}`, GET returned
+  `chars=18606 equal=True`, DELETE cleared to `configured:false`, and no reset/panic occurred.

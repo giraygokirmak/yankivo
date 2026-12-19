@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "board.h"
 #include "config_store.h"
+#include "llm_test_store.h"
 #include "portal_server.h"
 #include "turn.h"
 #include "uart_bridge.h"
@@ -202,6 +203,7 @@ void app_main(void)
         }
         if (g_factory_pending && !board_is_boot_pressed()) {
             (void)ykv_config_store_clear(NULL);
+            (void)ykv_llm_test_store_erase_all(NULL);
             (void)board_set_amplifier(false);
             esp_restart();
         }

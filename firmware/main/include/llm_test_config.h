@@ -2,8 +2,9 @@
 #define YANKIVO_LLM_TEST_CONFIG_H
 
 /* Device-persisted LLM test-panel endpoint. The record is stored as JSON in
- * plaintext NVS (explicitly accepted for the trusted LAN); GET exposes header
- * names only and never returns a header value. */
+ * the dedicated plaintext nvs_test partition (explicitly accepted for the
+ * trusted LAN); GET exposes header names only and never returns a header
+ * value. */
 
 #include "app_config.h"
 #include <stdbool.h>
@@ -15,6 +16,8 @@ extern "C" {
 #endif
 
 #define YKV_LLM_TEST_SCHEMA_VERSION 1U
+#define YKV_LLM_TEST_STORE_PARTITION "nvs_test"
+#define YKV_LLM_TEST_STORE_NAMESPACE "testcfg"
 #define YKV_LLM_TEST_STORE_KEY "llmtest"
 #define YKV_TTS_TEST_STORE_KEY "ttstest"
 #define YKV_STT_TEST_STORE_KEY "stttest"
@@ -42,25 +45,27 @@ extern "C" {
 #define YKV_LLM_TEST_SILENCE_MIN_MS 300U
 #define YKV_LLM_TEST_SILENCE_MAX_MS 2000U
 #define YKV_LLM_TEST_SILENCE_DEFAULT_MS 600U
-/* NVS storage budget. partitions.csv gives the shared `nvs` partition
- * 0x6000 = 24 KiB = six 4 KiB pages. The main appcfg transaction keeps two
- * active/submitted records plus metadata/attempt markers in the same `appcfg`
- * namespace, so one optional test record is budgeted at three pages (12 KiB).
+/* NVS storage budget. partitions.csv gives the dedicated `nvs_test`
+ * partition 0x40000 = 256 KiB = sixty-four 4 KiB pages. `llmtest`, `ttstest`
+ * and `stttest` share that partition; NVS writes a replacement blob version
+ * before erasing the previous one, so one record is budgeted at at most 24 KiB
+ * (six data pages plus the blob-index page). Three max-sized records plus one
+ * replacement version need at most 28 pages, leaving ample room in the
+ * shared partition for namespace entries and NVS's reserved free page.
  * There is no separate character limit on system_prompt or the user message:
- * a saved system prompt is bounded only by the JSON/NVS budget and request
+ * a saved system prompt is bounded only by this JSON/NVS budget and request
  * text by the available heap budget at request time. */
 #define YKV_LLM_TEST_NVS_PAGE_SIZE 4096U
-#define YKV_LLM_TEST_NVS_BUDGET_PAGES 3U
-#define YKV_LLM_TEST_JSON_MAX (YKV_LLM_TEST_NVS_PAGE_SIZE * YKV_LLM_TEST_NVS_BUDGET_PAGES)
+#define YKV_LLM_TEST_JSON_MAX (24U * 1024U)
 /* Public/GET view omits header values and adds the configured flag; allow the
  * small representation overhead beyond the stored-record budget. */
 #define YKV_LLM_TEST_PUBLIC_JSON_MAX (YKV_LLM_TEST_JSON_MAX + 256U)
 /* Prompt request body budget for POST /api/llm-test/request and
- * /api/tts-test/request. The request body is copied once and the decoded prompt
- * once more; 16 KiB keeps both plus the outgoing request buffer inside the
- * ~150 KiB free heap of the board. There is no character-count limit below
- * this memory budget. */
-#define YKV_LLM_TEST_REQUEST_BODY_MAX (16U * 1024U)
+ * /api/tts-test/request, and the panel config POST ceiling. The request body is
+ * copied once and the decoded prompt once more; 24 KiB keeps both plus the
+ * outgoing request buffer inside the free heap observed on the board. There is
+ * no character-count limit below this memory budget. */
+#define YKV_LLM_TEST_REQUEST_BODY_MAX (24U * 1024U)
 
 typedef struct {
     char name[YKV_LLM_TEST_HEADER_NAME_MAX + 1U];

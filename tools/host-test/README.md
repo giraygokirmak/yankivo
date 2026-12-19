@@ -4,10 +4,9 @@ These are **HOST-UNIT / synthetic development** tests. They use no microphone,
 speaker, COM port, upstream provider, or hardware flash. They are not
 SERIAL-HIL, ACOUSTIC, H1/H1b, physical power-cut, or end-to-end acceptance.
 
-The recommended Windows runner is `Z:\yankivo-work\run_host_tests.py`. It
-copies the firmware and test inputs to a frozen `Z:` tree, records SHA-256 for
-every copied input, and checks that both the originals and copies still match
-before and after configuration, compilation, and CTest. The production
+There is no checked-in runner script (`run_host_tests.py` is not present in
+this repository). Configure the host build from a frozen source tree as shown
+below; the tree records and verifies input hashes. The production
 `read_response()` function is extracted verbatim for the bounded-reader test;
 its function rename is asserted. A missing compiler or runtime is an error,
 not a successful test.
@@ -29,12 +28,20 @@ not a successful test.
   `ykv_stt_test_transcribe()` against a mocked `esp_http_client`. It asserts the
   multipart `Content-Type`/JSON `Accept` header values (the pair that was once
   swapped), the streamed body length from the WAV reader, upstream status
-  mapping and audio-read failure handling. No socket, TLS session or provider
-  is contacted.
+  mapping, audio-read failure handling and an 18,606-character system prompt
+  with a 2,048-character user prompt in the mocked LLM request body. No socket,
+  TLS session or provider is contacted.
 - `test_config_store_esp.c`: explicitly mocked NVS sequencing, corruption
-  rejection, I/O failure rollback, and opening/clearing. This does not prove
-  physical power-cut atomicity and never auto-erases NVS.
+  rejection, I/O failure rollback, and opening/clearing, using the shared
+  `nvs_mock.c` partition-aware mock. This does not prove physical power-cut
+  atomicity and never auto-erases NVS.
+- `test_llm_test_store.c` (`llm_test_store_mock`): dedicated `nvs_test`/`testcfg`
+  keyed store coverage for `llmtest`/`ttstest`/`stttest`, 18,606-character
+  system-prompt round-trip, oversized-record rejection preserving the committed
+  record, `erase_all()` failure handling, `appcfg` isolation, BOOT factory-reset
+  clear ordering and post-erase reuse; it links the same `nvs_mock.c`.
 
+Coverage totals 10/10 CTest targets (including `llm_test_store_mock`).
 Compile warnings are errors (`-Wall -Wextra -Wpedantic -Werror` on GCC/Clang).
 `YKV_HOST_SANITIZERS=ON` requires an instrumented executable that compiles,
 links and runs. MinGW availability alone does not establish ASan/UBSan

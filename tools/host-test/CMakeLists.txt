@@ -210,6 +210,7 @@ if(YKV_NVS_MOCK_TEST)
     endif()
     add_executable(test_config_store_esp
         "${TEST_SOURCE_DIR}/test_config_store_esp.c"
+        "${TEST_SOURCE_DIR}/nvs_mock.c"
         "${FROZEN_FIRMWARE_DIR}/config_store_esp.c"
         "${FROZEN_FIRMWARE_DIR}/config_store.c"
         "${UNITY_DIR}/unity.c"
@@ -237,4 +238,38 @@ if(YKV_NVS_MOCK_TEST)
     ykv_test_options(test_config_store_esp)
     target_link_libraries(test_config_store_esp PRIVATE app_config_host)
     add_test(NAME config_store_esp_mock COMMAND test_config_store_esp)
+
+    add_executable(test_llm_test_store
+        "${TEST_SOURCE_DIR}/test_llm_test_store.c"
+        "${TEST_SOURCE_DIR}/nvs_mock.c"
+        "${FROZEN_FIRMWARE_DIR}/llm_test_store.c"
+        "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
+        "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+        "${FROZEN_FIRMWARE_DIR}/text_speech.c"
+        "${FROZEN_FIRMWARE_DIR}/config_store_esp.c"
+        "${FROZEN_FIRMWARE_DIR}/config_store.c"
+        "${CJSON_SOURCE}"
+        "${UNITY_DIR}/unity.c"
+    )
+    target_compile_definitions(test_llm_test_store PRIVATE YKV_HOST_NVS_MOCK=1)
+    target_include_directories(test_llm_test_store BEFORE PRIVATE "${TEST_SOURCE_DIR}")
+    target_include_directories(test_llm_test_store PRIVATE
+        "${FROZEN_FIRMWARE_DIR}/include"
+        "${IDF_PATH}/components/json/cJSON"
+        "${UNITY_DIR}"
+        "${TEST_SOURCE_DIR}"
+        "${IDF_PATH}/components/esp_common/include"
+        "${IDF_PATH}/components/spi_flash/include"
+        "${IDF_PATH}/components/hal/include"
+        "${IDF_PATH}/components/soc/include"
+        "${IDF_PATH}/components/soc/esp32/include"
+        "${IDF_PATH}/components/esp_hw_support/include"
+        "${IDF_PATH}/components/esp_rom/include"
+        "${IDF_PATH}/components/freertos/FreeRTOS-Kernel/include"
+        "${IDF_PATH}/components/freertos/esp_additions/include"
+        "${IDF_PATH}/components/esp_partition/include"
+    )
+    ykv_test_options(test_llm_test_store)
+    target_link_libraries(test_llm_test_store PRIVATE app_config_host)
+    add_test(NAME llm_test_store_mock COMMAND test_llm_test_store)
 endif()

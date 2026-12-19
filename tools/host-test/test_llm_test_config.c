@@ -10,6 +10,13 @@
 void setUp(void) {}
 void tearDown(void) {}
 
+static char *alloc_buffer(size_t size)
+{
+    char *buffer = (char *)malloc(size);
+    TEST_ASSERT_NOT_NULL(buffer);
+    return buffer;
+}
+
 static ykv_config_input_status_t apply_ok(const ykv_llm_test_config_t *current,
                                           const char *body, bool allow,
                                           ykv_llm_test_config_t *candidate)
@@ -51,9 +58,9 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_STRING("Bearer llm-test-canary-9",
                              candidate.headers[0].value);
 
-    char public_json[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    char *public_json = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&candidate, public_json,
-                                              sizeof(public_json)));
+                                              YKV_LLM_TEST_PUBLIC_JSON_MAX));
     TEST_ASSERT_NULL(strstr(public_json, "canary"));
     TEST_ASSERT_NULL(strstr(public_json, "trace-1"));
     TEST_ASSERT_NOT_NULL(strstr(public_json, "\"Authorization\""));
@@ -71,9 +78,11 @@ static void test_defaults_and_apply_public_json(void)
                                                    public_size - 1U));
     }
     free(exact_public);
+    free(public_json);
 
-    char stored[YKV_LLM_TEST_JSON_MAX];
-    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&candidate, stored, sizeof(stored)));
+    char *stored = alloc_buffer(YKV_LLM_TEST_JSON_MAX);
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&candidate, stored,
+                                              YKV_LLM_TEST_JSON_MAX));
     TEST_ASSERT_NOT_NULL(strstr(stored, "llm-test-canary-9"));
     ykv_llm_test_config_t restored;
     ykv_llm_test_defaults(&restored);
@@ -82,6 +91,7 @@ static void test_defaults_and_apply_public_json(void)
         ykv_llm_test_apply_json(&restored, stored, strlen(stored), true,
                                 &restored, &error));
     TEST_ASSERT_EQUAL_STRING("Bearer llm-test-canary-9", restored.headers[0].value);
+    free(stored);
 
     /* Empty value retains the same saved header; omitting headers clears none
      * only if the array is omitted, while an empty array removes all headers. */
@@ -128,12 +138,13 @@ static void test_defaults_and_apply_public_json(void)
                           apply_ok(&current, tts_body, false, &tts));
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts, false));
     TEST_ASSERT_EQUAL_STRING("alloy", tts.voice_id);
-    char tts_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    char *tts_public = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&tts, tts_public,
-                                              sizeof(tts_public)));
+                                              YKV_LLM_TEST_PUBLIC_JSON_MAX));
     TEST_ASSERT_NULL(strstr(tts_public, "tts-canary-7"));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"voice_id\":\"alloy\""));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"Authorization\""));
+    free(tts_public);
 
     /* STT reuses the record with a visible language and hides secrets too. */
     const char *stt_body =
@@ -148,16 +159,17 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_STRING("en", stt.language);
     TEST_ASSERT_EQUAL_UINT16(450U, stt.silence_ms);
     TEST_ASSERT_EQUAL_UINT16(450U, ykv_llm_test_silence_ms(&stt));
-    char stt_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    char *stt_public = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&stt, stt_public,
-                                              sizeof(stt_public)));
+                                              YKV_LLM_TEST_PUBLIC_JSON_MAX));
     TEST_ASSERT_NULL(strstr(stt_public, "stt-canary-3"));
     TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"language\":\"en\""));
     TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"silence_ms\":450"));
     TEST_ASSERT_NOT_NULL(strstr(stt_public, "\"Authorization\""));
-    char stt_stored[YKV_LLM_TEST_JSON_MAX];
+    free(stt_public);
+    char *stt_stored = alloc_buffer(YKV_LLM_TEST_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&stt, stt_stored,
-                                              sizeof(stt_stored)));
+                                              YKV_LLM_TEST_JSON_MAX));
     TEST_ASSERT_NOT_NULL(strstr(stt_stored, "stt-canary-3"));
     TEST_ASSERT_NOT_NULL(strstr(stt_stored, "\"language\":\"en\""));
     ykv_llm_test_config_t stt_restored;
@@ -170,6 +182,7 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_STRING("Bearer stt-canary-3",
                              stt_restored.headers[0].value);
     TEST_ASSERT_EQUAL_UINT16(450U, stt_restored.silence_ms);
+    free(stt_stored);
 
     /* Stored silence values outside the range fall back to the shipped
      * default instead of ending the capture on the first block. */
@@ -208,15 +221,16 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_UINT8(YKV_LLM_TEST_EXTRA_JSON, with_extras.extras[3].type);
     TEST_ASSERT_TRUE(ykv_llm_test_extras_valid(&with_extras));
     TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&with_extras, false));
-    char extras_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    char *extras_public = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&with_extras, extras_public,
-                                              sizeof(extras_public)));
+                                              YKV_LLM_TEST_PUBLIC_JSON_MAX));
     TEST_ASSERT_NOT_NULL(strstr(extras_public, "\"name\":\"user\""));
     TEST_ASSERT_NOT_NULL(strstr(extras_public, "\"type\":\"number\""));
     TEST_ASSERT_NOT_NULL(strstr(extras_public, "\"value\":\"900\""));
-    char extras_stored[YKV_LLM_TEST_JSON_MAX];
+    free(extras_public);
+    char *extras_stored = alloc_buffer(YKV_LLM_TEST_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&with_extras, extras_stored,
-                                              sizeof(extras_stored)));
+                                              YKV_LLM_TEST_JSON_MAX));
     ykv_llm_test_config_t extras_restored;
     ykv_llm_test_defaults(&extras_restored);
     ykv_config_input_error_t extras_error = {0};
@@ -233,6 +247,7 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
         apply_ok(&with_extras, "{\"extras\":[]}", false, &extras_restored));
     TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)extras_restored.extra_count);
+    free(extras_stored);
 
     /* Panel/POST timeout contract is 1..120 s, default 30 s, matching
      * schema-4 appcfg; the stored record validator still accepts up to 600 s
@@ -269,14 +284,15 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_UINT32((uint32_t)strlen(with_system.system_prompt),
                              (uint32_t)with_system.system_prompt_length);
     TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&with_system, false));
-    char system_public[YKV_LLM_TEST_PUBLIC_JSON_MAX];
+    char *system_public = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&with_system, system_public,
-                                              sizeof(system_public)));
+                                              YKV_LLM_TEST_PUBLIC_JSON_MAX));
     TEST_ASSERT_NOT_NULL(strstr(system_public, "\"system_prompt\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\\nSat\u0131r 2\""));
     TEST_ASSERT_NULL(strstr(system_public, "llm-test-canary-9"));
-    char system_stored[YKV_LLM_TEST_JSON_MAX];
+    free(system_public);
+    char *system_stored = alloc_buffer(YKV_LLM_TEST_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&with_system, system_stored,
-                                              sizeof(system_stored)));
+                                              YKV_LLM_TEST_JSON_MAX));
     TEST_ASSERT_EQUAL_UINT32((uint32_t)strlen(system_stored) + 1U,
                              (uint32_t)ykv_llm_test_json_size(&with_system, false));
     ykv_llm_test_config_t system_restored;
@@ -288,6 +304,7 @@ static void test_defaults_and_apply_public_json(void)
                                 &system_error));
     TEST_ASSERT_EQUAL_STRING(with_system.system_prompt,
                              system_restored.system_prompt);
+    free(system_stored);
     /* Omitting system_prompt keeps it; an empty string clears it. */
     ykv_llm_test_config_t system_kept;
     ykv_llm_test_defaults(&system_kept);
@@ -347,9 +364,54 @@ static void test_defaults_and_apply_public_json(void)
     }
     free(system_max_body);
 
-    /* A long prompt well past the old 2048-character ceiling round-trips and
-     * reaches the request body. */
-    const size_t long_length = 6000U;
+    /* A candidate whose stored JSON exactly fills the NVS budget must be
+     * encodable and restorable; the POST-body budget above is independent. */
+    ykv_llm_test_config_t exact_cfg;
+    ykv_llm_test_defaults(&exact_cfg);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        apply_ok(&tts, "{}", false, &exact_cfg));
+    const size_t exact_base_size = ykv_llm_test_json_size(&exact_cfg, false);
+    TEST_ASSERT_TRUE(exact_base_size > 0U &&
+                     exact_base_size < YKV_LLM_TEST_JSON_MAX);
+    const size_t exact_prompt_length =
+        YKV_LLM_TEST_JSON_MAX - exact_base_size;
+    char *exact_prompt = alloc_buffer(exact_prompt_length + 1U);
+    memset(exact_prompt, 'e', exact_prompt_length);
+    exact_prompt[exact_prompt_length] = '\0';
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&exact_cfg, exact_prompt));
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)YKV_LLM_TEST_JSON_MAX,
+                             (uint32_t)ykv_llm_test_json_size(&exact_cfg,
+                                                             false));
+    char *exact_stored = alloc_buffer(YKV_LLM_TEST_JSON_MAX);
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&exact_cfg, exact_stored,
+                                              YKV_LLM_TEST_JSON_MAX));
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(YKV_LLM_TEST_JSON_MAX - 1U),
+                             (uint32_t)strlen(exact_stored));
+    /* Probe one byte short in a separate buffer: a failed preallocated print
+     * may have written a partial prefix into its output. */
+    char *exact_short = alloc_buffer(YKV_LLM_TEST_JSON_MAX - 1U);
+    TEST_ASSERT_FALSE(ykv_llm_test_encode_json(&exact_cfg, exact_short,
+                                               YKV_LLM_TEST_JSON_MAX - 1U));
+    free(exact_short);
+    ykv_llm_test_config_t exact_restored;
+    ykv_llm_test_defaults(&exact_restored);
+    ykv_config_input_error_t exact_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_stored_json(&exact_restored, exact_stored,
+                                       strlen(exact_stored), true,
+                                       &exact_restored, &exact_error));
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)exact_prompt_length,
+                             (uint32_t)exact_restored.system_prompt_length);
+    TEST_ASSERT_EQUAL_STRING(exact_prompt, exact_restored.system_prompt);
+    ykv_llm_test_wipe(&exact_restored);
+    ykv_llm_test_wipe(&exact_cfg);
+    free(exact_stored);
+    free(exact_prompt);
+
+    /* An 18,606-character prompt (the regression that previously failed panel
+     * save) round-trips through apply, GET/public JSON, stored JSON and the
+     * outgoing LLM request body. */
+    const size_t long_length = 18606U;
     char *long_prompt_text = (char *)malloc(long_length + 1U);
     char *long_prompt_body = (char *)malloc(long_length + 32U);
     TEST_ASSERT_NOT_NULL(long_prompt_text);
@@ -369,6 +431,18 @@ static void test_defaults_and_apply_public_json(void)
                                     &long_cfg, &long_cfg_error));
         TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length,
                                  (uint32_t)long_cfg.system_prompt_length);
+        const size_t public_size = ykv_llm_test_json_size(&long_cfg, true);
+        TEST_ASSERT_TRUE(public_size > long_length &&
+                         public_size <= YKV_LLM_TEST_PUBLIC_JSON_MAX);
+        char *long_public = (char *)malloc(public_size);
+        TEST_ASSERT_NOT_NULL(long_public);
+        if (long_public != NULL) {
+            TEST_ASSERT_TRUE(ykv_llm_test_public_json(&long_cfg, long_public,
+                                                      public_size));
+            TEST_ASSERT_NOT_NULL(strstr(long_public, long_prompt_text));
+            TEST_ASSERT_NULL(strstr(long_public, "tts-canary-7"));
+        }
+        free(long_public);
         const size_t stored_size = ykv_llm_test_json_size(&long_cfg, false);
         TEST_ASSERT_TRUE(stored_size > 0U && stored_size <= YKV_LLM_TEST_JSON_MAX);
         char *long_stored = (char *)malloc(stored_size);
@@ -381,9 +455,10 @@ static void test_defaults_and_apply_public_json(void)
             ykv_llm_test_defaults(&long_restored);
             ykv_config_input_error_t long_restore_error = {0};
             TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
-                ykv_llm_test_apply_json(&long_restored, long_stored,
-                                        strlen(long_stored), true,
-                                        &long_restored, &long_restore_error));
+                ykv_llm_test_apply_stored_json(&long_restored, long_stored,
+                                               strlen(long_stored), true,
+                                               &long_restored,
+                                               &long_restore_error));
             TEST_ASSERT_EQUAL_UINT32((uint32_t)long_length,
                                      (uint32_t)long_restored.system_prompt_length);
             TEST_ASSERT_EQUAL_STRING(long_prompt_text,

@@ -42,8 +42,9 @@ blocked**.
 - LLM test panel: the portal embeds a separate `LLM test paneli` fieldset for an
   OpenAI-compatible `/v1` endpoint (base URL, model, timeout, dedicated full `Authorization: <value>`
   line, and up to 8 custom headers excluding `Authorization`) and a prompt box with its own
-  response `<div>` (`#llm-response`). Settings are stored as a plaintext JSON blob in the same
-  `appcfg` NVS namespace (`llmtest` key, erased by factory reset). `GET /api/llm-test/config`
+  response `<div>` (`#llm-response`). Settings are stored as a plaintext JSON blob in the
+  dedicated `nvs_test` partition (`testcfg` namespace, `llmtest` key; old `appcfg` test records are
+  not migrated and BOOT factory reset erases the whole partition). `GET /api/llm-test/config`
   never returns header values, only header names and `configured`; an empty header value on POST
   retains the stored secret for that header. Managed headers (`Content-Type`, `Accept`, `Host`,
   etc.) and CR/LF values are rejected; the portal rejects `Authorization` in custom-header rows
@@ -63,10 +64,11 @@ blocked**.
   the main `#save` updates the schema-4 `appcfg` product configuration.
 - TTS test panel: a sibling `TTS test paneli` fieldset provides an OpenAI-compatible `/v1`
   endpoint (base URL, model, voice id, timeout, dedicated full `Authorization: <value>` line, and
-  up to 8 custom headers excluding `Authorization`) stored as plaintext JSON under the `appcfg`
-  namespace key `ttstest` (erased by factory reset; GET returns header names only, never values).
+  up to 8 custom headers excluding `Authorization`) stored as plaintext JSON in the dedicated
+  `nvs_test`/`testcfg` store under key `ttstest` (the whole partition is erased by factory reset;
+  GET returns header names only, never values).
   `POST /api/tts-test/request` accepts the same `{"input":"..."}` envelope with no fixed character
-  cap (bounded only by the 16 KiB request body/heap budget; longer text is spoken in ~180-scalar
+  cap (bounded only by the 24 KiB request body/heap budget; longer text is spoken in ~180-scalar
   sentence/word pieces with no piece-count cap), calls
   `{base_url}/audio/speech` with custom headers and CA validation, and streams the chunked WAV
   response incrementally through `httpd_resp_send_chunk` without retaining the full audio in
@@ -103,8 +105,9 @@ blocked**.
 - STT test panel (2026-12-17): a sibling `STT test paneli` fieldset provides an OpenAI-compatible
   `/v1` endpoint (base URL, model, language, timeout 1–120 s default 30 s, dedicated full
   `Authorization: <value>` line, and up to 8 custom headers excluding `Authorization`) stored as
-  plaintext JSON under the `appcfg` namespace key `stttest` (erased by factory reset; GET returns
-  header names only, never values; an empty header value on POST retains the stored secret). The
+  plaintext JSON in the dedicated `nvs_test`/`testcfg` store under key `stttest` (the whole
+  partition is erased by factory reset; GET returns header names only, never values; an empty
+  header value on POST retains the stored secret). The
   shared test-panel record also carries `language` (default `tr`) and `silence_ms` (600 ms default,
   300–2000 ms). The browser records from the microphone with `MediaRecorder`, decodes the clip with
   Web Audio and converts it to 16 kHz mono 16-bit WAV (max 30 s) in the page, then POSTs the raw
@@ -131,9 +134,12 @@ blocked**.
   test-panel clients (`CONFIG_LWIP_MAX_SOCKETS=10`). Wi-Fi modem power save is disabled
   (`esp_wifi_set_ps(WIFI_PS_NONE)`) on this mains-powered device to avoid sleep latency spikes
   during long audio streams.
-- Voice HAT playback buffering and telemetry (2026-12-17): `partitions.csv` gives the app
-  `0x10000`/`0x1C0000` (1.75 MiB) and `model` `0x1D0000`/`0x20000` (128 KiB), leaving 64 KiB at the
-  tail; `yankivo.bin` is `0x1001e0` bytes (43% of the app slot free). `POST /api/tts-test/play`
+- Voice HAT playback buffering and telemetry (2026-12-17): the historical partition layout gave
+  the app `0x10000`/`0x1C0000` (1.75 MiB) and `model` `0x1D0000`/`0x20000` (128 KiB) with 64 KiB
+  free at the tail; the current layout for long-prompt test storage is `factory`
+  `0x10000`/`0x190000` (1.5625 MiB), `model` `0x1A0000`/`0x20000` and `nvs_test`
+  `0x1C0000`/`0x40000` (256 KiB, 64 NVS pages), requiring a full-layout flash. At that historical
+  increment `yankivo.bin` was `0x1001e0` bytes (43% of the app slot free). `POST /api/tts-test/play`
   hands received WAV bytes to a 96 KiB stream buffer (`TTS_PLAY_RAW_RING_BYTES`) filled by the HTTP
   worker in 4 KiB chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, priority 18,
   stack 5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) waits until 94208 bytes (~0.98 s of 48 kHz mono
@@ -249,9 +255,15 @@ blocked**.
   `wifi_ready&&connected` record with each service's fields inside its matching panel and unique,
   exactly one timeout/Authorization/URL/model label and control per panel, one STT language, one
   TTS voice, the default 0.6 s silence status text, no old duplicate controls and the status
-  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.` Host `ctest` 9/9 PASS is an
+  `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.` Host `ctest` 10/10 PASS is an
   **unsanitized** MinGW GCC 16.2.0 build (`-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
-  `YKV_SANITIZER_RUNTIME_WORKS - Failed`), so no ASan/UBSan result is claimed.
+  `YKV_SANITIZER_RUNTIME_WORKS - Failed`), so no ASan/UBSan result is claimed. Long-prompt storage
+  update: the 24 KiB `llmtest` JSON record and 18,606-character system prompt are covered by the
+  dedicated `nvs_test`/`testcfg` `llm_test_store_mock` suite and the exact-budget tests; the
+  256 KiB partition (64 pages) accommodates three max-sized records plus one replacement version;
+  compile-time `YKV_LLM_TEST_NVS_PAGE_SIZE` is 4096 and `YKV_LLM_TEST_JSON_MAX`/
+  `YKV_LLM_TEST_REQUEST_BODY_MAX` are 24 KiB (`YKV_LLM_TEST_PUBLIC_JSON_MAX` = 24 KiB + 256 bytes).
+  Retained `appcfg` test records are explicitly not migrated.
 - Review boundaries/remaining findings: the test-record backend API still accepts `Authorization`
   as a header name in its historical `headers` array for direct API callers (duplicates rejected
   case-insensitively and empty value retains; the portal UI restricts Authorization to the

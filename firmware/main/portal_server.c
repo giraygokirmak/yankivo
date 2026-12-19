@@ -395,7 +395,7 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
 {
     char *body = NULL;
     size_t used = 0U;
-    if (!read_json_body_max(request, YKV_LLM_TEST_JSON_MAX, &body, &used)) return ESP_OK;
+    if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
     ykv_llm_test_config_t *current =
         (ykv_llm_test_config_t *)malloc(sizeof(*current));
     ykv_llm_test_config_t *candidate =
