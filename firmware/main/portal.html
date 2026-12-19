@@ -31,8 +31,6 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="lauth">Tam Authorization başlık satırı</label><input form="settings" id="lauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="ltimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ltimeout" class="small" type="number" min="1" max="120" value="60">
-<label for="llm-url">Temel URL (/v1 ile bitmeli)</label><input id="llm-url" placeholder="https://api.openai.com/v1" autocomplete="off">
-<label for="llm-model">Model</label><input id="llm-model" autocomplete="off">
 <label for="llm-timeout">Zaman aşımı (1…600 s)</label><input id="llm-timeout" class="small" type="number" min="1" max="600" value="120">
 <label for="llm-system">Sistem istemi (system rolü; boşsa gönderilmez)</label><textarea id="llm-system" rows="3"></textarea>
 <span class="muted">Kaydedilir ve LLM test paneli ile cihazdaki STT→LLM→TTS zinciri dahil tüm LLM isteklerinde <code>system</code> mesajı olarak gönderilir. Kullanıcı mesajı yine istek metni veya STT transkriptidir.</span>
@@ -58,8 +56,6 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="voice">Ses kimliği</label><input form="settings" id="voice" required autocomplete="off">
 <label for="ttimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ttimeout" class="small" type="number" min="1" max="120" value="60">
 <label for="speed">Hız</label><select form="settings" id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
-<label for="tts-url">Temel URL (/v1 ile bitmeli)</label><input id="tts-url" placeholder="https://api.openai.com/v1" autocomplete="off">
-<label for="tts-model">Model</label><input id="tts-model" autocomplete="off">
 <label for="tts-voice">Ses kimliği</label><input id="tts-voice" placeholder="alloy" autocomplete="off">
 <label for="tts-timeout">Zaman aşımı (1…600 s)</label><input id="tts-timeout" class="small" type="number" min="1" max="600" value="120">
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
@@ -84,8 +80,6 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="slang">Dil</label><input form="settings" id="slang" class="small" value="tr" required>
 <label for="stimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="stimeout" class="small" type="number" min="1" max="120" value="60">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input form="settings" id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
-<label for="stt-url">Temel URL (/v1 ile bitmeli)</label><input id="stt-url" placeholder="https://api.openai.com/v1" autocomplete="off">
-<label for="stt-model">Model</label><input id="stt-model" autocomplete="off">
 <label for="stt-language">Dil</label><input id="stt-language" class="small" value="tr" autocomplete="off">
 <label for="stt-timeout">Zaman aşımı (1…600 s)</label><input id="stt-timeout" class="small" type="number" min="1" max="600" value="120">
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
@@ -286,7 +280,8 @@ async function loadLlmTest(){
  try{
   const r=await fetch('/api/llm-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
-  $('llm-url').value=text(c.base_url);$('llm-model').value=text(c.model_id);
+  if(!$('lurl').value)$('lurl').value=text(c.base_url);
+  if(!$('lmodel').value)$('lmodel').value=text(c.model_id);
   $('llm-timeout').value=Number(c.timeout_s||120);
   $('llm-system').value=text(c.system_prompt);
   fillHeaderRows('llm-headers',c.headers);
@@ -301,7 +296,7 @@ $('llm-save').addEventListener('click',async()=>{
  try{headers=readHeaders('llm-headers');extras=readExtras('llm-extras');}catch(e){llmStatus('llm-save-status',e.message,true);return;}
  try{
   const r=await fetch('/api/llm-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-   base_url:$('llm-url').value.trim(),model_id:$('llm-model').value.trim(),
+   base_url:$('lurl').value.trim(),model_id:$('lmodel').value.trim(),
    system_prompt:$('llm-system').value,
    timeout_s:Number($('llm-timeout').value),headers,extras
   })});
@@ -315,6 +310,7 @@ $('llm-clear').addEventListener('click',async()=>{
  try{
   const r=await fetch('/api/llm-test/config',{method:'DELETE'});const v=await r.json();
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
+  $('lurl').value='';$('lmodel').value='';
   llmStatus('llm-save-status','LLM ayarları silindi.');
   await loadLlmTest();
  }catch(e){llmStatus('llm-save-status','Silinemedi: '+e.message,true);}
@@ -347,7 +343,8 @@ async function loadTtsTest(){
  try{
   const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
-  $('tts-url').value=text(c.base_url);$('tts-model').value=text(c.model_id);
+  if(!$('turl').value)$('turl').value=text(c.base_url);
+  if(!$('tmodel').value)$('tmodel').value=text(c.model_id);
   $('tts-voice').value=text(c.voice_id);$('tts-timeout').value=Number(c.timeout_s||120);
   fillHeaderRows('tts-headers',c.headers);
   fillExtraRows('tts-extras',c.extras);
@@ -360,7 +357,7 @@ $('tts-save').addEventListener('click',async()=>{
  try{headers=readHeaders('tts-headers');extras=readExtras('tts-extras');}catch(e){llmStatus('tts-save-status',e.message,true);return;}
  try{
   const r=await fetch('/api/tts-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-   base_url:$('tts-url').value.trim(),model_id:$('tts-model').value.trim(),
+   base_url:$('turl').value.trim(),model_id:$('tmodel').value.trim(),
    voice_id:$('tts-voice').value.trim(),
    timeout_s:Number($('tts-timeout').value),headers,extras
   })});
@@ -374,6 +371,7 @@ $('tts-clear').addEventListener('click',async()=>{
  try{
   const r=await fetch('/api/tts-test/config',{method:'DELETE'});const v=await r.json();
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
+  $('turl').value='';$('tmodel').value='';
   llmStatus('tts-save-status','TTS ayarları silindi.');
   await loadTtsTest();
  }catch(e){llmStatus('tts-save-status','Silinemedi: '+e.message,true);}
@@ -491,7 +489,8 @@ async function loadSttTest(){
  try{
   const r=await fetch('/api/stt-test/config',{cache:'no-store'});const c=await r.json();
   if(!r.ok)throw Error(c.error||'HTTP '+r.status);
-  $('stt-url').value=text(c.base_url);$('stt-model').value=text(c.model_id);
+  if(!$('surl').value)$('surl').value=text(c.base_url);
+  if(!$('smodel').value)$('smodel').value=text(c.model_id);
   $('stt-language').value=text(c.language||'tr');$('stt-timeout').value=Number(c.timeout_s||120);
   $('stt-silence').value=Number(c.silence_ms||600);
   fillHeaderRows('stt-headers',c.headers);
@@ -506,7 +505,7 @@ $('stt-save').addEventListener('click',async()=>{
  try{headers=readHeaders('stt-headers');extras=readExtras('stt-extras');}catch(e){sttSaveStatus(e.message,true);return;}
  try{
   const r=await fetch('/api/stt-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-   base_url:$('stt-url').value.trim(),model_id:$('stt-model').value.trim(),
+   base_url:$('surl').value.trim(),model_id:$('smodel').value.trim(),
    language:$('stt-language').value.trim(),timeout_s:Number($('stt-timeout').value),headers,
    silence_ms:Number($('stt-silence').value),extras
   })});
@@ -520,6 +519,7 @@ $('stt-clear').addEventListener('click',async()=>{
  try{
   const r=await fetch('/api/stt-test/config',{method:'DELETE'});const v=await r.json();
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
+  $('surl').value='';$('smodel').value='';
   sttSaveStatus('STT ayarları silindi.');
   await loadSttTest();
  }catch(e){sttSaveStatus('Silinemedi: '+e.message,true);}
@@ -701,10 +701,7 @@ $('stt-record').addEventListener('click',async()=>{
   sttTimer=setTimeout(()=>{if(sttRecorder){try{sttRecorder.stop();}catch(_){}}},30000);
  }catch(e){button.disabled=false;sttStatus('Mikrofon açılamadı: '+e.message,true);}
 });
-load();
-loadLlmTest();
-loadTtsTest();
-loadSttTest();
+load().then(()=>{loadLlmTest();loadTtsTest();loadSttTest();});
 sttDevPoll();
 setInterval(()=>loadDiagnostics(true),2000);
 </script>

@@ -295,6 +295,37 @@ static void test_portal_html_has_no_external_assets(void)
             }
         }
     }
+    /* Each test panel has exactly one base-URL label/control and one model
+     * label/control. The old duplicate test-only endpoint controls are gone
+     * and the settings-backed fields are the single source in each panel. */
+    TEST_ASSERT_NULL(strstr(html, "Temel URL (/v1 ile bitmeli)"));
+    static const char *const duplicate_controls[] = {
+        "id=\"llm-url\"", "id=\"llm-model\"",
+        "id=\"tts-url\"", "id=\"tts-model\"",
+        "id=\"stt-url\"", "id=\"stt-model\"",
+    };
+    for (size_t i = 0U; i < sizeof(duplicate_controls) / sizeof(duplicate_controls[0]); ++i) {
+        TEST_ASSERT_NULL(strstr(html, duplicate_controls[i]));
+    }
+    static const char *const url_label = "Temel URL";
+    static const char *const model_label = ">Model</label>";
+    for (size_t g = 0U; g < 3U; ++g) {
+        if (panel_start[g] == NULL || panel_end[g] == NULL) continue;
+        size_t url_labels = 0U;
+        for (const char *p = strstr(panel_start[g], url_label);
+             p != NULL && p < panel_end[g];
+             p = strstr(p + strlen(url_label), url_label)) {
+            ++url_labels;
+        }
+        TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)url_labels);
+        size_t model_labels = 0U;
+        for (const char *p = strstr(panel_start[g], model_label);
+             p != NULL && p < panel_end[g];
+             p = strstr(p + strlen(model_label), model_label)) {
+            ++model_labels;
+        }
+        TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)model_labels);
+    }
     /* Service fields keep submitting with the main settings form even though
      * they are now physically inside the test panels. */
     const char *settings_form = strstr(html, "<form id=\"settings\">");
@@ -345,7 +376,7 @@ static void test_portal_html_has_no_external_assets(void)
         TEST_ASSERT_TRUE(save != NULL && save < stt_test);
         TEST_ASSERT_TRUE(stt_id > stt_test);
         TEST_ASSERT_NULL(strstr(stt_id + strlen("id=\"stt-test\""), "id=\"stt-test\""));
-        const char *stt_ids[] = {"id=\"stt-url\"", "id=\"stt-model\"",
+        const char *stt_ids[] = {"id=\"stt-language\"", "id=\"stt-timeout\"",
                                  "id=\"stt-silence\""};
         for (size_t i = 0U; i < sizeof(stt_ids) / sizeof(stt_ids[0]); ++i) {
             const char *hit = strstr(html, stt_ids[i]);
