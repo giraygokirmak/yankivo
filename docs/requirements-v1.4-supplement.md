@@ -117,16 +117,18 @@ Historical test requirements and evidence are not rewritten into passes.
   JSON/STT/TTS request/response writers no longer enforce character caps. TTS provider input is
   split at sentence/word boundaries (~180 Unicode scalars) with no piece-count cap.
 - Evidence: host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0), firmware build
-  (`yankivo.bin` `0xfb700` = 1,029,888 bytes at `c0983d8`) and COM7 flash. Device (real LLM):
+  (`yankivo.bin` `0xfb6e0` = 1,029,856 bytes at `16c2038`) and COM7 flash. Device (real LLM):
   `POST /api/llm-test/config` with a system prompt -> `saved:true`, GET echoed it; a panel
   request returned HTTP 200 with the prompt marker at the start of the answer; clearing the
   prompt returned `"system_prompt":""` in GET. Pipeline end-to-end with the prompt was not
   re-recorded; ACOUSTIC **NOT EXECUTED**.
-- **Separate service fieldsets and first-setup/schema-4 device evidence (2026-12-18, firmware
-  `c0983d8`, `yankivo.bin` `0xfb700`).** The rejected combined `#services` fieldset/legend
-  `Hizmet ayarlar\u0131 (STT, LLM, TTS)` is gone; STT, LLM and TTS settings live only in their own
-  existing fieldsets (`Konu\u015fmay\u0131 metne \u00e7evirme (STT)`, `Yan\u0131t modeli (LLM)`, `Konu\u015fma sentezi
-  (TTS)`), each `class="service-settings" hidden disabled` in raw markup. SERIAL-HIL: prior
+- **Service settings inside test panels and first-setup/schema-4 device evidence (2026-12-19,
+  firmware `16c2038`, `yankivo.bin` `0xfb6e0`).** The rejected combined `#services`
+  fieldset/legend `Hizmet ayarları (STT, LLM, TTS)` and the intermediate standalone
+  `.service-settings` fieldsets are gone. STT fields live permanently inside `#stt-test`, LLM
+  fields inside `#llm-test`, and TTS fields inside `#tts-test`, with unique IDs and no combined
+  container; moved fields keep `form="settings"` and the three test panels start `hidden disabled`
+  in raw markup, toggled by `setServices()` when `wifi_ready&&connected`. SERIAL-HIL: prior
   schema-3 boot logged `No committed schema-4 configuration; opening setup AP`,
   `Incompatible appcfg schema; provisioning will replace it`, `Setup AP ready at
   http://192.168.4.1`, `config generation: 0`; after the authorized provisioning save to
@@ -134,12 +136,11 @@ Historical test requirements and evidence are not rewritten into passes.
   `Free heap: 168384; largest: 110592; config generation: 1`,
   `STA ready: 192.168.2.117; portal http://192.168.2.117`, `Portal mDNS:
   http://yankivo.local`. NETWORK-HIL partial (host stayed on `bride`, never joined
-  `yankivo-setup`): `GET /api/diagnostics` returned 200 with `firmware_version:"c0983d8"`,
-  `generation:1`, `sta_connected:true`, `ap_active:false`, `portal_asset_bytes:12311`;
+  `yankivo-setup`): `GET /api/diagnostics` returned 200 with `firmware_version:"16c2038"`,
+  `generation:1`, `sta_connected:true`, `ap_active:false`, `portal_asset_bytes:12277`;
   `GET /api/config` returned `schema:4`, `wifi_ready:true`, `complete:false`, no secrets.
-  Headless Chrome against the real device showed three separate `.service-settings` fieldsets
-  visible/enabled for the staged record, each service's fields inside its own fieldset, no
-  combined heading, `#save` before the single bottom `#stt-test`, one `#stt-test`, zero
-  `maxlength`. Limits: full-service save, captive prompts, BOOT30, mDNS collision and physical
-  power-loss are NOT MEASURED; appcfg remains Wi-Fi-only staged (`complete:false`); ACOUSTIC
-  **NOT EXECUTED**.
+  Headless Chrome against the real device showed each service's fields inside its matching test
+  panel and unique, the panels visible/enabled for the staged record, no combined heading,
+  `#save` before the single bottom `#stt-test`, one `#stt-test`, zero `maxlength`. Limits:
+  full-service save, captive prompts, BOOT30, mDNS collision and physical power-loss are NOT
+  MEASURED; appcfg remains Wi-Fi-only staged (`complete:false`); ACOUSTIC **NOT EXECUTED**.

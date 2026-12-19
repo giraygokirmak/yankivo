@@ -935,38 +935,41 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   schema-4 non-overwrite. The host build is an **unsanitized** MinGW GCC 16.2.0 build
   (`-DYKV_HOST_SANITIZERS=OFF`): MinGW configure reported
   `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan result is claimed.
-  Build/flash: firmware `idf.py build` produced `yankivo.bin` `0xfb700` bytes (1,029,888; 44%
-  app slot free; firmware `c0983d8`) and the app image was flashed to COM7 at 460,800 baud.
+  Build/flash: firmware `idf.py build` produced `yankivo.bin` `0xfb6e0` bytes (1,029,856; 44%
+  app slot free; firmware `16c2038`) and the app image was flashed to COM7 at 460,800 baud.
   SERIAL-HIL boot after reset (earlier image `0xfb6e0`, device still holding schema-3 NVS records
   because the app-only flash did not erase NVS): `No committed schema-4 configuration; opening
   setup AP`, `Incompatible appcfg schema; provisioning will replace it`, `Setup AP ready at
   http://192.168.4.1`, `Free heap: 160944; largest: 110592; config generation: 0`,
   `Audio capture arena unavailable; I2S playback remains available`.
-- **Separate service fieldsets and first-setup provisioning to `corpse` (SERIAL-HIL + partial
-  NETWORK-HIL).** The rejected `475418e` combined `#services` fieldset/legend
-  `Hizmet ayarlar\u0131 (STT, LLM, TTS)` is gone: STT, LLM and TTS settings live only in their own
-  existing fieldsets (`Konu\u015fmay\u0131 metne \u00e7evirme (STT)`, `Yan\u0131t modeli (LLM)`, `Konu\u015fma sentezi
-  (TTS)`), each `class="service-settings" hidden disabled` in raw markup. An authorized save
-  connected the device to `corpse` and wrote schema-4 generation 1. A fresh boot log (captured at
-  1,500,000 baud) shows `Audio capture arena unavailable; I2S playback remains available`,
-  `Verified Wi-Fi configuration generation 1; STA-only boot`,
-  `Free heap: 168384; largest: 110592; config generation: 1`,
-  `STA ready: 192.168.2.117; portal http://192.168.2.117`,
-  `Portal mDNS: http://yankivo.local`. Over `bride` (host did not join `yankivo-setup`),
-  `GET http://192.168.2.117/api/diagnostics` returned 200 with `firmware_version:"c0983d8"`,
-  `sta_connected:true`, `ap_active:false`, `ip:"192.168.2.117"`, `join_state:"connected"`,
-  `last_error:""`, `generation:1`, `portal_asset_bytes:12311` (RSSI observed -71 to -88 dBm,
-  variable and weak); `GET /api/config` returned 200 with `schema:4`, `wifi.ssid:"corpse"`,
-  `password_configured:true`, `wifi_ready:true`, `complete:false`, no secret values, and
-  `missing` listing the ten STT/LLM/TTS endpoint/model/secret fields. The device `/` gzip body
-  on `c0983d8` is 12,311 bytes (sha256 `b4abbe2a...23365e9`), decompresses byte-equal to the
-  source portal (strict UTF-8, 47,473 bytes, sha256 `21e422fa...b864908`), and is served with
-  `Content-Encoding: gzip`. Headless-Chrome DOM against the real device showed the corrected
-  layout: status `Wi\u2011Fi ba\u011fl\u0131. \u015eimdi STT, LLM ve TTS ayarlar\u0131n\u0131 tamamlay\u0131n.`, `#save` before the
-  single bottom `#stt-test`, three separate `.service-settings` fieldsets visible/enabled for the
-  staged `wifi_ready&&connected` record with each service's fields inside its own fieldset, no
-  `id="services"` and no combined `Hizmet ayarlar\u0131 (STT, LLM, TTS)` heading, one `#stt-test`,
-  zero `maxlength`.
+- **Service settings inside test panels and first-setup provisioning to `corpse` (SERIAL-HIL +
+  partial NETWORK-HIL).** The rejected `475418e` combined `#services` fieldset/legend
+  `Hizmet ayarları (STT, LLM, TTS)` and the intermediate standalone `.service-settings`
+  fieldsets are gone. STT fields (`surl`/`smodel`/`sauth`/`sconfigured`/`slang`/`stimeout`/`smax`)
+  live permanently inside `#stt-test`, LLM fields (`lurl`/`lmodel`/`lauth`/`lconfigured`/
+  `ltimeout`) inside `#llm-test`, and TTS fields (`turl`/`tmodel`/`tauth`/`tconfigured`/`voice`/
+  `ttimeout`/`speed`) inside `#tts-test`; there is no duplicate field and no shared/combined
+  container. The moved fields carry `form="settings"` so they still submit with `#save`. All
+  three test panels start `hidden disabled` in raw markup; `setServices()` toggles them when
+  `wifi_ready&&connected`, so a staged Wi-Fi-only `complete:false` record can be completed after
+  STA verification. An authorized save connected the device to `corpse` and wrote schema-4
+  generation 1. A fresh boot log (captured at 1,500,000 baud) shows `Audio capture arena
+  unavailable; I2S playback remains available`, `Verified Wi-Fi configuration generation 1;
+  STA-only boot`, `Free heap: 168384; largest: 110592; config generation: 1`, `STA ready:
+  192.168.2.117; portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Over `bride`
+  (host did not join `yankivo-setup`), `GET http://192.168.2.117/api/diagnostics` returned 200
+  with `firmware_version:"16c2038"`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `generation:1`,
+  `portal_asset_bytes:12277` (RSSI about -73 dBm); `GET /api/config` returned 200 with `schema:4`,
+  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false`, no
+  secret values, and `missing` listing the ten STT/LLM/TTS endpoint/model/secret fields. The
+  device `/` gzip body on `16c2038` is 12,277 bytes (sha256 `229b7d08...784f12`), decompresses
+  byte-equal to the source portal (strict UTF-8, 47,515 bytes, sha256 `ee1bad30...89f9cd`), and
+  is served with `Content-Encoding: gzip`. Headless-Chrome DOM against the real device showed the
+  corrected layout: status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`,
+  `#save` before the single bottom `#stt-test`, each service's fields inside its matching test
+  panel and unique, no `id="services"`/`.service-settings` and no combined
+  `Hizmet ayarları (STT, LLM, TTS)` heading, one `#stt-test`, zero `maxlength`.
 - **Limits.** NETWORK-HIL remains **PARTIAL**: Android/iOS/Windows captive prompts, full-service
   save to `complete:true`, reboot persistence of services, mDNS collision and BOOT30 factory
   reset are **NOT MEASURED**; `appcfg` is staged Wi-Fi-only (`complete:false`, service endpoints
