@@ -935,8 +935,8 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   schema-4 non-overwrite. The host build is an **unsanitized** MinGW GCC 16.2.0 build
   (`-DYKV_HOST_SANITIZERS=OFF`): MinGW configure reported
   `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan result is claimed.
-  Build/flash: firmware `idf.py build` produced `yankivo.bin` `0xfb6e0` bytes (1,029,856; 44%
-  app slot free; firmware `16c2038`) and the app image was flashed to COM7 at 460,800 baud.
+  Build/flash: firmware build produced `yankivo.bin` `0xfb6b0` bytes (1,029,808; 44% app slot
+  free; dedupe firmware `014097b`) and was flashed to COM7 at 460,800 baud.
   SERIAL-HIL boot after reset (earlier image `0xfb6e0`, device still holding schema-3 NVS records
   because the app-only flash did not erase NVS): `No committed schema-4 configuration; opening
   setup AP`, `Incompatible appcfg schema; provisioning will replace it`, `Setup AP ready at
@@ -949,26 +949,33 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   live permanently inside `#stt-test`, LLM fields (`lurl`/`lmodel`/`lauth`/`lconfigured`/
   `ltimeout`) inside `#llm-test`, and TTS fields (`turl`/`tmodel`/`tauth`/`tconfigured`/`voice`/
   `ttimeout`/`speed`) inside `#tts-test`; there is no duplicate field and no shared/combined
-  container. The moved fields carry `form="settings"` so they still submit with `#save`. All
-  three test panels start `hidden disabled` in raw markup; `setServices()` toggles them when
-  `wifi_ready&&connected`, so a staged Wi-Fi-only `complete:false` record can be completed after
-  STA verification. An authorized save connected the device to `corpse` and wrote schema-4
-  generation 1. A fresh boot log (captured at 1,500,000 baud) shows `Audio capture arena
-  unavailable; I2S playback remains available`, `Verified Wi-Fi configuration generation 1;
-  STA-only boot`, `Free heap: 168384; largest: 110592; config generation: 1`, `STA ready:
-  192.168.2.117; portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Over `bride`
-  (host did not join `yankivo-setup`), `GET http://192.168.2.117/api/diagnostics` returned 200
-  with `firmware_version:"16c2038"`, `sta_connected:true`, `ap_active:false`,
-  `ip:"192.168.2.117"`, `join_state:"connected"`, `last_error:""`, `generation:1`,
-  `portal_asset_bytes:12277` (RSSI about -73 dBm); `GET /api/config` returned 200 with `schema:4`,
-  `wifi.ssid:"corpse"`, `password_configured:true`, `wifi_ready:true`, `complete:false`, no
-  secret values, and `missing` listing the ten STT/LLM/TTS endpoint/model/secret fields. The
-  device `/` gzip body on `16c2038` is 12,277 bytes (sha256 `229b7d08...784f12`), decompresses
-  byte-equal to the source portal (strict UTF-8, 47,515 bytes, sha256 `ee1bad30...89f9cd`), and
-  is served with `Content-Encoding: gzip`. Headless-Chrome DOM against the real device showed the
-  corrected layout: status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`,
-  `#save` before the single bottom `#stt-test`, each service's fields inside its matching test
-  panel and unique, no `id="services"`/`.service-settings` and no combined
+  container. Dedupe commit `014097b` removed the duplicate test-only `llm-url`/`llm-model`,
+  `tts-url`/`tts-model`, `stt-url`/`stt-model` controls and `Temel URL (/v1 ile bitmeli)`, so
+  each panel has exactly one `Temel URL` label and one `Model` label backed by the settings
+  controls (`lurl`/`lmodel`, `turl`/`tmodel`, `surl`/`smodel`), loaders only fill empty retained
+  fields and clearing a test config empties them. The moved fields carry `form="settings"` so
+  they still submit with `#save`. All three test panels start `hidden disabled` in raw markup;
+  `setServices()` toggles them when `wifi_ready&&connected`, so a staged Wi-Fi-only
+  `complete:false` record can be completed after STA verification. An authorized save connected
+  the device to `corpse` and wrote schema-4 generation 1. A fresh boot log (captured at
+  1,500,000 baud) shows `Audio capture arena unavailable; I2S playback remains available`,
+  `Verified Wi-Fi configuration generation 1; STA-only boot`, `Free heap: 168384; largest:
+  110592; config generation: 1`, `STA ready: 192.168.2.117; portal http://192.168.2.117`,
+  `Portal mDNS: http://yankivo.local`. Over `bride` (host did not join `yankivo-setup`),
+  `GET http://192.168.2.117/api/diagnostics` returned 200 with `firmware_version:"014097b"`,
+  `sta_connected:true`, `ap_active:false`, `ip:"192.168.2.117"`, `join_state:"connected"`,
+  `last_error:""`, `generation:1`, `portal_asset_bytes:12238` (RSSI -68 dBm); `GET /api/config`
+  returned 200 with `schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
+  `wifi_ready:true`, `complete:false`, no secret values, and `missing` listing the ten
+  STT/LLM/TTS endpoint/model/secret fields. The device `/` gzip body on `014097b` is 12,238 bytes
+  (sha256 `0fba64627f4fc91bc14e3d7fce778374dc3bc5980c5d97112908ccf36904c98c`), decompresses
+  byte-equal to the source portal (strict UTF-8, 47,111 bytes, sha256
+  `9d3c8c60883d56dc619ecbe8c3097b6e1f3232b1bf45e28f397adfb80fc948c6`), and is served with
+  `Content-Encoding: gzip`. Headless-Chrome DOM against the real device showed the corrected
+  layout: status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`, `#save` before the
+  single bottom `#stt-test`, each service's fields inside its matching test panel and unique,
+  exactly one `Temel URL` and one `Model` label per panel (3 total each; zero old duplicate
+  labels/controls), no `id="services"`/`.service-settings` and no combined
   `Hizmet ayarları (STT, LLM, TTS)` heading, one `#stt-test`, zero `maxlength`.
 - **Limits.** NETWORK-HIL remains **PARTIAL**: Android/iOS/Windows captive prompts, full-service
   save to `complete:true`, reboot persistence of services, mDNS collision and BOOT30 factory

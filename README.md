@@ -182,28 +182,36 @@ unverified hardware-success claims.
   start `hidden disabled` in raw markup; `setServices()` toggles all three panels and `load()`
   enables them when `wifi_ready&&connected` so a staged Wi-Fi-only record (`complete:false`) can
   be completed after STA verification. Only the single bottom `#stt-test` panel carries
-  `stt-url`/`stt-model`/`stt-silence`. Host regression assertions in
+  `stt-language`/`stt-timeout`/`stt-silence`. The 2026-12-19 dedupe commit (`014097b`) removed
+  the duplicate test-only `llm-url`/`llm-model`, `tts-url`/`tts-model`, `stt-url`/`stt-model`
+  controls and the `Temel URL (/v1 ile bitmeli)` label: each panel now has exactly one
+  settings-backed `Temel URL` control (`lurl`/`turl`/`surl`) and one `Model` control
+  (`lmodel`/`tmodel`/`smodel`), loaders only fill them when empty, and clearing a test config
+  empties its retained URL/model fields. Host regression assertions in
   `tools/host-test/test_provisioning.c` enforce per-test-panel field ownership, unique service
-  fields, no shared/combined container, `form="settings"` association, raw hidden/disabled
-  markup, `#save` before the single bottom `#stt-test`, and `wifi_ready&&connected` activation.
-  `portal.html` is strict UTF-8 (47,515 bytes, sha256 `ee1bad30...89f9cd`, zero `maxlength`);
-  the embedded gzip asset is 12,277 bytes (sha256 `229b7d08...784f12`) and serves byte-equal.
+  fields, no duplicate URL/model labels or controls, no shared/combined container,
+  `form="settings"` association, raw hidden/disabled markup, `#save` before the single bottom
+  `#stt-test`, and `wifi_ready&&connected` activation.
+  `portal.html` is strict UTF-8 (47,111 bytes, sha256 `9d3c8c60883d56dc619ecbe8c3097b6e1f3232b1bf45e28f397adfb80fc948c6`,
+  zero `maxlength`); the embedded gzip asset is 12,238 bytes (sha256
+  `0fba64627f4fc91bc14e3d7fce778374dc3bc5980c5d97112908ccf36904c98c`) and serves byte-equal.
   Host `ctest` 9/9 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0 build; MinGW reported
   `YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan claim). Firmware rebuilt to `yankivo.bin`
-  `0xfb6e0` (1,029,856 bytes, 44% app slot free), firmware `16c2038`, and flashed to COM7.
+  `0xfb6b0` (1,029,808 bytes, 44% app slot free), firmware `014097b`, and flashed to COM7.
   Earlier SERIAL-HIL first-setup boot (image `0xfb6e0`, after the authorized save to `corpse`; host
   stayed on `bride`, never joined `yankivo-setup`) logged `Verified Wi-Fi configuration generation
   1; STA-only boot`, `Free heap: 168384; largest: 110592; config generation: 1`, `STA ready:
   192.168.2.117; portal http://192.168.2.117`, `Portal mDNS: http://yankivo.local`. Current
-  `16c2038` post-flash boot answered over LAN. NETWORK-HIL partial: `GET /api/diagnostics` returned
-  200 (`firmware_version:"16c2038"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
-  `join_state:"connected"`, `last_error:""`, `portal_asset_bytes:12277`, RSSI about -73 dBm);
+  `014097b` post-flash boot answered over LAN. NETWORK-HIL partial: `GET /api/diagnostics` returned
+  200 (`firmware_version:"014097b"`, `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `join_state:"connected"`, `last_error:""`, `portal_asset_bytes:12238`, RSSI -68 dBm);
   `GET /api/config` returned 200 (`schema:4`, `wifi.ssid:"corpse"`, `password_configured:true`,
   `wifi_ready:true`, `complete:false`, no secrets, ten missing STT/LLM/TTS fields). Headless Chrome
   against the real device showed the status `Wi‑Fi bağlı. Şimdi STT, LLM ve TTS ayarlarını tamamlayın.`,
   `#save` before the single bottom `#stt-test`, no `id="services"`/`.service-settings` and no
   combined `Hizmet ayarları (STT, LLM, TTS)` heading, each service's fields inside its own test
-  panel and unique, and zero `maxlength`. Limits: autonomous `appcfg` remains staged Wi-Fi-only
+  panel and unique, exactly one `Temel URL` label and one `Model` label per panel (3 total each),
+  no old duplicate labels/controls, and zero `maxlength`. Limits: autonomous `appcfg` remains staged Wi-Fi-only
   (`complete:false`, service endpoints empty); full-service save, captive OS prompts, BOOT30, mDNS
   collision and power-loss wrap are NOT MEASURED; no pipeline was re-recorded on this image;
   ACOUSTIC remains **NOT EXECUTED**.
