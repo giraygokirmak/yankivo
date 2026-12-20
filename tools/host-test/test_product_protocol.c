@@ -505,6 +505,129 @@ static void test_json(void)
                                            output, sizeof(output)));
 }
 
+typedef struct {
+    char *output;
+    size_t capacity;
+    size_t used;
+    size_t calls;
+    size_t largest;
+    size_t fail_after;
+} stream_capture_t;
+
+static bool stream_capture_sink(const void *data, size_t length, void *ctx)
+{
+    stream_capture_t *capture = (stream_capture_t *)ctx;
+    if (capture == NULL) return false;
+    if (capture->fail_after != 0U && capture->calls >= capture->fail_after) {
+        return false;
+    }
+    if (length > capture->capacity - capture->used) return false;
+    if (length != 0U) memcpy(capture->output + capture->used, data, length);
+    capture->used += length;
+    ++capture->calls;
+    if (length > capture->largest) capture->largest = length;
+    return true;
+}
+
+/* The stream writer used by LLM and TTS HTTP requests must emit byte-identical
+ * JSON in bounded pieces, including escapes, Unicode and all extra types. */
+static void test_stream_request_writer(void)
+{
+    const size_t prompt_length = 18606U;
+    char *prompt = (char *)malloc(prompt_length + 1U);
+    CHECK(prompt != NULL);
+    if (prompt == NULL) return;
+    for (size_t i = 0U; i < prompt_length; ++i) {
+        const char c = (i % 5U == 0U) ? '"' : (i % 5U == 1U) ? '\\' :
+                       (i % 5U == 2U) ? '\n' : (i % 5U == 3U) ? 'a' :
+                       (char)0xc3;
+        prompt[i] = c;
+        if ((unsigned char)c == 0xc3U && i + 1U < prompt_length) {
+            prompt[++i] = (char)0xa7;
+        }
+    }
+    prompt[prompt_length] = '\0';
+    const ykv_llm_test_extra_t extras[] = {
+        {.name = "user", .value = "yankivo/esp32/main",
+         .type = YKV_LLM_TEST_EXTRA_STRING},
+        {.name = "max_completion_tokens", .value = "900",
+         .type = YKV_LLM_TEST_EXTRA_NUMBER},
+        {.name = "stream_options", .value = "{\"include_usage\":false}",
+         .type = YKV_LLM_TEST_EXTRA_JSON},
+        {.name = "note", .value = "q\"s\\t\n", .type = YKV_LLM_TEST_EXTRA_STRING},
+    };
+    const size_t llm_size = ykv_json_llm_request_size(
+        "model", prompt, "Merhaba \"d\u00fcnya\"", extras, 4U);
+    CHECK(llm_size > 0U);
+    char *expected = (char *)malloc(llm_size);
+    char *streamed = (char *)malloc(llm_size);
+    CHECK(expected != NULL && streamed != NULL);
+    if (expected != NULL && streamed != NULL) {
+        const size_t written = ykv_json_write_llm_request(
+            "model", prompt, "Merhaba \"d\u00fcnya\"", extras, 4U,
+            expected, llm_size);
+        CHECK(written == llm_size - 1U);
+        stream_capture_t capture = {streamed, llm_size, 0U, 0U, 0U, 0U};
+        const size_t streamed_n = ykv_json_stream_llm_request(
+            "model", prompt, "Merhaba \"d\u00fcnya\"", extras, 4U,
+            stream_capture_sink, &capture);
+        CHECK(streamed_n == written);
+        CHECK(capture.used == written);
+        CHECK(capture.calls > 1U);
+        CHECK(capture.largest <= 256U);
+        CHECK(memcmp(streamed, expected, written) == 0);
+
+        /* A failed sink aborts the stream and reports zero bytes; a sink that
+         * refuses mid-prompt leaves partial output only in the test buffer. */
+        stream_capture_t failing = {streamed, llm_size, 0U, 0U, 0U, 2U};
+        CHECK(ykv_json_stream_llm_request(
+                  "model", prompt, "Merhaba \"d\u00fcnya\"", extras, 4U,
+                  stream_capture_sink, &failing) == 0U);
+        CHECK(failing.calls == 2U);
+        CHECK(failing.used < written);
+    }
+    free(expected);
+    free(streamed);
+    free(prompt);
+
+    const size_t tts_size = ykv_json_tts_request_size(
+        "tts", "voice", "Merhaba 1.234,56 \u00e7ok g\u00fczel", 105U,
+        extras, 4U);
+    CHECK(tts_size > 0U);
+    char *tts_expected = (char *)malloc(tts_size);
+    char *tts_streamed = (char *)malloc(tts_size);
+    CHECK(tts_expected != NULL && tts_streamed != NULL);
+    if (tts_expected != NULL && tts_streamed != NULL) {
+        const size_t written = ykv_json_write_tts_request(
+            "tts", "voice", "Merhaba 1.234,56 \u00e7ok g\u00fczel", 105U,
+            extras, 4U, tts_expected, tts_size);
+        CHECK(written == tts_size - 1U);
+        stream_capture_t capture = {tts_streamed, tts_size, 0U, 0U, 0U, 0U};
+        const size_t streamed_n = ykv_json_stream_tts_request(
+            "tts", "voice", "Merhaba 1.234,56 \u00e7ok g\u00fczel", 105U,
+            extras, 4U, stream_capture_sink, &capture);
+        CHECK(streamed_n == written);
+        CHECK(capture.used == written);
+        CHECK(capture.largest <= 256U);
+        CHECK(memcmp(tts_streamed, tts_expected, written) == 0);
+    }
+    free(tts_expected);
+    free(tts_streamed);
+
+    /* Invalid input never calls the sink; a null sink is rejected. */
+    char small[64];
+    stream_capture_t unused = {small, sizeof(small), 0U, 0U, 0U, 0U};
+    CHECK(ykv_json_stream_llm_request("model", "\xc0\x80", "Merhaba", NULL, 0U,
+                                      stream_capture_sink, &unused) == 0U);
+    CHECK(unused.calls == 0U);
+    CHECK(ykv_json_stream_tts_request("tts", "voice", "Merhaba", 49U, NULL, 0U,
+                                      stream_capture_sink, &unused) == 0U);
+    CHECK(ykv_json_stream_llm_request("model", NULL, "Merhaba", NULL, 0U,
+                                      NULL, &unused) == 0U);
+    CHECK(ykv_json_stream_tts_request("tts", "voice", "Merhaba", 100U, NULL, 0U,
+                                      NULL, &unused) == 0U);
+}
+
 static void test_tts_and_multipart(void)
 {
     char text[4096];
@@ -859,6 +982,7 @@ int main(void)
     test_wav_stream_chunked();
     test_wav_stream_unknown_size();
     test_json();
+    test_stream_request_writer();
     test_tts_and_multipart();
     if (s_failures != 0) {
         (void)fprintf(stderr, "%d host product-protocol assertions failed\n", s_failures);

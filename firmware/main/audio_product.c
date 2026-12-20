@@ -45,11 +45,14 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
         /* A stop request ends the recording at the last complete stolen block;
          * partial captures stay valid and the caller judges the minimum length. */
         if (stop != NULL && *stop) break;
-        uint8_t raw[AUDIO_RAW_BLOCK_BYTES];
-        result = read_long_block(raw);
+        /* Reuse the existing 3.84 KiB RX block instead of putting it on the
+         * capture task stack: the session lock already owns it exclusively,
+         * and moving it off the stack keeps 12 KiB STT tasks well within
+         * their measured water mark. */
+        result = read_long_block(s_rx_discard);
         if (result != ESP_OK) break;
         int16_t out[AUDIO_PRODUCT_BLOCK_SAMPLES];
-        const uint32_t *source = (const uint32_t *)raw;
+        const uint32_t *source = (const uint32_t *)s_rx_discard;
         for (unsigned i = 0; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
             out[i] = (int16_t)(source[2U * (3U * i) + slot] >> 16);
         }
@@ -59,7 +62,7 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
         }
         written += sizeof(out); /* Logical byte count for either mode. */
         if (callback != NULL && !callback(out, ctx)) break;
-        if (raw_block != NULL) raw_block(raw, sizeof(raw), ctx);
+        if (raw_block != NULL) raw_block(s_rx_discard, AUDIO_RAW_BLOCK_BYTES, ctx);
     }
     const esp_err_t disable_result = channels_disable(false);
     if (result == ESP_OK) result = disable_result;

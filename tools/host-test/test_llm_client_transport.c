@@ -6,6 +6,7 @@
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "json_protocol.h"
+#include "text_speech.h"
 #include "wav.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -32,6 +33,8 @@ struct esp_http_client {
     size_t header_count;
     int open_length;
     size_t written;
+    int write_calls;
+    int max_write;
     uint8_t body[MOCK_BODY_MAX];
     size_t body_written;
     int status;
@@ -49,6 +52,7 @@ struct esp_http_client {
     size_t piece_lengths[8];
     int piece_status[8];
     int piece_fail_read_after[8];
+    int piece_fail_write_after[8];
     size_t piece_count;
     size_t piece_index;
     int current_piece;
@@ -64,6 +68,9 @@ static void reset_client(void)
     s_client.fail_write_after = -1;
     s_client.fail_read_after = -1;
     s_client.current_piece = -1;
+    for (size_t i = 0U; i < 8U; ++i) {
+        s_client.piece_fail_write_after[i] = -1;
+    }
 }
 
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config)
@@ -78,10 +85,13 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     s_client.header_count = 0U;
     s_client.open_length = 0;
     s_client.written = 0U;
+    s_client.write_calls = 0;
+    s_client.max_write = 0;
     s_client.body_written = 0U;
     s_client.response_position = 0U;
     s_client.opened = false;
     s_client.closed = false;
+    s_client.fail_read_after = -1;
     s_client.current_piece = piece;
     if (queued) {
         const char *body = s_client.piece_bodies[piece];
@@ -93,8 +103,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
                               ? s_client.piece_status[piece] : 200;
         s_client.fail_read_after = s_client.piece_fail_read_after[piece] > 0
                                        ? s_client.piece_fail_read_after[piece] : -1;
-    } else {
-        s_client.fail_read_after = -1;
+        s_client.fail_write_after = s_client.piece_fail_write_after[piece];
     }
     if (config == NULL || config->url == NULL) return NULL;
     const size_t length = strlen(config->url);
@@ -127,6 +136,8 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len)
 int esp_http_client_write(esp_http_client_handle_t client, const char *buffer, int len)
 {
     if (client == NULL || buffer == NULL || len < 0) return -1;
+    ++client->write_calls;
+    if (len > client->max_write) client->max_write = len;
     if (client->fail_write_after >= 0 &&
         client->written >= (size_t)client->fail_write_after) {
         return -1;
@@ -837,6 +848,180 @@ static void test_tts_stream_retries_piece_once(void)
     TEST_ASSERT_EQUAL_UINT8(0x45U, sink.first[44]);
 }
 
+/* Streamed LLM request bodies must match the allocation-free writer exactly and
+ * be written in bounded pieces; SSE answers with blank/comment lines and long
+ * lines spanning several socket reads must still concatenate correctly. */
+static void test_llm_streamed_request_and_sse_answer(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    config.extra_count = 1U;
+    (void)snprintf(config.extras[0].name, sizeof(config.extras[0].name), "user");
+    (void)snprintf(config.extras[0].value, sizeof(config.extras[0].value),
+                   "yankivo/esp32/main");
+    config.extras[0].type = YKV_LLM_TEST_EXTRA_STRING;
+    char prompt[700];
+    memset(prompt, 'p', sizeof(prompt) - 1U);
+    prompt[sizeof(prompt) - 1U] = '\0';
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, prompt));
+    const char *input = "Merhaba \"d\u00fcnya\"";
+    const size_t request_size = ykv_json_llm_request_size(
+        config.model_id, prompt, input, config.extras, config.extra_count);
+    TEST_ASSERT_TRUE(request_size > 700U);
+    char *expected = (char *)malloc(request_size);
+    TEST_ASSERT_NOT_NULL(expected);
+    const size_t expected_length = ykv_json_write_llm_request(
+        config.model_id, prompt, input, config.extras, config.extra_count,
+        expected, request_size);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(request_size - 1U),
+                             (uint32_t)expected_length);
+
+    /* SSE with leading empty line, comment/keepalive, CRLF, a long content
+     * event that crosses both the 512-byte read and the 1 KiB staging buffer,
+     * and a second event after blank separators. */
+    char long_content[900];
+    memset(long_content, 'A', sizeof(long_content) - 1U);
+    long_content[sizeof(long_content) - 1U] = '\0';
+    char sse[4096];
+    const int sse_length = snprintf(
+        sse, sizeof(sse),
+        "\n\n: keepalive\r\n\r\n"
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\r\n\r\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n"
+        "\r\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\" son\"}}]}\n\n"
+        "data: [DONE]\n\n",
+        long_content);
+    TEST_ASSERT_TRUE(sse_length > 0 && (size_t)sse_length < sizeof(sse));
+    static char expected_answer[1100];
+    (void)snprintf(expected_answer, sizeof(expected_answer), "%s son",
+                   long_content);
+    s_client.response = sse;
+    s_client.response_length = (size_t)sse_length;
+    char answer[1100] = "";
+    int status = 0;
+    const esp_err_t result = ykv_llm_test_chat(
+        &config, true, input, answer, sizeof(answer), &status);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_STRING(expected_answer, answer);
+    TEST_ASSERT_TRUE(s_client.opened);
+    TEST_ASSERT_TRUE(s_client.closed);
+    TEST_ASSERT_EQUAL_INT((int)expected_length, s_client.open_length);
+    TEST_ASSERT_EQUAL_UINT(expected_length, s_client.written);
+    TEST_ASSERT_EQUAL_UINT(expected_length, s_client.body_written);
+    TEST_ASSERT_EQUAL_MEMORY(expected, s_client.body, expected_length);
+    TEST_ASSERT_TRUE(s_client.write_calls > 1);
+    TEST_ASSERT_TRUE(s_client.max_write <= 256);
+
+    /* Non-stream JSON body larger than the initial 1 KiB staging buffer. */
+    static char long_json[2400];
+    (void)snprintf(long_json, sizeof(long_json),
+                   "  {\"choices\":[{\"message\":{\"content\":\"%s\"}}]}",
+                   long_content);
+    s_client.response = long_json;
+    s_client.response_length = strlen(long_json);
+    answer[0] = '\0';
+    status = 0;
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_llm_test_chat(&config, true, input, answer, sizeof(answer), &status));
+    TEST_ASSERT_EQUAL_STRING(long_content, answer);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    free(expected);
+    ykv_llm_test_wipe(&config);
+}
+
+/* A request write failure must stop the call before headers are fetched,
+ * report an error and leave the answer empty. */
+static void test_llm_stream_write_failure(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    char prompt[800];
+    memset(prompt, 'p', sizeof(prompt) - 1U);
+    prompt[sizeof(prompt) - 1U] = '\0';
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&config, prompt));
+    s_client.response = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    s_client.response_length = strlen(s_client.response);
+    s_client.fail_write_after = 300;
+    char answer[32] = "previous";
+    int status = 0;
+    const esp_err_t result = ykv_llm_test_chat(
+        &config, true, "Merhaba", answer, sizeof(answer), &status);
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(0, status);
+    TEST_ASSERT_EQUAL_STRING("", answer);
+    TEST_ASSERT_TRUE(s_client.opened);
+    TEST_ASSERT_TRUE(s_client.closed);
+    ykv_llm_test_wipe(&config);
+}
+
+/* The streamed TTS request must match the allocation-free TTS writer, stay in
+ * bounded write pieces and fail cleanly when the body cannot be sent. */
+static void test_tts_streamed_request_and_write_failure(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    config.extra_count = 1U;
+    (void)snprintf(config.extras[0].name, sizeof(config.extras[0].name), "user");
+    (void)snprintf(config.extras[0].value, sizeof(config.extras[0].value),
+                   "yankivo/esp32/main");
+    config.extras[0].type = YKV_LLM_TEST_EXTRA_STRING;
+    config.extra_count = 2U;
+    (void)snprintf(config.extras[1].name, sizeof(config.extras[1].name), "note");
+    memset(config.extras[1].value, 'n', sizeof(config.extras[1].value) - 1U);
+    config.extras[1].value[sizeof(config.extras[1].value) - 1U] = '\0';
+    config.extras[1].type = YKV_LLM_TEST_EXTRA_STRING;
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    const size_t wav_length = make_tts_wav(wav, sizeof(wav), 0x51U);
+    s_client.response = (const char *)wav;
+    s_client.response_length = wav_length;
+    char spoken[64];
+    TEST_ASSERT_TRUE(ykv_text_spoken("Merhaba Giray.", spoken, sizeof(spoken)));
+    const size_t request_size = ykv_json_tts_request_size(
+        config.model_id, config.voice_id, spoken, 100U, config.extras,
+        config.extra_count);
+    TEST_ASSERT_TRUE(request_size > 0U);
+    char *expected = (char *)malloc(request_size);
+    TEST_ASSERT_NOT_NULL(expected);
+    const size_t expected_length = ykv_json_write_tts_request(
+        config.model_id, config.voice_id, spoken, 100U, config.extras,
+        config.extra_count, expected, request_size);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(request_size - 1U),
+                             (uint32_t)expected_length);
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status, sink_start, sink_write, &sink);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_EQUAL_INT((int)expected_length, s_client.open_length);
+    TEST_ASSERT_EQUAL_UINT(expected_length, s_client.written);
+    TEST_ASSERT_EQUAL_UINT(expected_length, s_client.body_written);
+    TEST_ASSERT_EQUAL_MEMORY(expected, s_client.body, expected_length);
+    TEST_ASSERT_TRUE(s_client.write_calls > 1);
+    TEST_ASSERT_TRUE(s_client.max_write <= 256);
+    free(expected);
+
+    /* Both attempts fail while writing the body: no sink start, error out. */
+    s_client.piece_count = 4U; /* piece one and its retry; extra safety */
+    for (size_t i = 0U; i < 4U; ++i) {
+        s_client.piece_bodies[i] = "";
+        s_client.piece_status[i] = 200;
+        s_client.piece_fail_write_after[i] = 0;
+    }
+    memset(&sink, 0, sizeof(sink));
+    status = 0;
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status, sink_start, sink_write, &sink));
+    TEST_ASSERT_EQUAL_UINT(0U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(0U, sink.bytes);
+    TEST_ASSERT_EQUAL_UINT(2U, s_client.piece_index);
+    ykv_llm_test_wipe(&config);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -847,6 +1032,9 @@ int main(void)
     RUN_TEST(test_stt_stream_chunked_unknown_length);
     RUN_TEST(test_stt_stream_reports_upstream_status);
     RUN_TEST(test_llm_extra_fields_in_body);
+    RUN_TEST(test_llm_streamed_request_and_sse_answer);
+    RUN_TEST(test_llm_stream_write_failure);
+    RUN_TEST(test_tts_streamed_request_and_write_failure);
     RUN_TEST(test_stt_extra_form_field_in_body);
     RUN_TEST(test_tts_stream_single_piece);
     RUN_TEST(test_tts_stream_keeps_started_stream_on_later_failure);

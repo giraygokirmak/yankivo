@@ -1104,3 +1104,28 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   or H4 closure. The browser-side mandatory removal does not relax backend completeness/required
   schema validation, and canonical HTTPS-only text remains the baseline authority where it
   conflicts with the supplement's operator correction.
+- **Device STT -> LLM -> TTS -> Voice HAT chain with HTTPS providers and long prompt (2026-12-20).**
+  The saved 18,606-character `system_prompt` (`sha256` prefix `52bdc7d2d4c8b7b3`) was exercised
+  unchanged on two consecutive live device chains using real HTTPS LLM (`model:"auto"`) and TTS
+  (`model:"openbmb/VoxCPM2"`) tunnel endpoints plus local HTTP STT
+  (`http://192.168.2.10:2100/v1`, `Systran/faster-whisper-small`, `tr`). Both runs moved through
+  `capturing -> transcribing -> pipeline(llm 200) -> pipeline(tts 200) -> done` with serial
+  evidence `PIPE: done llm=200 tts=200`: run 1 `bytes=261164 samples=130560` (capture
+  `ms=2770 captured=88640 speech=1`), run 2 `bytes=629804 samples=314880` (capture
+  `ms=2690 captured=86080 speech=1`); run 2 TTS reported `dma_ovf=1 result=0`, run 1
+  `dma_ovf=0 result=0`. Sanitized heap telemetry was recorded at `stage-begin`,
+  `config-loaded`, `llm-done`, `tts-config-loaded`, `tts-done`, `STT-REC: heap before-upload`/
+  `after-upload` and `transcript chars`; diagnostics remained `sta_connected:true`, `generation:1`,
+  `free_heap` ~150.5-150.7 KiB, with no `memory`, reset or panic. The record/upload path was also
+  hardened: `s_record_worker_busy` prevents an overlapping start while the upload worker still
+  lives after a capture error, active status readers block a new start until their streamed
+  transcript/answer pointers are released, the 8 KiB `YKV_STT_RESPONSE_MAX` cap is shared, the
+  shrunk transcript is wiped by its live allocation, and the capture path reuses the audio
+  session RX block; three subsequent silent/no-speech attempts returned `409 busy` for overlaps
+  and ended cleanly with `no_speech`, no panic/reset and recovered heap. Host `ctest` 10/10 PASS
+  (unsanitized MinGW GCC 16.2.0, `-DYKV_HOST_SANITIZERS=OFF`); firmware `yankivo.bin` `0xf7630`
+  (1,013,296 bytes, sha256
+  `B7889ACB191BB90D5BA5ABA32D826C6FB9B6F1369114C49F2628C66DE76749DC`, 38% app-slot free) was
+  rebuilt and full-layout flashed over COM7. Limits: host speaker stimulus (1 kHz WAV via `winmm`)
+  only; no acoustic/listening or intelligibility result (ACOUSTIC **NOT EXECUTED**), STT was
+  plain HTTP, and no soak/heap-fragmentation measurement was performed.

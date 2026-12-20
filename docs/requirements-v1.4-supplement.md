@@ -249,3 +249,25 @@ Historical test requirements and evidence are not rewritten into passes.
   request-path code change was required and the live request succeeds with the valid stored
   Authorization. Limits: this is bounded live save/GET/request evidence, not full pipeline or
   acoustic acceptance; actual device heap headroom/soak remains NOT MEASURED.
+- **Device STT -> LLM -> TTS -> Voice HAT HTTPS chain and record-path stabilization (2026-12-20).**
+  The saved 18,606-character UTF-8 `system_prompt` (`sha256` prefix `52bdc7d2d4c8b7b3`) was used
+  unchanged in live device chains. Upstreams: LLM and TTS over real HTTPS endpoints (temporary
+  public TLS tunnel proxies to the local gateway, `model:"auto"` and `model:"openbmb/VoxCPM2"`)
+  and STT at local `http://192.168.2.10:2100/v1` (`Systran/faster-whisper-small`, `language:"tr"`).
+  The record/upload path now gates a new start on `s_record_worker_busy` (a capture error can be
+  published while the upload worker is still alive), keeps all status readers from racing a
+  freed transcript/answer, uses the shared 8 KiB STT response cap (`YKV_STT_RESPONSE_MAX`) and
+  wipes only the live shrunk transcript allocation; the capture path reuses the audio session RX
+  block instead of a 3.84 KiB stack buffer. Repeated silent/no-speech starts returned `409 busy`
+  when overlapping and ended cleanly `no_speech` without panic, reset or `memory`. Two consecutive
+  live speech-stimulus chains completed: run 1 `PIPE: done llm=200 tts=200 bytes=261164
+  samples=130560` (capture `ms=2770 captured=88640 speech=1`), run 2 `PIPE: done llm=200 tts=200
+  bytes=629804 samples=314880` (capture `ms=2690 captured=86080 speech=1`), both with sanitized
+  `PIPE: heap`/`STT-REC: heap` telemetry and `get /api/llm-test/config` still reporting
+  `prompt_chars=18606` and the same hash. Run 2 TTS playback reported `dma_ovf=1 result=0`
+  (otherwise `dma_ovf=0 result=0`). Host `ctest` 10/10 PASS (unsanitized MinGW GCC 16.2.0,
+  `-DYKV_HOST_SANITIZERS=OFF`); firmware `yankivo.bin` `0xf7630` (1,013,296 bytes, sha256
+  `B7889ACB191BB90D5BA5ABA32D826C6FB9B6F1369114C49F2628C66DE76749DC`, 38% app-slot free) was
+  full-layout flashed over COM7. Limits: the stimulus was a host 1 kHz WAV played through host
+  `winmm`; no listening/acoustic intelligibility check is claimed (ACOUSTIC **NOT EXECUTED**), STT
+  upstream was plain HTTP, and no long soak/heap-fragmentation measurement was performed.

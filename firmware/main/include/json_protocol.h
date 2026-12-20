@@ -23,6 +23,16 @@ size_t ykv_json_write_llm_request(const char *model, const char *system_prompt,
                                   const ykv_llm_test_extra_t *extras,
                                   size_t extra_count,
                                   char *output, size_t capacity);
+/* Streaming request writer: emits the exact same bytes as
+ * ykv_json_write_llm_request (without the trailing NUL) to sink() in bounded
+ * pieces and returns the byte count, or 0 on invalid input/sink failure. */
+typedef bool (*ykv_json_sink_fn)(const void *data, size_t length, void *ctx);
+size_t ykv_json_stream_llm_request(const char *model,
+                                   const char *system_prompt,
+                                   const char *transcript,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count,
+                                   ykv_json_sink_fn sink, void *ctx);
 bool ykv_json_extract_stt_text(const char *input, size_t length,
                                char *output, size_t capacity);
 bool ykv_json_extract_llm_answer(const char *input, size_t length,
@@ -55,6 +65,11 @@ size_t ykv_json_write_tts_request(const char *model, const char *voice,
                                   const ykv_llm_test_extra_t *extras,
                                   size_t extra_count,
                                   char *output, size_t capacity);
+size_t ykv_json_stream_tts_request(const char *model, const char *voice,
+                                   const char *text, unsigned speed_x100,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count,
+                                   ykv_json_sink_fn sink, void *ctx);
 size_t ykv_json_append_stt_part(void *output, size_t capacity, size_t index,
                                 const void *wav, size_t wav_length,
                                 const char *model, const char *language);

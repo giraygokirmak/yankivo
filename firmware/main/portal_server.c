@@ -955,8 +955,9 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 #define STT_RECORD_WARMUP_MS 150U
 #define STT_RECORD_VOICED_MS 200U
 #define STT_RECORD_SLOT 0U
-/* audio_product_capture_pcm() keeps a ~4.3 KiB raw block on its stack; the
- * network worker runs the HTTP client on its own equally sized stack. */
+/* audio_product_capture_pcm() reuses the audio session's RX block instead of
+ * reserving a multi-kilobyte raw block on the capture stack; the network
+ * worker runs the HTTP client on its own stack. */
 #define STT_RECORD_TASK_STACK 12288U
 #define STT_RECORD_NET_STACK 12288U
 
@@ -985,24 +986,22 @@ static void text_release(char **slot)
     *slot = NULL;
 }
 
-static bool text_set(char **slot, const char *source, size_t length)
+/* Publish an already heap-owned NUL-terminated string without making another
+ * full-length copy. Ownership of `owned` moves to *slot. */
+static void text_attach(char **slot, char *owned)
 {
-    char *copy = (char *)malloc(length + 1U);
-    if (copy == NULL) return false;
-    if (length != 0U) memcpy(copy, source, length);
-    copy[length] = '\0';
     text_release(slot);
-    *slot = copy;
-    return true;
+    *slot = owned;
 }
 
-static char *text_copy(const char *source)
+/* Shrink a heap string to its NUL-terminated length when the allocator can.
+ * On failure the original buffer stays valid and is returned unchanged. */
+static char *text_shrink(char *value)
 {
-    if (source == NULL) source = "";
-    const size_t length = strlen(source);
-    char *copy = (char *)malloc(length + 1U);
-    if (copy != NULL) memcpy(copy, source, length + 1U);
-    return copy;
+    if (value == NULL) return NULL;
+    const size_t length = strlen(value);
+    char *shrunk = (char *)realloc(value, length + 1U);
+    return shrunk != NULL ? shrunk : value;
 }
 
 typedef struct {
@@ -1107,6 +1106,15 @@ typedef struct {
 static stt_record_status_t s_record;
 static SemaphoreHandle_t s_record_lock;
 static volatile bool s_record_stop;
+/* True from accepted record start until the capture worker AND its upload/
+ * pipeline worker have fully released their buffers. A capture error such as
+ * no_speech is published from the capture task while the upload worker is
+ * still alive, so state alone must not allow a second overlapping start. */
+static bool s_record_worker_busy;
+/* Number of status streams currently holding transcript/answer pointers that
+ * were resolved under s_record_lock. Start refuses a new record while any is
+ * in flight so those heap buffers cannot be released mid-response. */
+static unsigned s_status_readers;
 
 /* Device-side chain that runs right after a device STT transcript: the
  * unchanged transcript goes to the saved LLM test settings, the answer to the
@@ -1266,22 +1274,48 @@ static void stt_record_net(void *argument)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     char *text = NULL;
+    size_t text_capacity = 0U;
     int upstream_status = 0;
     size_t pcm_bytes = 0U;
     esp_err_t result = ESP_ERR_INVALID_STATE;
-    const size_t text_size = YKV_HTTP_RESPONSE_MAX + 1U;
+    const size_t text_size = YKV_STT_RESPONSE_MAX + 1U;
     if (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES) {
         text = (char *)malloc(text_size);
         if (text == NULL) {
             result = ESP_ERR_NO_MEM;
         } else {
+            text_capacity = text_size;
+            uart_bridge_logf("STT-REC: heap before-upload free=%lu largest=%lu",
+                             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
             result = ykv_stt_test_transcribe_stream(
                 ctx->config, ctx->allow_insecure, stt_record_read, ctx, text,
                 text_size, &upstream_status, &pcm_bytes);
+            uart_bridge_logf("STT-REC: heap after-upload result=%d status=%d "
+                             "pcm=%u free=%lu largest=%lu stack=%u",
+                             (int)result, upstream_status, (unsigned)pcm_bytes,
+                             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+            /* A short transcript must not keep a full 16 KiB block resident
+             * through the LLM and TTS stages. */
+            if (result == ESP_OK) {
+                const size_t shrunk_size = strlen(text) + 1U;
+                char *shrunk = text_shrink(text);
+                if (shrunk != NULL) {
+                    text = shrunk;
+                    text_capacity = shrunk_size;
+                }
+                uart_bridge_logf("STT-REC: transcript chars=%u free=%lu largest=%lu",
+                                 shrunk != NULL ? (unsigned)(shrunk_size - 1U) : 0U,
+                                 (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                                 (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+            }
         }
     }
     const bool failed = result != ESP_OK;
     bool run_pipeline = false;
+    const char *transcript = NULL;
     if (failed) {
         /* Stop the capture before publishing: the capture task checks abort
          * under the same lock, so it cannot overwrite the error state. */
@@ -1300,27 +1334,28 @@ static void stt_record_net(void *argument)
             s_record.captured = (unsigned)pcm_bytes;
             s_record.elapsed_ms = (unsigned)pcm_bytes / STT_RECORD_BYTES_PER_MS;
             s_record.upstream_status = upstream_status;
-            if (!failed) {
-                if (text_set(&s_record.text, text, strlen(text))) {
-                    s_record.error = NULL;
-                    s_record.state = STT_RECORD_DONE;
-                    /* Publish the LLM stage together with the transcript so a
-                     * new record request cannot slip in before the chain starts. */
-                    s_pipeline.state = PIPELINE_LLM;
-                    s_pipeline.failed_at = PIPELINE_IDLE;
-                    s_pipeline.error = NULL;
-                    s_pipeline.error_status = 0;
-                    s_pipeline.llm_status = 0;
-                    s_pipeline.tts_status = 0;
-                    s_pipeline.bytes = 0U;
-                    s_pipeline.samples = 0U;
-                    text_release(&s_pipeline.answer);
-                    run_pipeline = true;
-                } else {
-                    text_release(&s_record.text);
-                    s_record.error = "memory";
-                    s_record.state = STT_RECORD_FAILED;
-                }
+            if (!failed && text != NULL) {
+                /* Move the transcript buffer to the published slot; the
+                 * pipeline below receives the same pointer and attaches the
+                 * final answer only once the LLM stage succeeds. */
+                text_attach(&s_record.text, text);
+                text = NULL;
+                text_capacity = 0U;
+                s_record.error = NULL;
+                s_record.state = STT_RECORD_DONE;
+                /* Publish the LLM stage together with the transcript so a
+                 * new record request cannot slip in before the chain starts. */
+                s_pipeline.state = PIPELINE_LLM;
+                s_pipeline.failed_at = PIPELINE_IDLE;
+                s_pipeline.error = NULL;
+                s_pipeline.error_status = 0;
+                s_pipeline.llm_status = 0;
+                s_pipeline.tts_status = 0;
+                s_pipeline.bytes = 0U;
+                s_pipeline.samples = 0U;
+                text_release(&s_pipeline.answer);
+                run_pipeline = true;
+                transcript = s_record.text;
             } else {
                 text_release(&s_record.text);
                 s_record.error = result == ESP_ERR_NO_MEM
@@ -1336,11 +1371,18 @@ static void stt_record_net(void *argument)
     free(ctx->config);
     vSemaphoreDelete(ctx->capture_done);
     free(ctx);
-    if (run_pipeline && text != NULL) pipeline_run(text);
     if (text != NULL) {
-        memset(text, 0, text_size);
+        /* Wipe only the live allocation: text_shrink() may have reduced it
+         * from text_size to the transcript length. */
+        memset(text, 0, text_capacity);
         free(text);
     }
+    /* The published transcript is owned by s_record.text; pipeline_run copies
+     * nothing and moves ownership of the answer back on success. */
+    if (run_pipeline && transcript != NULL) pipeline_run((char *)transcript);
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_record_worker_busy = false;
+    (void)xSemaphoreGive(s_record_lock);
     vTaskDelete(NULL);
 }
 
@@ -1350,6 +1392,7 @@ static void stt_record_fail(const char *error)
     s_record.error = error;
     text_release(&s_record.text);
     s_record.state = STT_RECORD_FAILED;
+    s_record_worker_busy = false;
     (void)xSemaphoreGive(s_record_lock);
 }
 
@@ -1443,9 +1486,11 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     const stt_record_state_t state = s_record.state;
     const bool chain_busy = s_pipeline.state == PIPELINE_LLM ||
                             s_pipeline.state == PIPELINE_TTS;
+    const bool worker_busy = s_record_worker_busy;
+    const bool status_reading = s_status_readers != 0U;
     (void)xSemaphoreGive(s_record_lock);
-    if (state == STT_RECORD_CAPTURING || state == STT_RECORD_TRANSCRIBING ||
-        chain_busy) {
+    if (worker_busy || status_reading || state == STT_RECORD_CAPTURING ||
+        state == STT_RECORD_TRANSCRIBING || chain_busy) {
         return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
     }
     ykv_llm_test_config_t *config =
@@ -1492,6 +1537,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     s_pipeline.bytes = 0U;
     s_pipeline.samples = 0U;
     text_release(&s_pipeline.answer);
+    s_record_worker_busy = true;
     (void)xSemaphoreGive(s_record_lock);
     /* The capture and the chain that follows must own the I2S device. */
     wake_set_enabled(false);
@@ -1503,6 +1549,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         s_record.state = STT_RECORD_IDLE;
         s_pipeline.state = PIPELINE_IDLE;
+        s_record_worker_busy = false;
         text_release(&s_pipeline.answer);
         (void)xSemaphoreGive(s_record_lock);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
@@ -1530,7 +1577,8 @@ bool portal_pipeline_busy(void)
 {
     if (s_record_lock == NULL) return false;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    const bool busy = s_record.state == STT_RECORD_CAPTURING ||
+    const bool busy = s_record_worker_busy ||
+                      s_record.state == STT_RECORD_CAPTURING ||
                       s_record.state == STT_RECORD_TRANSCRIBING ||
                       s_pipeline.state == PIPELINE_LLM ||
                       s_pipeline.state == PIPELINE_TTS;
@@ -1540,102 +1588,162 @@ bool portal_pipeline_busy(void)
 
 static esp_err_t stt_test_record_status_get(httpd_req_t *request)
 {
+    const char *text_source = "";
+    const char *answer_source = "";
+    size_t text_length = 0U;
+    size_t answer_length = 0U;
+    stt_record_state_t state;
+    unsigned captured = 0U, elapsed_ms = 0U, dropped = 0U;
+    bool speech = false, thinking = false;
+    unsigned think_level = 0U;
+    int upstream_status = 0, error_status = 0, llm_status = 0, tts_status = 0;
+    const char *error = NULL, *pipeline_error = NULL;
+    pipeline_state_t pipeline_state, failed_at;
+    unsigned bytes = 0U, samples = 0U;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    const stt_record_state_t state = s_record.state;
-    const unsigned captured = s_record.captured;
-    const unsigned elapsed_ms = s_record.elapsed_ms;
-    const unsigned dropped = s_record.dropped;
-    const bool speech = s_record.speech;
-    const int upstream_status = s_record.upstream_status;
-    const char *error = s_record.error;
-    const pipeline_state_t pipeline_state = s_pipeline.state;
-    const pipeline_state_t failed_at = s_pipeline.failed_at;
-    const char *pipeline_error = s_pipeline.error;
-    const int error_status = s_pipeline.error_status;
-    const int llm_status = s_pipeline.llm_status;
-    const int tts_status = s_pipeline.tts_status;
-    const unsigned bytes = s_pipeline.bytes;
-    const unsigned samples = s_pipeline.samples;
-    const bool thinking = ykv_thinking_active();
-    const unsigned think_level = ykv_thinking_level();
-    char *text = state == STT_RECORD_DONE ? text_copy(s_record.text) : NULL;
-    char *answer = state == STT_RECORD_DONE ? text_copy(s_pipeline.answer) : NULL;
+    state = s_record.state;
+    captured = s_record.captured;
+    elapsed_ms = s_record.elapsed_ms;
+    dropped = s_record.dropped;
+    speech = s_record.speech;
+    upstream_status = s_record.upstream_status;
+    error = s_record.error;
+    pipeline_state = s_pipeline.state;
+    failed_at = s_pipeline.failed_at;
+    pipeline_error = s_pipeline.error;
+    error_status = s_pipeline.error_status;
+    llm_status = s_pipeline.llm_status;
+    tts_status = s_pipeline.tts_status;
+    bytes = s_pipeline.bytes;
+    samples = s_pipeline.samples;
+    thinking = ykv_thinking_active();
+    think_level = ykv_thinking_level();
+    if (state == STT_RECORD_DONE) {
+        /* Transcript and answer are heap-owned and only replaced by a new
+         * recording start (a serialized HTTP handler) or by the pipeline
+         * before PIPELINE_TTS is published. Stream those stable buffers
+         * directly without copying them while TLS is running. */
+        if (s_record.text != NULL) text_source = s_record.text;
+        if (s_pipeline.answer != NULL) answer_source = s_pipeline.answer;
+        text_length = strlen(text_source);
+        answer_length = strlen(answer_source);
+        ++s_status_readers;
+    }
     (void)xSemaphoreGive(s_record_lock);
 
     if (state == STT_RECORD_DONE) {
-        if (text == NULL || answer == NULL) {
-            text_release(&text);
-            text_release(&answer);
-            return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
-        }
-        const size_t text_length = strlen(text);
-        const size_t answer_length = strlen(answer);
-        if (text_length > (SIZE_MAX - 1U) / 6U ||
-            answer_length > (SIZE_MAX - 1U) / 6U) {
-            text_release(&text);
-            text_release(&answer);
-            return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
-        }
-        const size_t escaped_size = text_length * 6U + 1U;
-        const size_t answer_escaped_size = answer_length * 6U + 1U;
-        const size_t response_size = escaped_size + answer_escaped_size + 320U;
-        char *escaped = (char *)malloc(escaped_size);
-        char *answer_escaped = (char *)malloc(answer_escaped_size);
-        char *response = (char *)malloc(response_size);
-        if (escaped == NULL || answer_escaped == NULL || response == NULL) {
-            free(escaped);
-            free(answer_escaped);
-            free(response);
-            text_release(&text);
-            text_release(&answer);
-            return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
-        }
-        const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size) &&
-                                ykv_json_escape(answer, answer_escaped,
-                                                answer_escaped_size);
-        text_release(&text);
-        text_release(&answer);
-        if (!escaped_ok) {
-            free(escaped);
-            free(answer_escaped);
-            free(response);
-            return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
-        }
+        /* Stream the JSON status with one small stack chunk buffer so polling
+         * during the LLM/TTS chain allocates nothing and cannot fail with a
+         * status-poll "memory" error. Field names and escaping are unchanged. */
+        safe_headers(request);
+        (void)httpd_resp_set_type(request, "application/json");
+        (void)httpd_resp_set_status(request, "200 OK");
+        char chunk[512];
+        size_t used = 0U;
+        bool failed = false;
+        int header = 0;
         if (pipeline_state == PIPELINE_LLM || pipeline_state == PIPELINE_TTS) {
-            (void)snprintf(response, response_size,
-                           "{\"state\":\"pipeline\",\"ok\":true,\"stage\":\"%s\","
-                           "\"status\":%d,\"ms\":%u,\"text\":\"%s\",\"answer\":\"%s\","
-                           "\"thinking\":%s,\"think_level\":%u}",
-                           pipeline_state_name(pipeline_state), upstream_status,
-                           captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped,
-                           thinking ? "true" : "false", think_level);
+            header = snprintf(
+                chunk, sizeof(chunk),
+                "{\"state\":\"pipeline\",\"ok\":true,\"stage\":\"%s\","
+                "\"status\":%d,\"ms\":%u,\"text\":\"",
+                pipeline_state_name(pipeline_state), upstream_status,
+                captured / STT_RECORD_BYTES_PER_MS);
         } else if (pipeline_state == PIPELINE_FAILED) {
-            const char *stage_name = failed_at == PIPELINE_LLM
-                ? "llm" : "tts";
-            (void)snprintf(response, response_size,
-                           "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\","
-                           "\"stage\":\"%s\",\"status\":%d,\"ms\":%u,\"text\":\"%s\","
-                           "\"answer\":\"%s\"}",
-                           pipeline_error != NULL ? pipeline_error : "request_failed",
-                           stage_name, error_status,
-                           captured / STT_RECORD_BYTES_PER_MS, escaped, answer_escaped);
+            header = snprintf(
+                chunk, sizeof(chunk),
+                "{\"state\":\"error\",\"ok\":false,\"error\":\"%s\","
+                "\"stage\":\"%s\",\"status\":%d,\"ms\":%u,\"text\":\"",
+                pipeline_error != NULL ? pipeline_error : "request_failed",
+                failed_at == PIPELINE_LLM ? "llm" : "tts", error_status,
+                captured / STT_RECORD_BYTES_PER_MS);
         } else {
-            (void)snprintf(response, response_size,
-                           "{\"state\":\"done\",\"ok\":true,\"status\":%d,\"ms\":%u,"
-                           "\"text\":\"%s\",\"answer\":\"%s\",\"llm_status\":%d,"
-                           "\"tts_status\":%d,\"bytes\":%u,\"samples\":%u}",
-                           upstream_status, captured / STT_RECORD_BYTES_PER_MS,
-                           escaped, answer_escaped, llm_status,
-                           tts_status, bytes, samples);
+            header = snprintf(
+                chunk, sizeof(chunk),
+                "{\"state\":\"done\",\"ok\":true,\"status\":%d,\"ms\":%u,"
+                "\"text\":\"",
+                upstream_status, captured / STT_RECORD_BYTES_PER_MS);
         }
-        const esp_err_t sent = send_json(request, "200 OK", response);
-        memset(escaped, 0, escaped_size);
-        memset(answer_escaped, 0, answer_escaped_size);
-        memset(response, 0, response_size);
-        free(escaped);
-        free(answer_escaped);
-        free(response);
-        return sent;
+        if (header < 0 || (size_t)header >= sizeof(chunk)) {
+            failed = true;
+        } else {
+            used = (size_t)header;
+        }
+        for (size_t pass = 0U; pass < 2U && !failed; ++pass) {
+            if (pass == 1U) {
+                if (used != 0U && httpd_resp_send_chunk(request, chunk,
+                                                        (ssize_t)used) != ESP_OK) {
+                    failed = true;
+                    break;
+                }
+                used = 0U;
+                static const char answer_label[] = "\",\"answer\":\"";
+                if (httpd_resp_send_chunk(request, answer_label,
+                                          (ssize_t)(sizeof(answer_label) - 1U)) != ESP_OK) {
+                    failed = true;
+                    break;
+                }
+            }
+            const char *value = pass == 0U ? text_source : answer_source;
+            const size_t length = pass == 0U ? text_length : answer_length;
+            for (size_t i = 0U; i < length && !failed; ++i) {
+                const unsigned char c = (unsigned char)value[i];
+                const size_t need = (c == '"' || c == '\\') ? 2U
+                    : (c < 0x20U || c == 0x7fU) ? 6U : 1U;
+                if (used + need >= sizeof(chunk)) {
+                    if (httpd_resp_send_chunk(request, chunk, (ssize_t)used) != ESP_OK) {
+                        failed = true;
+                        break;
+                    }
+                    used = 0U;
+                }
+                if (c == '"' || c == '\\') {
+                    chunk[used++] = '\\';
+                    chunk[used++] = (char)c;
+                } else if (c < 0x20U || c == 0x7fU) {
+                    used += (size_t)snprintf(chunk + used, sizeof(chunk) - used,
+                                             "\\u%04x", c);
+                } else {
+                    chunk[used++] = (char)c;
+                }
+            }
+        }
+        if (!failed && used > sizeof(chunk) - 160U) {
+            if (httpd_resp_send_chunk(request, chunk, (ssize_t)used) != ESP_OK) {
+                failed = true;
+            }
+            used = 0U;
+        }
+        if (!failed) {
+            int tail = 0;
+            if (pipeline_state == PIPELINE_LLM || pipeline_state == PIPELINE_TTS) {
+                tail = snprintf(chunk + used, sizeof(chunk) - used,
+                                "\",\"thinking\":%s,\"think_level\":%u}",
+                                thinking ? "true" : "false", think_level);
+            } else if (pipeline_state == PIPELINE_FAILED) {
+                tail = snprintf(chunk + used, sizeof(chunk) - used, "\"}");
+            } else {
+                tail = snprintf(chunk + used, sizeof(chunk) - used,
+                                "\",\"llm_status\":%d,\"tts_status\":%d,"
+                                "\"bytes\":%u,\"samples\":%u}",
+                                llm_status, tts_status, bytes, samples);
+            }
+            if (tail < 0 || (size_t)tail >= sizeof(chunk) - used) {
+                failed = true;
+            } else {
+                used += (size_t)tail;
+                if (httpd_resp_send_chunk(request, chunk, (ssize_t)used) != ESP_OK) {
+                    failed = true;
+                }
+            }
+        }
+        if (!failed) {
+            (void)httpd_resp_send_chunk(request, NULL, 0);
+        }
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        if (s_status_readers > 0U) --s_status_readers;
+        (void)xSemaphoreGive(s_record_lock);
+        return failed ? ESP_FAIL : ESP_OK;
     }
     char json[256];
     if (state == STT_RECORD_FAILED) {
@@ -1812,21 +1920,33 @@ static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
                      pipeline_state_name(stage), error, status);
 }
 
+/* Sanitized stage telemetry: only heap/stack counters and stage names are
+ * logged, never transcript, answer, URL or header values. */
+static void pipeline_log_heap(const char *stage)
+{
+    uart_bridge_logf("PIPE: heap %s free=%lu largest=%lu min=%lu stack=%u",
+                     stage,
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+}
+
 /* Called on the STT upload task after it has released its own buffers, so the
- * ~30 KiB LLM config and the ~10 KiB request buffer are allocated only when
- * the previous chain and the STT capture are done. The transcript is passed
- * unchanged; the saved LLM/TTS test settings (model, headers, extra fields)
- * are loaded per call and wiped afterwards. */
+ * LLM config and streaming request buffer are allocated only when the previous
+ * chain and the STT capture are done. The transcript is published in
+ * s_record.text and passed unchanged; the answer buffer becomes owned by
+ * s_pipeline.answer on success (no second full-length copy). */
 static void pipeline_run(char *transcript)
 {
     const bool allow = current_legacy_insecure_http();
+    pipeline_log_heap("stage-begin");
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;
-    char *answer = (char *)malloc(answer_size);
-    if (config == NULL || answer == NULL) {
-        free(config);
-        free(answer);
+    if (config == NULL) {
+        uart_bridge_logf("PIPE: alloc failed part=config free=%lu largest=%lu",
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         pipeline_fail(PIPELINE_LLM, "memory", 0);
         return;
     }
@@ -1839,6 +1959,8 @@ static void pipeline_run(char *transcript)
     int error_status = 0;
     int llm_status = 0;
     int tts_status = 0;
+    const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;
+    char *answer = NULL;
     ykv_llm_test_defaults(config);
     if (transcript[0] == '\0') {
         error = "empty_transcript";
@@ -1848,43 +1970,49 @@ static void pipeline_run(char *transcript)
         error = "not_configured";
         failed_stage = PIPELINE_LLM;
     } else {
-        const esp_err_t result = ykv_llm_test_chat(
-            config, allow, transcript, answer, answer_size,
-            &llm_status);
-        if (result != ESP_OK) {
-            error = result == ESP_ERR_NO_MEM ? "memory"
-                : llm_status != 0 && (llm_status < 200 || llm_status >= 300)
-                    ? "upstream_status"
-                : llm_status >= 200 && llm_status < 300 ? "invalid_response"
-                : "request_failed";
-            error_status = llm_status;
+        /* Allocate the answer only after the stored config (with its optional
+         * long prompt) has been parsed, so NVS blob + cJSON tree parsing and
+         * the 16 KiB answer buffer never share one heap peak. */
+        answer = (char *)malloc(answer_size);
+        if (answer == NULL) {
+            error = "memory";
             failed_stage = PIPELINE_LLM;
+            uart_bridge_logf("PIPE: alloc failed part=answer free=%lu largest=%lu",
+                             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        } else {
+            pipeline_log_heap("config-loaded");
+            const esp_err_t result = ykv_llm_test_chat(
+                config, allow, transcript, answer, answer_size,
+                &llm_status);
+            if (result != ESP_OK) {
+                error = result == ESP_ERR_NO_MEM ? "memory"
+                    : llm_status != 0 && (llm_status < 200 || llm_status >= 300)
+                        ? "upstream_status"
+                    : llm_status >= 200 && llm_status < 300 ? "invalid_response"
+                    : "request_failed";
+                error_status = llm_status;
+                failed_stage = PIPELINE_LLM;
+            }
         }
     }
     ykv_llm_test_wipe(config);
     if (failed_stage != PIPELINE_IDLE) {
         free(config);
-        memset(answer, 0, answer_size);
-        free(answer);
+        if (answer != NULL) {
+            memset(answer, 0, answer_size);
+            free(answer);
+        }
         pipeline_fail(failed_stage, error, error_status);
         return;
     }
-    bool answer_published = false;
+    answer = text_shrink(answer);
+    pipeline_log_heap("llm-done");
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    answer_published = text_set(&s_pipeline.answer, answer, strlen(answer));
-    if (answer_published) {
-        s_pipeline.llm_status = llm_status;
-        s_pipeline.state = PIPELINE_TTS;
-    }
+    text_attach(&s_pipeline.answer, answer);
+    s_pipeline.llm_status = llm_status;
+    s_pipeline.state = PIPELINE_TTS;
     (void)xSemaphoreGive(s_record_lock);
-    if (!answer_published) {
-        ykv_llm_test_wipe(config);
-        free(config);
-        memset(answer, 0, answer_size);
-        free(answer);
-        pipeline_fail(PIPELINE_LLM, "memory", 0);
-        return;
-    }
     uart_bridge_logf("PIPE: llm done status=%d chars=%u", llm_status,
                      (unsigned)strlen(answer));
 
@@ -1908,11 +2036,13 @@ static void pipeline_run(char *transcript)
         error = "memory";
         failed_stage = PIPELINE_TTS;
     } else {
+        pipeline_log_heap("tts-config-loaded");
         wake_set_enabled(false);
         esp_err_t result = ykv_tts_test_stream(
             config, allow, answer, &tts_status, pipeline_tts_start,
             pipeline_stream_write, &decode);
         tts_ran = true;
+        pipeline_log_heap("tts-done");
         if (result == ESP_OK && !decode.failed) {
             if (!ykv_wav_stream_finish(&decode.stream, pipeline_pcm_sink,
                                        &decode.sink, &decode.samples)) {
@@ -1945,8 +2075,6 @@ static void pipeline_run(char *transcript)
     }
     ykv_llm_test_wipe(config);
     free(config);
-    memset(answer, 0, answer_size);
-    free(answer);
     if (tts_ran) {
         uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",
                          (unsigned long)decode.stream.consumed,

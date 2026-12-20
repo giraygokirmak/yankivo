@@ -314,4 +314,23 @@ No GPIO is guessed or treated as physical/acoustic proof.
 The required boot/AP/STA/idle/capture/process/play/error LED patterns are not documented as
 implemented and no direct LED observation is claimed.
 
+- HTTPS chain and record-path stabilization (2026-12-20): with the saved 18,606-character
+  `system_prompt` (`sha256` prefix `52bdc7d2d4c8b7b3`), two consecutive live device chains using
+  real HTTPS LLM (`model:"auto"`) and TTS (`openbmb/VoxCPM2`) tunnel endpoints plus local HTTP STT
+  reached `capturing -> transcribing -> pipeline(llm 200) -> pipeline(tts 200) -> done`:
+  `PIPE: done llm=200 tts=200 bytes=261164 samples=130560` and `bytes=629804 samples=314880`
+  (captures `ms=2770 captured=88640` and `ms=2690 captured=86080`, both `speech=1`). Run 1 TTS
+  `dma_ovf=0 result=0`, run 2 `dma_ovf=1 result=0`. Sanitized `PIPE: heap`/`STT-REC: heap` lines
+  recorded free/largest/min heap and stack watermarks; diagnostics showed `sta_connected:true`,
+  `generation:1`, `free_heap` ~150.5-150.7 KiB and no `memory`, reset or panic. The record/upload
+  path now refuses a new start while `s_record_worker_busy`, blocks start while status readers
+  stream heap transcript/answer pointers, uses the shared 8 KiB STT response cap, wipes shrunk
+  transcripts by live capacity and reuses the audio session RX block instead of a 3.84 KiB capture
+  stack block; three follow-up silent captures returned `409 busy` on overlap and ended cleanly
+  `no_speech`. Host `ctest` 10/10 PASS (unsanitized MinGW GCC 16.2.0,
+  `-DYKV_HOST_SANITIZERS=OFF`); `yankivo.bin` `0xf7630` (1,013,296 bytes, sha256
+  `B7889ACB191BB90D5BA5ABA32D826C6FB9B6F1369114C49F2628C66DE76749DC`, 38% app-slot free) was
+  full-layout flashed over COM7. Limits: host 1 kHz WAV stimulus, no acoustic/listening result
+  (ACOUSTIC **NOT EXECUTED**), STT plain HTTP, no soak.
+
 Network credentials and secrets must not be written into source files or Git history.

@@ -337,3 +337,24 @@ unverified hardware-success claims.
   runs afterward). Limits: the heartbeat rhythm, the “slightly mechanical” character reported by
   the operator and the 40% level were not listened to by the agent (ACOUSTIC **NOT EXECUTED**);
   the operator's listening check is outstanding.
+
+- **HTTPS chain with the saved 18,606-character prompt, heap telemetry and record-path fix
+  (2026-12-20).** Two consecutive live device runs with a real HTTPS LLM endpoint (temporary
+  public TLS tunnel, `model:"auto"`), real HTTPS TTS endpoint (`openbmb/VoxCPM2`) and local HTTP
+  STT completed `capturing -> transcribing -> pipeline(llm 200) -> pipeline(tts 200) -> done`.
+  Serial evidence: run 1 `PIPE: done llm=200 tts=200 bytes=261164 samples=130560` (STT capture
+  `ms=2770 captured=88640 speech=1`), run 2 `PIPE: done llm=200 tts=200 bytes=629804
+  samples=314880` (capture `ms=2690 captured=86080 speech=1`); both preserved the 18,606-character
+  saved prompt (`sha256` prefix `52bdc7d2d4c8b7b3`) and logged sanitized `PIPE: heap`/`STT-REC:
+  heap` stage telemetry without transcript, answer or credential contents. Run 1 TTS reported
+  `dma_ovf=0 result=0`, run 2 `dma_ovf=1 result=0`. Record-path hardening: overlapping starts are
+  refused while `s_record_worker_busy`, active status readers protect their heap pointers from a
+  new start, STT uses the shared 8 KiB response cap (`YKV_STT_RESPONSE_MAX`), shrunk transcripts
+  are wiped by their live capacity, and the capture path reuses the audio session RX block. Three
+  follow-up silent captures ended `no_speech` with `409 busy` on overlap and no panic/reset/memory
+  error. Host `ctest` 10/10 PASS (unsanitized MinGW GCC 16.2.0, `-DYKV_HOST_SANITIZERS=OFF`);
+  firmware `yankivo.bin` `0xf7630` (1,013,296 bytes, sha256
+  `B7889ACB191BB90D5BA5ABA32D826C6FB9B6F1369114C49F2628C66DE76749DC`, 38% app-slot free) was
+  full-layout flashed over COM7. Limits: host 1 kHz WAV stimulus via `winmm`, no acoustic
+  listening/intelligibility check (ACOUSTIC **NOT EXECUTED**), STT upstream was plain HTTP, and no
+  long soak was run.

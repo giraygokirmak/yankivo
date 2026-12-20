@@ -1103,3 +1103,18 @@ are sponsor-waived and NOT MEASURED. H1's seven synthetic host-unit DSP tests re
 only and NOT INTEGRATED into any device product path. Real STT/TTS/direct-LLM upstream tests are
 BLOCKED by absent addresses, identities and credentials. No OpenClaw, direct-LLM product-runtime,
 provider credential, firmware deployment or new hardware test was run for this documentation update.
+
+## Live device validation update (2026-12-20)
+
+SERIAL-HIL plus REAL-UPSTREAM for LLM/TTS (streamed HTTPS test endpoints) and STT local HTTP:
+two consecutive COM7 device chains with the saved 18,606-character system prompt completed
+`capturing -> transcribing -> pipeline(llm 200) -> pipeline(tts 200) -> done` with
+`PIPE: done llm=200 tts=200` (run 1 `bytes=261164 samples=130560`, run 2 `bytes=629804
+samples=314880`). Sanitized stage heap/largest/minimum/stack diagnostics were logged; no `memory`
+error, reset or panic occurred. Run 2 reported `TTS-PLAY: dma_ovf=1 result=0`; all other TTS
+playbacks in the pair reported `dma_ovf=0 result=0`. Three follow-up silent captures exercised the
+overlap guard (`409 busy`) and ended cleanly `no_speech` without panic. Host `ctest` was 10/10 PASS
+(HOST-UNIT, unsanitized MinGW GCC 16.2.0) and the full-layout flashed image was `yankivo.bin`
+`0xf7630` (sha256 `B7889ACB191BB90D5BA5ABA32D826C6FB9B6F1369114C49F2628C66DE76749DC`).
+Limits: the acoustic stimulus was a host 1 kHz WAV played through `winmm`; ACOUSTIC listening,
+intelligibility, STT-over-HTTPS and soak/heap-trend acceptance remain **NOT EXECUTED**.

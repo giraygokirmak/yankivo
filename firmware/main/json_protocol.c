@@ -68,11 +68,16 @@ static bool valid_utf8(const char *text, unsigned max_scalars)
  * and grew a print buffer up to 2x the JSON size, which is the dominant heap
  * peak when a long saved prompt is sent on the board's limited largest free
  * block. Counting and writing are now a single deterministic pass. */
+#define REQUEST_STREAM_BUFFER 256U
 typedef struct {
     char *output;
     size_t capacity;
     size_t used;
     bool ok;
+    ykv_json_sink_fn sink;
+    void *sink_ctx;
+    uint8_t buffer[REQUEST_STREAM_BUFFER];
+    size_t buffered;
 } request_json_writer_t;
 
 static void request_json_begin(request_json_writer_t *writer, char *output,
@@ -82,6 +87,18 @@ static void request_json_begin(request_json_writer_t *writer, char *output,
     writer->capacity = capacity;
     writer->used = 0U;
     writer->ok = output == NULL || capacity != 0U;
+    writer->sink = NULL;
+    writer->sink_ctx = NULL;
+    writer->buffered = 0U;
+}
+
+static bool request_json_flush(request_json_writer_t *writer)
+{
+    if (writer->sink == NULL || writer->buffered == 0U) return true;
+    const bool ok = writer->sink(writer->buffer, writer->buffered,
+                                 writer->sink_ctx);
+    writer->buffered = 0U;
+    return ok;
 }
 
 static void request_json_text_n(request_json_writer_t *writer, const char *text,
@@ -95,6 +112,24 @@ static void request_json_text_n(request_json_writer_t *writer, const char *text,
             return;
         }
         memcpy(writer->output + writer->used, text, length);
+    } else if (writer->sink != NULL) {
+        const uint8_t *source = (const uint8_t *)text;
+        size_t left = length;
+        while (left > 0U && writer->ok) {
+            const size_t space = sizeof(writer->buffer) - writer->buffered;
+            const size_t take = left < space ? left : space;
+            if (take != 0U) {
+                memcpy(writer->buffer + writer->buffered, source, take);
+                writer->buffered += take;
+                source += take;
+                left -= take;
+            }
+            if (writer->buffered == sizeof(writer->buffer) &&
+                !request_json_flush(writer)) {
+                writer->ok = false;
+                return;
+            }
+        }
     }
     writer->used += length;
 }
@@ -106,16 +141,7 @@ static void request_json_text(request_json_writer_t *writer, const char *text)
 
 static void request_json_char(request_json_writer_t *writer, char c)
 {
-    if (!writer->ok) return;
-    if (writer->used == SIZE_MAX) { writer->ok = false; return; }
-    if (writer->output != NULL) {
-        if (writer->used + 1U >= writer->capacity) {
-            writer->ok = false;
-            return;
-        }
-        writer->output[writer->used] = c;
-    }
-    ++writer->used;
+    request_json_text_n(writer, &c, 1U);
 }
 
 static void request_json_string(request_json_writer_t *writer, const char *text)
@@ -235,6 +261,25 @@ size_t ykv_json_write_llm_request(const char *model, const char *system_prompt,
     if (!writer.ok) return 0U;
     output[writer.used] = '\0';
     return writer.used;
+}
+
+size_t ykv_json_stream_llm_request(const char *model,
+                                   const char *system_prompt,
+                                   const char *transcript,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count,
+                                   ykv_json_sink_fn sink, void *ctx)
+{
+    if (sink == NULL || !llm_request_valid(model, system_prompt, transcript,
+                                           extras, extra_count)) return 0U;
+    request_json_writer_t writer;
+    request_json_begin(&writer, NULL, 0U);
+    writer.sink = sink;
+    writer.sink_ctx = ctx;
+    write_llm_request_json(model, system_prompt, transcript, extras, extra_count,
+                           &writer);
+    if (writer.ok && !request_json_flush(&writer)) writer.ok = false;
+    return writer.ok ? writer.used : 0U;
 }
 
 bool ykv_json_extract_stt_text(const char *input, size_t length,
@@ -508,6 +553,24 @@ size_t ykv_json_write_tts_request(const char *model, const char *voice,
     if (!writer.ok) return 0U;
     output[writer.used] = '\0';
     return writer.used;
+}
+
+size_t ykv_json_stream_tts_request(const char *model, const char *voice,
+                                   const char *text, unsigned speed_x100,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count,
+                                   ykv_json_sink_fn sink, void *ctx)
+{
+    if (sink == NULL || !tts_request_valid(model, voice, text, speed_x100,
+                                           extras, extra_count)) return 0U;
+    request_json_writer_t writer;
+    request_json_begin(&writer, NULL, 0U);
+    writer.sink = sink;
+    writer.sink_ctx = ctx;
+    write_tts_request_json(model, voice, text, speed_x100, extras, extra_count,
+                           &writer);
+    if (writer.ok && !request_json_flush(&writer)) writer.ok = false;
+    return writer.ok ? writer.used : 0U;
 }
 
 size_t ykv_json_stt_part_count(size_t extra_count)
