@@ -145,6 +145,7 @@ static bool read_json_body_max(httpd_req_t *request, size_t maximum,
         (void)request_error(request, "400 Bad Request", "short_body", "body");
         return false;
     }
+    body[used] = '\0';
     *body_out = body;
     *used_out = used;
     return true;
@@ -414,6 +415,12 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
         current, body, used, allow, candidate, &error);
     memset(body, 0, used);
     free(body);
+    /* The previous record is no longer needed once the candidate has been
+     * fully parsed/validated; release its prompt before serializing the
+     * candidate for NVS so both full-length prompts are not resident during
+     * store write. */
+    ykv_llm_test_wipe(current);
+    free(current);
     if (parsed == YKV_CONFIG_INPUT_OK && require_voice &&
         !ykv_tts_test_config_valid(candidate, allow)) {
         parsed = YKV_CONFIG_INPUT_INCOMPLETE;
@@ -423,18 +430,16 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
         char status_text[40];
         (void)snprintf(status_text, sizeof(status_text), "%d Invalid Configuration",
                        parsed == YKV_CONFIG_INPUT_TOO_LARGE ? 413 : 400);
-        ykv_llm_test_wipe(current);
         ykv_llm_test_wipe(candidate);
-        free(current); free(candidate);
+        free(candidate);
         return request_error(request, status_text,
                              ykv_config_input_status_name(parsed), error.field);
     }
     const char *store_error = NULL;
     const ykv_llm_test_store_status_t saved =
         ykv_llm_test_store_save_key(key, candidate, &store_error);
-    ykv_llm_test_wipe(current);
     ykv_llm_test_wipe(candidate);
-    free(current); free(candidate);
+    free(candidate);
     if (saved != YKV_LLM_TEST_STORE_OK) {
         char error_json[96];
         (void)snprintf(error_json, sizeof(error_json), "{\"error\":\"%s\"}",

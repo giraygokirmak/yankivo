@@ -491,6 +491,12 @@ No total is promised. Any later commitment requires a measured run and sponsor a
 | Wake model arena | measured at H3b |
 | Heap floor | recorded per turn and over soak |
 
+The board reports a ~110,592-byte largest free block. Long-prompt test-config saves, loads and
+LLM/TTS request serialization therefore avoid redundant JSON trees, prompt copies and geometric
+print buffers; host allocation-budget tests model that ceiling for the 18,606-character prompt
+within the 24 KiB JSON/NVS and POST-body budgets. This is software budget evidence only; actual
+device heap headroom and soak trends remain unmeasured.
+
 ### 8.3 Acceptance criteria (targets until measured)
 
 | Metric | Target |

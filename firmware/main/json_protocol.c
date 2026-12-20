@@ -63,18 +63,108 @@ static bool valid_utf8(const char *text, unsigned max_scalars)
     return meaningful && scalars != 0U;
 }
 
-static bool extra_add(cJSON *root, const ykv_llm_test_extra_t *extra)
+/* Allocation-free JSON writer for outgoing LLM/TTS request bodies. The old
+ * cJSON tree + PrintUnformatted size pass duplicated the whole system prompt
+ * and grew a print buffer up to 2x the JSON size, which is the dominant heap
+ * peak when a long saved prompt is sent on the board's limited largest free
+ * block. Counting and writing are now a single deterministic pass. */
+typedef struct {
+    char *output;
+    size_t capacity;
+    size_t used;
+    bool ok;
+} request_json_writer_t;
+
+static void request_json_begin(request_json_writer_t *writer, char *output,
+                               size_t capacity)
 {
-    if (root == NULL || extra == NULL) return false;
-    switch (extra->type) {
-    case YKV_LLM_TEST_EXTRA_STRING:
-        return cJSON_AddStringToObject(root, extra->name, extra->value) != NULL;
-    case YKV_LLM_TEST_EXTRA_NUMBER:
-    case YKV_LLM_TEST_EXTRA_BOOLEAN:
-    case YKV_LLM_TEST_EXTRA_JSON:
-        return cJSON_AddRawToObject(root, extra->name, extra->value) != NULL;
-    default:
-        return false;
+    writer->output = output;
+    writer->capacity = capacity;
+    writer->used = 0U;
+    writer->ok = output == NULL || capacity != 0U;
+}
+
+static void request_json_text_n(request_json_writer_t *writer, const char *text,
+                                size_t length)
+{
+    if (!writer->ok) return;
+    if (length > SIZE_MAX - writer->used) { writer->ok = false; return; }
+    if (writer->output != NULL) {
+        if (writer->used + length >= writer->capacity) {
+            writer->ok = false;
+            return;
+        }
+        memcpy(writer->output + writer->used, text, length);
+    }
+    writer->used += length;
+}
+
+static void request_json_text(request_json_writer_t *writer, const char *text)
+{
+    request_json_text_n(writer, text, strlen(text));
+}
+
+static void request_json_char(request_json_writer_t *writer, char c)
+{
+    if (!writer->ok) return;
+    if (writer->used == SIZE_MAX) { writer->ok = false; return; }
+    if (writer->output != NULL) {
+        if (writer->used + 1U >= writer->capacity) {
+            writer->ok = false;
+            return;
+        }
+        writer->output[writer->used] = c;
+    }
+    ++writer->used;
+}
+
+static void request_json_string(request_json_writer_t *writer, const char *text)
+{
+    static const char hex[] = "0123456789abcdef";
+    const char *value = text != NULL ? text : "";
+    request_json_char(writer, '"');
+    for (const unsigned char *p = (const unsigned char *)value;
+         *p != 0U && writer->ok; ++p) {
+        const unsigned char c = *p;
+        switch (c) {
+        case '"': request_json_text(writer, "\\\""); break;
+        case '\\': request_json_text(writer, "\\\\"); break;
+        case '\b': request_json_text(writer, "\\b"); break;
+        case '\f': request_json_text(writer, "\\f"); break;
+        case '\n': request_json_text(writer, "\\n"); break;
+        case '\r': request_json_text(writer, "\\r"); break;
+        case '\t': request_json_text(writer, "\\t"); break;
+        default:
+            if (c < 0x20U) {
+                char escape[6] = {'\\', 'u', '0', '0',
+                                  hex[c >> 4], hex[c & 0x0fU]};
+                request_json_text_n(writer, escape, sizeof(escape));
+            } else {
+                request_json_char(writer, (char)c);
+            }
+            break;
+        }
+    }
+    request_json_char(writer, '"');
+}
+
+static void request_json_extra(request_json_writer_t *writer,
+                               const ykv_llm_test_extra_t *extra)
+{
+    /* Match the former cJSON path: an unknown extra type made request
+     * sizing/writing fail without producing a body. */
+    if (!writer->ok || extra == NULL ||
+        extra->type > YKV_LLM_TEST_EXTRA_JSON) {
+        writer->ok = false;
+        return;
+    }
+    request_json_char(writer, ',');
+    request_json_string(writer, extra->name);
+    request_json_char(writer, ':');
+    if (extra->type == YKV_LLM_TEST_EXTRA_STRING) {
+        request_json_string(writer, extra->value);
+    } else {
+        request_json_text(writer, extra->value);
     }
 }
 
@@ -91,63 +181,42 @@ static bool llm_request_valid(const char *model, const char *system_prompt,
     return !has_system || ykv_llm_test_system_prompt_valid(system_prompt);
 }
 
+static void write_llm_request_json(const char *model, const char *system_prompt,
+                                   const char *transcript,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count,
+                                   request_json_writer_t *writer)
+{
+    const bool has_system = system_prompt != NULL && system_prompt[0] != '\0';
+    request_json_text(writer, "{\"model\":");
+    request_json_string(writer, model);
+    request_json_text(writer, ",\"messages\":[");
+    if (has_system) {
+        request_json_text(writer, "{\"role\":\"system\",\"content\":");
+        request_json_string(writer, system_prompt);
+        request_json_text(writer, "},");
+    }
+    request_json_text(writer, "{\"role\":\"user\",\"content\":");
+    request_json_string(writer, transcript);
+    request_json_text(writer, "}],\"stream\":false");
+    for (size_t i = 0U; i < extra_count && writer->ok; ++i) {
+        request_json_extra(writer, &extras[i]);
+    }
+    request_json_char(writer, '}');
+}
+
 size_t ykv_json_llm_request_size(const char *model, const char *system_prompt,
                                  const char *transcript,
                                  const ykv_llm_test_extra_t *extras,
                                  size_t extra_count)
 {
     if (!llm_request_valid(model, system_prompt, transcript, extras, extra_count)) return 0U;
-    const bool has_system = system_prompt != NULL && system_prompt[0] != '\0';
-    cJSON *root = cJSON_CreateObject();
-    cJSON *messages = cJSON_CreateArray();
-    if (root == NULL || messages == NULL) {
-        cJSON_Delete(root);
-        cJSON_Delete(messages);
-        return 0U;
-    }
-    cJSON_AddStringToObject(root, "model", model);
-    if (has_system) {
-        cJSON *system_message = cJSON_CreateObject();
-        if (system_message == NULL ||
-            cJSON_AddStringToObject(system_message, "role", "system") == NULL ||
-            cJSON_AddStringToObject(system_message, "content", system_prompt) == NULL ||
-            cJSON_AddItemToArray(messages, system_message) == false) {
-            cJSON_Delete(system_message);
-            cJSON_Delete(root);
-            cJSON_Delete(messages);
-            return 0U;
-        }
-    }
-    cJSON *message = cJSON_CreateObject();
-    if (message == NULL ||
-        cJSON_AddStringToObject(message, "role", "user") == NULL ||
-        cJSON_AddStringToObject(message, "content", transcript) == NULL ||
-        cJSON_AddItemToArray(messages, message) == false) {
-        cJSON_Delete(message);
-        cJSON_Delete(root);
-        cJSON_Delete(messages);
-        return 0U;
-    }
-    if (cJSON_AddItemToObject(root, "messages", messages) == false) {
-        cJSON_Delete(messages);
-        cJSON_Delete(root);
-        return 0U;
-    }
-    cJSON_AddFalseToObject(root, "stream");
-    bool ok = true;
-    for (size_t i = 0U; i < extra_count && ok; ++i) {
-        if (!extra_add(root, &extras[i])) ok = false;
-    }
-    if (!ok) {
-        cJSON_Delete(root);
-        return 0U;
-    }
-    char *printed = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (printed == NULL) return 0U;
-    const size_t length = strlen(printed);
-    cJSON_free(printed);
-    return length == SIZE_MAX ? 0U : length + 1U;
+    request_json_writer_t writer;
+    request_json_begin(&writer, NULL, 0U);
+    write_llm_request_json(model, system_prompt, transcript, extras, extra_count,
+                           &writer);
+    if (!writer.ok || writer.used == SIZE_MAX) return 0U;
+    return writer.used + 1U;
 }
 
 size_t ykv_json_write_llm_request(const char *model, const char *system_prompt,
@@ -159,43 +228,13 @@ size_t ykv_json_write_llm_request(const char *model, const char *system_prompt,
     if (output == NULL || capacity == 0U ||
         capacity > (size_t)INT_MAX - 1U ||
         !llm_request_valid(model, system_prompt, transcript, extras, extra_count)) return 0U;
-    const bool has_system = system_prompt != NULL && system_prompt[0] != '\0';
-    cJSON *root = cJSON_CreateObject();
-    cJSON *messages = cJSON_CreateArray();
-    cJSON *message = cJSON_CreateObject();
-    cJSON *system_message = has_system ? cJSON_CreateObject() : NULL;
-    if (root == NULL || messages == NULL || message == NULL ||
-        (has_system && system_message == NULL)) {
-        cJSON_Delete(root);
-        cJSON_Delete(messages);
-        cJSON_Delete(message);
-        cJSON_Delete(system_message);
-        return 0U;
-    }
-    cJSON_AddStringToObject(root, "model", model);
-    if (has_system) {
-        cJSON_AddStringToObject(system_message, "role", "system");
-        cJSON_AddStringToObject(system_message, "content", system_prompt);
-        cJSON_AddItemToArray(messages, system_message);
-    }
-    cJSON_AddStringToObject(message, "role", "user");
-    cJSON_AddStringToObject(message, "content", transcript);
-    cJSON_AddItemToArray(messages, message);
-    cJSON_AddItemToObject(root, "messages", messages);
-    cJSON_AddFalseToObject(root, "stream");
-    for (size_t i = 0U; i < extra_count; ++i) {
-        if (!extra_add(root, &extras[i])) {
-            cJSON_Delete(root);
-            return 0U;
-        }
-    }
-    /* cJSON's preallocated writer reserves one guard byte in addition to the
-     * trailing NUL, so pass capacity + 1 while keeping the caller-facing limit
-     * at capacity bytes (JSON length + NUL). ensure() still rejects output
-     * whose length exceeds capacity - 1 without writing past capacity. */
-    const bool ok = cJSON_PrintPreallocated(root, output, (int)(capacity + 1U), false);
-    cJSON_Delete(root);
-    return ok ? strlen(output) : 0U;
+    request_json_writer_t writer;
+    request_json_begin(&writer, output, capacity);
+    write_llm_request_json(model, system_prompt, transcript, extras, extra_count,
+                           &writer);
+    if (!writer.ok) return 0U;
+    output[writer.used] = '\0';
+    return writer.used;
 }
 
 bool ykv_json_extract_stt_text(const char *input, size_t length,
@@ -401,6 +440,42 @@ static bool tts_request_valid(const char *model, const char *voice,
            valid_utf8(text, 0U);
 }
 
+static void request_json_speed(request_json_writer_t *writer,
+                               unsigned speed_x100)
+{
+    const unsigned whole = speed_x100 / 100U;
+    const unsigned fraction = speed_x100 % 100U;
+    char text[12];
+    if (fraction == 0U) {
+        (void)snprintf(text, sizeof(text), "%u", whole);
+    } else if (fraction % 10U == 0U) {
+        (void)snprintf(text, sizeof(text), "%u.%u", whole, fraction / 10U);
+    } else {
+        (void)snprintf(text, sizeof(text), "%u.%02u", whole, fraction);
+    }
+    request_json_text(writer, text);
+}
+
+static void write_tts_request_json(const char *model, const char *voice,
+                                   const char *text, unsigned speed_x100,
+                                   const ykv_llm_test_extra_t *extras,
+                                   size_t extra_count,
+                                   request_json_writer_t *writer)
+{
+    request_json_text(writer, "{\"model\":");
+    request_json_string(writer, model);
+    request_json_text(writer, ",\"voice\":");
+    request_json_string(writer, voice);
+    request_json_text(writer, ",\"input\":");
+    request_json_string(writer, text);
+    request_json_text(writer, ",\"response_format\":\"wav\",\"speed\":");
+    request_json_speed(writer, speed_x100);
+    for (size_t i = 0U; i < extra_count && writer->ok; ++i) {
+        request_json_extra(writer, &extras[i]);
+    }
+    request_json_char(writer, '}');
+}
+
 size_t ykv_json_tts_request_size(const char *model, const char *voice,
                                  const char *text, unsigned speed_x100,
                                  const ykv_llm_test_extra_t *extras,
@@ -408,24 +483,12 @@ size_t ykv_json_tts_request_size(const char *model, const char *voice,
 {
     if (!tts_request_valid(model, voice, text, speed_x100,
                            extras, extra_count)) return 0U;
-    cJSON *root = cJSON_CreateObject();
-    if (root == NULL) return 0U;
-    bool ok = cJSON_AddStringToObject(root, "model", model) != NULL &&
-              cJSON_AddStringToObject(root, "voice", voice) != NULL &&
-              cJSON_AddStringToObject(root, "input", text) != NULL &&
-              cJSON_AddStringToObject(root, "response_format", "wav") != NULL &&
-              cJSON_AddNumberToObject(root, "speed", (double)speed_x100 / 100.0) != NULL;
-    for (size_t i = 0U; i < extra_count && ok; ++i) ok = extra_add(root, &extras[i]);
-    if (!ok) {
-        cJSON_Delete(root);
-        return 0U;
-    }
-    char *printed = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (printed == NULL) return 0U;
-    const size_t length = strlen(printed);
-    cJSON_free(printed);
-    return length == SIZE_MAX ? 0U : length + 1U;
+    request_json_writer_t writer;
+    request_json_begin(&writer, NULL, 0U);
+    write_tts_request_json(model, voice, text, speed_x100, extras, extra_count,
+                           &writer);
+    if (!writer.ok || writer.used == SIZE_MAX) return 0U;
+    return writer.used + 1U;
 }
 
 size_t ykv_json_write_tts_request(const char *model, const char *voice,
@@ -438,22 +501,13 @@ size_t ykv_json_write_tts_request(const char *model, const char *voice,
         capacity > (size_t)INT_MAX - 1U ||
         !tts_request_valid(model, voice, text, speed_x100,
                            extras, extra_count)) return 0U;
-    cJSON *root = cJSON_CreateObject();
-    if (root == NULL) return 0U;
-    cJSON_AddStringToObject(root, "model", model);
-    cJSON_AddStringToObject(root, "voice", voice);
-    cJSON_AddStringToObject(root, "input", text);
-    cJSON_AddStringToObject(root, "response_format", "wav");
-    cJSON_AddNumberToObject(root, "speed", (double)speed_x100 / 100.0);
-    for (size_t i = 0U; i < extra_count; ++i) {
-        if (!extra_add(root, &extras[i])) {
-            cJSON_Delete(root);
-            return 0U;
-        }
-    }
-    const bool ok = cJSON_PrintPreallocated(root, output, (int)(capacity + 1U), false);
-    cJSON_Delete(root);
-    return ok ? strlen(output) : 0U;
+    request_json_writer_t writer;
+    request_json_begin(&writer, output, capacity);
+    write_tts_request_json(model, voice, text, speed_x100, extras, extra_count,
+                           &writer);
+    if (!writer.ok) return 0U;
+    output[writer.used] = '\0';
+    return writer.used;
 }
 
 size_t ykv_json_stt_part_count(size_t extra_count)

@@ -1042,6 +1042,38 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   `configured:false` with no reset/panic. The first `/` GET in the harness timed out while the
   serial reader was attached; a direct gzip `GET /` with `Connection: close` returned 200 and the
   hashes above, and repeated `/api/diagnostics` checks showed no reset/panic.
+- **Long-prompt heap-budget refactor and live panel verification (2026-12-20).** The remaining
+  `400 {"error":"memory"}` save failure was a heap-peak problem on the board's ~110,592-byte
+  largest free block, not an NVS-budget failure: around a 17.1–17.5 KiB prompt the save path
+  simultaneously held two config structs, the POST body, the prior prompt, the parsed cJSON
+  tree/prompt copy and a growing cJSON print buffer. The fix eliminates redundant JSON trees and
+  prompt copies instead of capping the prompt: length-bounded in-place JSON parsing with only JSON
+  whitespace after the value (trailing garbage, embedded NUL and duplicate top-level fields
+  including `schema` rejected), scratch configs without the prompt, prompt ownership transfer out
+  of cJSON, allocation-free public/stored config and LLM/TTS request writers, direct parse of NVS
+  records into the caller's config, NUL-terminated request bodies and early release of the prior
+  config. Persistence remains bounded only by the 24 KiB JSON/NVS record budget and 24 KiB
+  POST/request body budget. Host evidence: GNU ld `--wrap=malloc/calloc/realloc/free` accounting
+  enforces the 110,592-byte live-byte ceiling in `test_llm_test_config` and `test_llm_test_store`
+  for the 18,606-character apply/public JSON/stored JSON/LLM+TTS request writers/prompt parsing and
+  NVS save/load, Authorization retention, TTS speed formatting, malformed/escaped/duplicate/NUL
+  inputs and corrupted-record rejection; fresh host `ctest` is 10/10 PASS (HOST-UNIT, unsanitized
+  MinGW GCC 16.2.0, `-DYKV_HOST_SANITIZERS=OFF`). Final firmware `yankivo.bin` is `0xf67f0`
+  (1,009,648 bytes, sha256
+  `90044bf85a4f257f231f9917d8d62f804ecbc32da9dc3ed1098a77b519eda6b0`, 38% app-slot free), built
+  and full-layout flashed over COM7 (bootloader, partition table, app, `srmodels.bin`). Live COM7
+  evidence (`82e1703-dirty`): an 18,606-character UTF-8 prompt containing Turkish text, quotes,
+  backslash, newline and tab saved with `200 {"saved":true}`; `GET /api/llm-test/config` returned
+  200 with `prompt_chars=18606`, byte-equal UTF-8 content, `timeout_s:120`, `configured:true`,
+  `headers:["Authorization"]` and `extras:[user=string]`; `POST /api/llm-test/request` with
+  `{"input":"ping"}` returned `200 {"ok":true,"status":200,"response":"Pong."}` (4.22 s);
+  `{"input":"a\0b"}` returned `400 {"error":"invalid_input","field":"input"}`; the `P*18606`
+  prompt was restored and requested 200 again; diagnostics showed `generation:1`,
+  `sta_connected:true`, `ap_active:false`, `ip:"192.168.2.117"`, `portal_asset_bytes:12962`,
+  `free_heap:154332-163100` and no reset/panic. The earlier request `401`/`502` was experimentally
+  isolated to an invalid/unusable stored upstream token; no request-path code fix was needed and
+  the live request succeeds with the valid stored Authorization. Limits: bounded save/GET/request
+  evidence only; no full pipeline/acoustic re-record; device heap headroom/soak remains unmeasured.
 - **Review boundaries/findings.** The implemented schema-4 `appcfg` contract uses per-service
   `authorization_header` full-line strings and `headers_configured` booleans rather than the
   canonical §4.5 input-only `headers_json` object; the historical test-record API still accepts

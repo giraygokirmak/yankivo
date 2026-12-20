@@ -4,6 +4,7 @@
 #include "llm_test_store.h"
 #include "config_store.h"
 #include "nvs_mock.h"
+#include "alloc_budget.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -153,9 +154,18 @@ static void test_long_prompt_roundtrip_and_oversized_record(void)
     TEST_ASSERT_TRUE(stored_size > prompt_length);
     TEST_ASSERT_TRUE(stored_size <= YKV_LLM_TEST_JSON_MAX);
     const char *error = NULL;
+    /* Reproduce the board's ~110 KiB largest-free-block pressure during a
+     * near-budget panel save: hold an independent prompt-sized buffer to model
+     * the candidate prompt while save allocates its own NVS JSON blob. */
+    ykv_alloc_budget_begin(110592U);
+    char *panel_prompt_probe = (char *)malloc(prompt_length + 1U);
+    TEST_ASSERT_NOT_NULL(panel_prompt_probe);
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
                       ykv_llm_test_store_save_key(YKV_LLM_TEST_STORE_KEY, &config,
                                                   &error));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_TRUE(ykv_alloc_budget_peak() >= prompt_length + stored_size);
+    free(panel_prompt_probe);
     const int entry = ykv_nvs_mock_entry_find(YKV_LLM_TEST_STORE_PARTITION,
                                               YKV_LLM_TEST_STORE_NAMESPACE,
                                               YKV_LLM_TEST_STORE_KEY);
@@ -165,13 +175,41 @@ static void test_long_prompt_roundtrip_and_oversized_record(void)
 
     ykv_llm_test_config_t loaded;
     ykv_llm_test_defaults(&loaded);
+    ykv_alloc_budget_begin(110592U);
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
                       ykv_llm_test_store_load_key(YKV_LLM_TEST_STORE_KEY,
                                                   &loaded, &error));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_TRUE(ykv_alloc_budget_peak() > 0U);
     TEST_ASSERT_EQUAL_UINT32((uint32_t)prompt_length,
                              (uint32_t)loaded.system_prompt_length);
     TEST_ASSERT_EQUAL_STRING(prompt, loaded.system_prompt);
+    TEST_ASSERT_EQUAL_STRING("Bearer test-canary", loaded.headers[0].value);
     ykv_llm_test_wipe(&loaded);
+
+    /* A corrupted record must be rejected cleanly and leave defaults. */
+    const char *bad_blob = "{\"schema\":1,\"system_prompt\":";
+    const int bad_entry = ykv_nvs_mock_entry_find(
+        YKV_LLM_TEST_STORE_PARTITION, YKV_LLM_TEST_STORE_NAMESPACE,
+        YKV_LLM_TEST_STORE_KEY);
+    TEST_ASSERT_GREATER_THAN(-1, bad_entry);
+    TEST_ASSERT_EQUAL(ESP_OK, ykv_nvs_mock_entry_write(bad_entry, bad_blob,
+                                                       strlen(bad_blob)));
+    ykv_llm_test_defaults(&loaded);
+    error = NULL;
+    TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_BAD_SCHEMA,
+                      ykv_llm_test_store_load_key(YKV_LLM_TEST_STORE_KEY,
+                                                  &loaded, &error));
+    TEST_ASSERT_EQUAL_STRING("bad_schema", error);
+    TEST_ASSERT_NULL(loaded.system_prompt);
+    TEST_ASSERT_EQUAL_STRING("", loaded.base_url);
+    ykv_llm_test_wipe(&loaded);
+    /* Re-commit the valid record so the oversized-save rejection below still
+     * verifies preservation of the committed record rather than the corruption
+     * probe. */
+    TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
+                      ykv_llm_test_store_save_key(YKV_LLM_TEST_STORE_KEY,
+                                                  &config, &error));
 
     const size_t oversized_length = YKV_LLM_TEST_JSON_MAX;
     char *oversized_text = (char *)malloc(oversized_length + 1U);

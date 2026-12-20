@@ -418,6 +418,21 @@ static void test_json(void)
     CHECK(strstr(output, "\"stream\":false") != NULL);
     CHECK(strstr(output, "\"role\":\"system\",\"content\":\"Sistem\"") != NULL);
     CHECK(strstr(output, "\"role\":\"user\",\"content\":\"Merhaba\"") != NULL);
+    /* Escaping in model/name/value matches the prior cJSON writer, and an
+     * unknown extra type makes both size and write fail. */
+    const ykv_llm_test_extra_t escaped_extra[] = {
+        {.name = "note", .value = "a\"b\\c\n\t\b\f",
+         .type = YKV_LLM_TEST_EXTRA_STRING},
+    };
+    const size_t escaped_extra_n = ykv_json_write_llm_request(
+        "model", "Sistem", "Merhaba", escaped_extra, 1U, output, sizeof(output));
+    CHECK(escaped_extra_n != 0U);
+    CHECK(strstr(output, "\"note\":\"a\\\"b\\\\c\\n\\t\\b\\f\"") != NULL);
+    ykv_llm_test_extra_t bad_extra = {.name = "x", .value = "1",
+                                      .type = (uint8_t)(YKV_LLM_TEST_EXTRA_JSON + 1U)};
+    CHECK(ykv_json_llm_request_size("model", NULL, "Merhaba", &bad_extra, 1U) == 0U);
+    CHECK(ykv_json_write_llm_request("model", NULL, "Merhaba", &bad_extra, 1U,
+                                     output, sizeof(output)) == 0U);
     CHECK(ykv_json_write_llm_request("model", NULL, "Merhaba", NULL, 1U, output,
                                      sizeof(output)) == 0U);
     const char good[] = "{\"text\":\"Ses kayd\u0131\"}";
@@ -508,6 +523,21 @@ static void test_tts_and_multipart(void)
                                      text, sizeof(text)) == 0U);
     CHECK(ykv_json_write_tts_request("tts", "voice", "", 100, NULL, 0U,
                                      text, sizeof(text)) == 0U);
+    /* cJSON-equivalent speed formatting across the 50..200 x100 range. */
+    const char *expected_speeds[] = {
+        "\"speed\":0.5", "\"speed\":0.55", "\"speed\":1", "\"speed\":1.05",
+        "\"speed\":1.25", "\"speed\":1.5", "\"speed\":1.99", "\"speed\":2",
+    };
+    const unsigned speeds[] = {50U, 55U, 100U, 105U, 125U, 150U, 199U, 200U};
+    for (size_t i = 0U; i < sizeof(speeds) / sizeof(speeds[0]); ++i) {
+        const size_t speed_needed = ykv_json_tts_request_size(
+            "tts", "voice", "Merhaba", speeds[i], NULL, 0U);
+        CHECK(speed_needed > 0U);
+        CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", speeds[i],
+                                         NULL, 0U, text, speed_needed) ==
+              speed_needed - 1U);
+        CHECK(strstr(text, expected_speeds[i]) != NULL);
+    }
     const ykv_llm_test_extra_t tts_extras[] = {
         {.name = "instructions", .value = "F\u0131s\u0131lda", .type = YKV_LLM_TEST_EXTRA_STRING},
         {.name = "seed", .value = "7", .type = YKV_LLM_TEST_EXTRA_NUMBER},

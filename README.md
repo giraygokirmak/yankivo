@@ -269,6 +269,35 @@ unverified hardware-success claims.
   recorded in `docs/requirements-traceability.md`; backend completeness/required schema checks
   are unchanged.
 
+- **Long-prompt heap-budget fix (2026-12-20).** After the 24 KiB dedicated test-record partition
+  fix, saving the 18,606-character prompt still returned `400 {"error":"memory"}`. The board's
+  largest free block is ~110,592 bytes; the save path simultaneously held two config structs, the
+  POST body, the previous prompt, the parsed cJSON tree/prompt copy and a growing cJSON print
+  buffer, exhausting the largest free block around a 17.1–17.5 KiB prompt. The fix removes
+  redundant JSON trees and prompt copies rather than adding a character limit: bounded length-based
+  in-place JSON parsing with trailing-whitespace/embedded-NUL/duplicate-top-level-field checks,
+  scratch configs that exclude the prompt, ownership transfer of the new prompt out of the cJSON
+  tree, allocation-free public/stored config and LLM/TTS request writers, direct parse of NVS
+  records into the caller's config, NUL-terminated request bodies, and early release of the
+  previous config. Prompt/config persistence remains bounded only by the 24 KiB JSON/NVS budget
+  and 24 KiB POST-body budget. Host tests wrap `malloc`/`calloc`/`realloc`/`free` to enforce the
+  same 110,592-byte ceiling while exercising the 18,606-character save/apply/public JSON, stored
+  JSON, LLM/TTS request writers, prompt parsing and NVS save/load, plus malformed/escaped/duplicate
+  inputs and Authorization retention; fresh host `ctest` is 10/10 PASS (HOST-UNIT, unsanitized
+  MinGW GCC 16.2.0, `-DYKV_HOST_SANITIZERS=OFF`). Firmware rebuilt to `yankivo.bin` `0xf67f0`
+  (1,009,648 bytes, sha256
+  `90044bf85a4f257f231f9917d8d62f804ecbc32da9dc3ed1098a77b519eda6b0`, 38% app-slot free) and
+  full-layout flashed over COM7. Live `82e1703-dirty` verification: an 18,606-character UTF-8
+  prompt containing Turkish text, quotes, backslash, newline and tab saved with
+  `200 {"saved":true}`, GET returned identical UTF-8 bytes, `POST /api/llm-test/request`
+  `{"input":"ping"}` returned `200 {"ok":true,"status":200,"response":"Pong."}`, an embedded-NUL
+  input was rejected `400 {"error":"invalid_input","field":"input"}`, the `P*18606` prompt was
+  restored and re-requested 200, and diagnostics showed `generation:1`, `sta_connected:true`, no
+  reset/panic. The earlier request `401`/`502` was isolated to an invalid/unusable stored upstream
+  token; no request-path code change was needed and the live request succeeded with the valid
+  stored Authorization. Host results are allocation-budget software evidence only; actual device
+  heap headroom/soak remains NOT MEASURED.
+
 - **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
   maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.
   When that session is archived, `/v1/chat/completions` answers 409 and the chain reports

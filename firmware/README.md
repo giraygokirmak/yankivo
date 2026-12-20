@@ -264,6 +264,25 @@ blocked**.
   compile-time `YKV_LLM_TEST_NVS_PAGE_SIZE` is 4096 and `YKV_LLM_TEST_JSON_MAX`/
   `YKV_LLM_TEST_REQUEST_BODY_MAX` are 24 KiB (`YKV_LLM_TEST_PUBLIC_JSON_MAX` = 24 KiB + 256 bytes).
   Retained `appcfg` test records are explicitly not migrated.
+- Long-prompt heap-budget refactor (2026-12-20): the 18,606-character save's `400 {"error":"memory"}`
+  came from simultaneous heap allocations on the board's ~110,592-byte largest free block (two
+  config structs, POST body, prior prompt, parsed cJSON tree/prompt copy and cJSON print growth)
+  once the prompt reached ~17.1–17.5 KiB. The save/load/request paths now parse length-bounded JSON
+  in place, reject trailing garbage/embedded NUL/duplicate top-level fields (including `schema`),
+  use scratch configs without the prompt, transfer prompt ownership out of cJSON, serialize
+  config/public/stored JSON and LLM/TTS request bodies with allocation-free writers, parse NVS
+  records directly into the caller's config, NUL-terminate request bodies and release the prior
+  config early. No prompt character cap was added. Host tests use GNU ld `--wrap` allocation
+  accounting with a 110,592-byte ceiling for the 18,606-character apply/public/stored/request/TTS
+  and NVS save/load cases; fresh host `ctest` is 10/10 PASS (unsanitized MinGW GCC 16.2.0,
+  `-DYKV_HOST_SANITIZERS=OFF`). Final firmware `yankivo.bin` is `0xf67f0` (1,009,648 bytes, sha256
+  `90044bf85a4f257f231f9917d8d62f804ecbc32da9dc3ed1098a77b519eda6b0`, 38% app-slot free), flashed
+  full-layout over COM7. Live `82e1703-dirty`: 18,606-character UTF-8 prompt with quotes/backslash/
+  newline/tab saved `200 {"saved":true}`, GET matched exact UTF-8 bytes, panel LLM request returned
+  `200 {"ok":true,"status":200,"response":"Pong."}`, embedded-NUL input returned `400
+  {"error":"invalid_input","field":"input"}`, `P*18606` restored and requested 200 with no
+  reset/panic (`generation:1`, `sta_connected:true`, `free_heap:154332-163100`, portal asset
+  12,962 bytes). The prior `401`/`502` was an invalid stored upstream token, not a request-path bug.
 - Review boundaries/remaining findings: the test-record backend API still accepts `Authorization`
   as a header name in its historical `headers` array for direct API callers (duplicates rejected
   case-insensitively and empty value retains; the portal UI restricts Authorization to the

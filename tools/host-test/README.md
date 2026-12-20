@@ -41,6 +41,14 @@ not a successful test.
   record, `erase_all()` failure handling, `appcfg` isolation, BOOT factory-reset
   clear ordering and post-erase reuse; it links the same `nvs_mock.c`.
 
+- `alloc_budget.c` / `alloc_budget.h`: host-only allocation accounting linked with GNU ld
+  `--wrap=malloc/--wrap=calloc/--wrap=realloc/--wrap=free` for `test_llm_test_config` and
+  `test_llm_test_store`. It enforces a configurable live-byte ceiling (110,592 bytes in the
+  long-prompt regressions) to model the board's largest-free-block pressure. The tests cover the
+  18,606-character prompt apply/public JSON/stored JSON/LLM+TTS request writers/prompt parsing/NVS
+  save+load, malformed/escaped/duplicate/embedded-NUL inputs, Authorization retention and TTS speed
+  formatting. Without GNU ld wrapping the accounting helpers are no-ops.
+
 Coverage totals 10/10 CTest targets (including `llm_test_store_mock`).
 Compile warnings are errors (`-Wall -Wextra -Wpedantic -Werror` on GCC/Clang).
 `YKV_HOST_SANITIZERS=ON` requires an instrumented executable that compiles,

@@ -3,6 +3,7 @@
 #include "llm_test_config.h"
 #include "json_protocol.h"
 #include "unity.h"
+#include "alloc_budget.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -662,6 +663,56 @@ static void test_rejections(void)
         ykv_llm_test_apply_json(&current, missing, strlen(missing), false,
                                 &candidate, &error));
     TEST_ASSERT_EQUAL_STRING("model_id", error.field);
+    /* Trailing JSON whitespace is accepted; trailing garbage, an embedded NUL
+     * after the object, and a duplicate top-level field are rejected. */
+    const char *good_tail =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"} \t\r\n";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&current, good_tail, strlen(good_tail), false,
+                                &candidate, &error));
+    const char *garbage_tail =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"}x";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
+        ykv_llm_test_apply_json(&current, garbage_tail, strlen(garbage_tail),
+                                false, &candidate, &error));
+    TEST_ASSERT_NULL(error.field);
+    const char nul_tail[] =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"}\0 ";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
+        ykv_llm_test_apply_json(&current, nul_tail, sizeof(nul_tail) - 1U,
+                                false, &candidate, &error));
+    TEST_ASSERT_NULL(error.field);
+    /* Embedded NUL inside a JSON string value or body is rejected. */
+    const char nul_inside[] =
+        "{\"system_prompt\":\"a\0b\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
+        ykv_llm_test_apply_json(&current, nul_inside, sizeof(nul_inside) - 1U,
+                                false, &candidate, &error));
+    TEST_ASSERT_NULL(error.field);
+    /* A body that holds an object with a literal NUL before its closing brace
+     * cannot smuggle a prompt past the length-bounded parse. */
+    const char nul_gap[] =
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"}\0"
+        "{\"system_prompt\":\"sneak\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
+        ykv_llm_test_apply_json(&current, nul_gap, sizeof(nul_gap) - 1U,
+                                false, &candidate, &error));
+    TEST_ASSERT_NULL(error.field);
+
+    const char *dup_url =
+        "{\"base_url\":\"https://api.example.com/v1\","
+        "\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_UNKNOWN_FIELD,
+        ykv_llm_test_apply_json(&current, dup_url, strlen(dup_url), false,
+                                &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("base_url", error.field);
+    const char *dup_schema =
+        "{\"schema\":1,\"schema\":1,\"base_url\":\"https://api.example.com/v1\","
+        "\"model_id\":\"m\"}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_UNKNOWN_FIELD,
+        ykv_llm_test_apply_json(&current, dup_schema, strlen(dup_schema), false,
+                                &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("schema", error.field);
     /* Empty body is invalid JSON; a body over the JSON budget is TOO_LARGE. */
     TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
         ykv_llm_test_apply_json(&current, "", 0U, false, &candidate, &error));
@@ -693,12 +744,27 @@ static void test_parse_prompt(void)
     TEST_ASSERT_EQUAL_STRING("Merhaba \"dünya\"", output);
     const char *bad[] = {
         "{}", "{\"input\":\"\"}", "{\"input\":\"x\",\"extra\":1}",
-        "{\"input\":1}", "not json",
+        "{\"input\":1}", "not json", "{\"input\":\"x\"}garbage",
+        "{\"input\":\"x\",\"input\":\"y\"}",
     };
     for (size_t i = 0U; i < sizeof(bad) / sizeof(bad[0]); ++i) {
         TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(bad[i], strlen(bad[i]), output,
                                                     sizeof(output)));
     }
+    /* Trailing JSON whitespace is accepted; an embedded NUL after the object
+     * (not a C-string terminator for this length-based parser) is rejected. */
+    const char whitespace_tail[] = "{\"input\":\"x\"} \t\r\n";
+    TEST_ASSERT_TRUE(ykv_llm_test_parse_prompt(whitespace_tail,
+                                               sizeof(whitespace_tail) - 1U,
+                                               output, sizeof(output)));
+    TEST_ASSERT_EQUAL_STRING("x", output);
+    const char nul_tail[] = "{\"input\":\"x\"}\0 ";
+    TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(nul_tail, sizeof(nul_tail) - 1U,
+                                                output, sizeof(output)));
+    const char nul_inside[] = "{\"input\":\"a\0b\"}";
+    TEST_ASSERT_FALSE(ykv_llm_test_parse_prompt(nul_inside,
+                                                sizeof(nul_inside) - 1U,
+                                                output, sizeof(output)));
     /* A full LLM answer (>1000 chars) is accepted by both parsers; the output
      * buffer is the only bound. */
     const size_t long_length = 9000U;
@@ -742,6 +808,331 @@ static void test_parse_prompt(void)
     TEST_ASSERT_EQUAL_UINT(1500U, (unsigned)strlen(long_output_1501));
 }
 
+/* Reproduce the board's limited largest-free-block pressure on the host: a
+ * 17.5 KiB prompt previously returned 400 {"error":"memory"} at ~17.5k chars.
+ * The board reports 110,592 bytes largest free; the 18,606-character save,
+ * GET/public JSON, stored JSON and request writer must stay well below that
+ * with no redundant prompt/config copies or cJSON print growth. */
+static void test_long_prompt_allocation_budget(void)
+{
+    const size_t prompt_length = 18606U;
+    const size_t prefix_length = sizeof("{\"system_prompt\":\"") - 1U;
+    char *prompt = (char *)malloc(prompt_length + 1U);
+    char *body = (char *)malloc(prompt_length + 32U);
+    TEST_ASSERT_NOT_NULL(prompt);
+    TEST_ASSERT_NOT_NULL(body);
+    memset(prompt, 'p', prompt_length);
+    prompt[prompt_length] = '\0';
+    memcpy(body, "{\"system_prompt\":\"", prefix_length);
+    memcpy(body + prefix_length, prompt, prompt_length);
+    memcpy(body + prefix_length + prompt_length, "\"}", 2U);
+    const size_t body_length = prefix_length + prompt_length + 2U;
+
+    ykv_llm_test_config_t current;
+    ykv_llm_test_config_t candidate;
+    ykv_llm_test_defaults(&current);
+    ykv_llm_test_defaults(&candidate);
+    const char *base =
+        "{\"base_url\":\"http://192.168.2.10:18789/v1\","
+        "\"model_id\":\"openclaw/main\",\"headers\":"
+        "[{\"name\":\"Authorization\",\"value\":\"Bearer budget-canary\"}],"
+        "\"extras\":[{\"name\":\"user\",\"type\":\"string\","
+        "\"value\":\"yankivo/esp32/main\"}]}";
+    ykv_config_input_error_t error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&current, base, strlen(base), false, &current,
+                                &error));
+    /* Model the live regression: the device already holds a 17,400-character
+     * stored prompt while saving the 18,606-character replacement. */
+    const size_t prior_prompt_length = 17400U;
+    char *prior_prompt = (char *)malloc(prior_prompt_length + 1U);
+    TEST_ASSERT_NOT_NULL(prior_prompt);
+    memset(prior_prompt, 'o', prior_prompt_length);
+    prior_prompt[prior_prompt_length] = '\0';
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&current, prior_prompt));
+
+    /* Charge the panel's resident objects: current+candidate config structs,
+     * the POST body buffer, and the existing 17,400-byte prompt. apply_json
+     * additionally allocates its scratch struct, parsed cJSON tree and the
+     * transferred new 18,606-byte prompt, all inside the same 110,592-byte
+     * largest-free-block ceiling. The probe buffers stay charged but are not
+     * written, so the transfer's byte-identity can still be checked below. */
+    ykv_alloc_budget_begin(110592U);
+    void *panel_structs_probe = malloc(2U * sizeof(ykv_llm_test_config_t));
+    void *panel_body_probe = malloc(body_length + 1U);
+    void *panel_prior_prompt_probe = malloc(prior_prompt_length + 1U);
+    TEST_ASSERT_NOT_NULL(panel_structs_probe);
+    TEST_ASSERT_NOT_NULL(panel_body_probe);
+    TEST_ASSERT_NOT_NULL(panel_prior_prompt_probe);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&current, body, body_length, false, &candidate,
+                                &error));
+    ykv_alloc_budget_end();
+    free(panel_prior_prompt_probe);
+    free(panel_body_probe);
+    free(panel_structs_probe);
+    free(prior_prompt);
+    /* The legacy path peaked with two prompt copies + two structs + the
+     * parsed tree + cJSON print growth; after the refactor the same save
+     * finishes below the 110,592-byte largest-free-block ceiling. */
+    TEST_ASSERT_TRUE(ykv_alloc_budget_peak() >
+                     2U * sizeof(ykv_llm_test_config_t));
+    TEST_ASSERT_TRUE(ykv_alloc_budget_peak() < 110592U);
+    TEST_ASSERT_TRUE(ykv_alloc_budget_live() <= ykv_alloc_budget_peak());
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)prompt_length,
+                             (uint32_t)candidate.system_prompt_length);
+    TEST_ASSERT_EQUAL_STRING(prompt, candidate.system_prompt);
+
+    /* The saved Authorization secret survives a long system-prompt save. */
+    TEST_ASSERT_EQUAL_UINT32(1U, (uint32_t)candidate.header_count);
+    TEST_ASSERT_EQUAL_STRING("Bearer budget-canary",
+                             candidate.headers[0].value);
+
+    /* Public GET JSON and stored JSON serialize without a growing cJSON
+     * print buffer; exact sizes include one trailing NUL. */
+    /* GET holds the config struct, then allocates the dynamic JSON response. */
+    ykv_alloc_budget_begin(110592U);
+    void *get_config_probe = malloc(sizeof(ykv_llm_test_config_t));
+    TEST_ASSERT_NOT_NULL(get_config_probe);
+    const size_t public_size = ykv_llm_test_json_size(&candidate, true);
+    TEST_ASSERT_TRUE(public_size > prompt_length &&
+                     public_size <= YKV_LLM_TEST_PUBLIC_JSON_MAX);
+    char *public_json = (char *)malloc(public_size);
+    TEST_ASSERT_NOT_NULL(public_json);
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&candidate, public_json,
+                                              public_size));
+    ykv_alloc_budget_end();
+    free(get_config_probe);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(public_size - 1U),
+                             (uint32_t)strlen(public_json));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, prompt));
+    TEST_ASSERT_NULL(strstr(public_json, "budget-canary"));
+    free(public_json);
+
+    ykv_alloc_budget_begin(110592U);
+    const size_t stored_size = ykv_llm_test_json_size(&candidate, false);
+    TEST_ASSERT_TRUE(stored_size > 0U && stored_size <= YKV_LLM_TEST_JSON_MAX);
+    char *stored_json = (char *)malloc(stored_size);
+    TEST_ASSERT_NOT_NULL(stored_json);
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&candidate, stored_json,
+                                              stored_size));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(stored_size - 1U),
+                             (uint32_t)strlen(stored_json));
+    TEST_ASSERT_NOT_NULL(strstr(stored_json, prompt));
+
+    /* Outgoing LLM request body for a long saved prompt, sized without a cJSON
+     * tree or geometric print buffer. */
+    /* The request path holds the loaded config and the outgoing body; prompt
+     * parsing/answer buffers are outside this top-level panel request test. */
+    ykv_alloc_budget_begin(110592U);
+    void *request_config_probe = malloc(sizeof(ykv_llm_test_config_t));
+    TEST_ASSERT_NOT_NULL(request_config_probe);
+    const size_t request_size = ykv_json_llm_request_size(
+        "openclaw/main", candidate.system_prompt, "Merhaba", candidate.extras,
+        candidate.extra_count);
+    TEST_ASSERT_TRUE(request_size > prompt_length);
+    char *request = (char *)malloc(request_size);
+    TEST_ASSERT_NOT_NULL(request);
+    const size_t request_n = ykv_json_write_llm_request(
+        "openclaw/main", candidate.system_prompt, "Merhaba", candidate.extras,
+        candidate.extra_count, request, request_size);
+    ykv_alloc_budget_end();
+    free(request_config_probe);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(request_size - 1U),
+                             (uint32_t)request_n);
+    TEST_ASSERT_NOT_NULL(strstr(request, prompt));
+    TEST_ASSERT_NOT_NULL(strstr(request,
+        "\"role\":\"user\",\"content\":\"Merhaba\""));
+    TEST_ASSERT_NOT_NULL(strstr(request, "\"user\":\"yankivo/esp32/main\""));
+    free(request);
+
+    /* Outgoing TTS request body for a long saved answer, same allocation-free
+     * writer with extras and exact capacity. */
+    ykv_alloc_budget_begin(110592U);
+    const size_t tts_size = ykv_json_tts_request_size(
+        "tts-1", "alloy", candidate.system_prompt, 105U, candidate.extras,
+        candidate.extra_count);
+    TEST_ASSERT_TRUE(tts_size > prompt_length);
+    char *tts_request = (char *)malloc(tts_size);
+    TEST_ASSERT_NOT_NULL(tts_request);
+    const size_t tts_n = ykv_json_write_tts_request(
+        "tts-1", "alloy", candidate.system_prompt, 105U, candidate.extras,
+        candidate.extra_count, tts_request, tts_size);
+    ykv_alloc_budget_end();
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(tts_size - 1U), (uint32_t)tts_n);
+    TEST_ASSERT_NOT_NULL(strstr(tts_request, prompt));
+    TEST_ASSERT_NOT_NULL(strstr(tts_request,
+        "\"response_format\":\"wav\",\"speed\":1.05"));
+    TEST_ASSERT_NOT_NULL(strstr(tts_request, "\"user\":\"yankivo/esp32/main\""));
+    free(tts_request);
+    free(stored_json);
+
+    /* Prompt parsed out of a POST request body without copying the input to a
+     * second buffer or cJSON tree string. */
+    char *input_body = (char *)malloc(prompt_length + 32U);
+    char *decoded = (char *)malloc(prompt_length + 1U);
+    TEST_ASSERT_NOT_NULL(input_body);
+    TEST_ASSERT_NOT_NULL(decoded);
+    memcpy(input_body, "{\"input\":\"", 10U);
+    memcpy(input_body + 10U, prompt, prompt_length);
+    memcpy(input_body + 10U + prompt_length, "\"}", 2U);
+    /* The panel request holds the config struct, decoded prompt, and answer
+     * buffer (16 KiB) while parsing/calling upstream. Charging those buffers
+     * here stays inside the same 110,592-byte largest-free-block model. */
+    ykv_alloc_budget_begin(110592U);
+    void *request_struct_probe = malloc(sizeof(ykv_llm_test_config_t));
+    void *request_body_probe = malloc(10U + prompt_length + 2U + 1U);
+    char *request_answer_probe = (char *)malloc(16U * 1024U + 1U);
+    TEST_ASSERT_NOT_NULL(request_struct_probe);
+    TEST_ASSERT_NOT_NULL(request_body_probe);
+    TEST_ASSERT_NOT_NULL(request_answer_probe);
+    TEST_ASSERT_TRUE(ykv_llm_test_parse_prompt(input_body,
+                                               10U + prompt_length + 2U,
+                                               decoded, prompt_length + 1U));
+    const size_t long_request_size = ykv_json_llm_request_size(
+        "openclaw/main", decoded, "Merhaba", candidate.extras,
+        candidate.extra_count);
+    char *long_request = (char *)malloc(long_request_size);
+    TEST_ASSERT_NOT_NULL(long_request);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)(long_request_size - 1U),
+        (uint32_t)ykv_json_write_llm_request(
+            "openclaw/main", decoded, "Merhaba", candidate.extras,
+            candidate.extra_count, long_request, long_request_size));
+    ykv_alloc_budget_end();
+    free(long_request);
+    free(request_answer_probe);
+    free(request_body_probe);
+    free(request_struct_probe);
+    TEST_ASSERT_EQUAL_STRING(prompt, decoded);
+    free(decoded);
+    free(input_body);
+
+    ykv_llm_test_wipe(&candidate);
+    ykv_llm_test_wipe(&current);
+    free(body);
+    free(prompt);
+}
+
+/* Malformed, duplicate-key and escaped long-prompt bodies stay inside the same
+ * allocation budget and leave the previous candidate intact on rejection. */
+static void test_alloc_budget_malformed_and_escaped(void)
+{
+    /* Escaped/UTF-8 content still has no character cap; keep the raw prompt
+     * inside the 24 KiB JSON ceiling once JSON escaping is applied. */
+    /* Every quote/backslash/newline expands to two bytes in JSON, so keep the
+     * raw text smaller to stay inside the 24 KiB config JSON ceiling. */
+    const size_t escaped_raw = 7000U;
+    char *raw = (char *)malloc(escaped_raw + 1U);
+    char *escaped = (char *)malloc(escaped_raw * 2U + 1U);
+    TEST_ASSERT_NOT_NULL(raw);
+    TEST_ASSERT_NOT_NULL(escaped);
+    size_t used = 0U;
+    for (size_t i = 0U; i < escaped_raw; ++i) {
+        const char c = (i % 4U == 0U) ? '"' : (i % 4U == 1U) ? '\\' :
+                       (i % 4U == 2U) ? '\n' : 'T';
+        raw[i] = c;
+        if (c == '"' || c == '\\' || c == '\n') {
+            escaped[used++] = '\\';
+            escaped[used++] = (c == '\n') ? 'n' : c;
+        } else {
+            escaped[used++] = c;
+        }
+    }
+    raw[escaped_raw] = '\0';
+    escaped[used] = '\0';
+    const size_t prefix_length = sizeof("{\"system_prompt\":\"") - 1U;
+    char *body = (char *)malloc(prefix_length + used + 2U);
+    TEST_ASSERT_NOT_NULL(body);
+    memcpy(body, "{\"system_prompt\":\"", prefix_length);
+    memcpy(body + prefix_length, escaped, used);
+    memcpy(body + prefix_length + used, "\"}", 2U);
+    const size_t body_length = prefix_length + used + 2U;
+    TEST_ASSERT_TRUE(body_length <= YKV_LLM_TEST_JSON_MAX);
+
+    ykv_llm_test_config_t current;
+    ykv_llm_test_config_t candidate;
+    ykv_llm_test_defaults(&current);
+    ykv_llm_test_defaults(&candidate);
+    const char *base =
+        "{\"base_url\":\"http://192.168.2.10:18789/v1\","
+        "\"model_id\":\"openclaw/main\",\"headers\":"
+        "[{\"name\":\"Authorization\",\"value\":\"Bearer escaped-canary\"}]}";
+    ykv_config_input_error_t error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&current, base, strlen(base), false, &current,
+                                &error));
+    ykv_alloc_budget_begin(110592U);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&current, body, body_length, false, &candidate,
+                                &error));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_TRUE(ykv_alloc_budget_peak() > 0U);
+    TEST_ASSERT_EQUAL_STRING(raw, candidate.system_prompt);
+    TEST_ASSERT_EQUAL_STRING("Bearer escaped-canary",
+                             candidate.headers[0].value);
+
+    /* The serialized stored/public/request views re-escape the same content
+     * without another copy beyond the output buffer. */
+    ykv_alloc_budget_begin(110592U);
+    const size_t stored_size = ykv_llm_test_json_size(&candidate, false);
+    TEST_ASSERT_TRUE(stored_size > used &&
+                     stored_size <= YKV_LLM_TEST_JSON_MAX);
+    char *stored = (char *)malloc(stored_size);
+    TEST_ASSERT_NOT_NULL(stored);
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&candidate, stored, stored_size));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_NOT_NULL(strstr(stored, escaped));
+    free(stored);
+
+    /* A missing/malformed end and a duplicate top-level key must fail inside
+     * budget and restore the rejected candidate to the previous full prompt. */
+    const size_t bad_prompt_length = 18606U;
+    char *bad = (char *)malloc(bad_prompt_length + 32U);
+    TEST_ASSERT_NOT_NULL(bad);
+    memcpy(bad, "{\"system_prompt\":\"", prefix_length);
+    memset(bad + prefix_length, 'p', bad_prompt_length);
+    memcpy(bad + prefix_length + bad_prompt_length, "\"", 1U);
+    ykv_llm_test_config_t rejected;
+    ykv_llm_test_defaults(&rejected);
+    ykv_alloc_budget_begin(110592U);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON,
+        ykv_llm_test_apply_json(&candidate, bad,
+                                prefix_length + bad_prompt_length + 1U, false,
+                                &rejected, &error));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_EQUAL_STRING(raw, rejected.system_prompt);
+    TEST_ASSERT_EQUAL_STRING("Bearer escaped-canary",
+                             rejected.headers[0].value);
+    ykv_llm_test_defaults(&rejected);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_UNKNOWN_FIELD,
+        ykv_llm_test_apply_json(&candidate,
+                                "{\"system_prompt\":\"a\",\"system_prompt\":\"b\"}",
+                                strlen("{\"system_prompt\":\"a\",\"system_prompt\":\"b\"}"),
+                                false, &rejected, &error));
+    TEST_ASSERT_EQUAL_STRING("system_prompt", error.field);
+    TEST_ASSERT_EQUAL_STRING(raw, rejected.system_prompt);
+    ykv_llm_test_wipe(&rejected);
+    free(bad);
+
+    /* Omitting system_prompt keeps the previous full prompt through a budgeted
+     * merge and a rejected update leaves it intact. */
+    ykv_alloc_budget_begin(110592U);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&candidate, "{\"timeout_s\":45}",
+                                strlen("{\"timeout_s\":45}"), false, &candidate,
+                                &error));
+    ykv_alloc_budget_end();
+    TEST_ASSERT_EQUAL_UINT16(45U, candidate.timeout_s);
+    TEST_ASSERT_EQUAL_STRING(raw, candidate.system_prompt);
+
+    ykv_llm_test_wipe(&candidate);
+    ykv_llm_test_wipe(&current);
+    free(body);
+    free(escaped);
+    free(raw);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -749,5 +1140,7 @@ int main(void)
     RUN_TEST(test_system_prompt_setter_and_validation);
     RUN_TEST(test_rejections);
     RUN_TEST(test_parse_prompt);
+    RUN_TEST(test_long_prompt_allocation_budget);
+    RUN_TEST(test_alloc_budget_malformed_and_escaped);
     return UNITY_END();
 }

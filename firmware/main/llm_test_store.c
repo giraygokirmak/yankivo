@@ -72,37 +72,25 @@ ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
     size_t actual = length;
     result = nvs_get_blob(handle, key, blob, &actual);
     nvs_close(handle);
-    /* Heap-owned: each test record is over 4 KiB, and the load parse also
-     * allocates a scratch record; stack copies overflow the 12 KiB HTTP task
-     * stack. */
-    ykv_llm_test_config_t *loaded =
-        (ykv_llm_test_config_t *)malloc(sizeof(*loaded));
-    if (loaded == NULL) {
-        wipe(blob, length);
-        free(blob);
-        if (error != NULL) *error = "memory";
-        return YKV_LLM_TEST_STORE_MEMORY;
-    }
-    ykv_llm_test_defaults(loaded);
+    blob[length] = '\0';
+    /* Parse directly into the caller's already-defaulted config. The previous
+     * implementation allocated an extra 6 KiB config struct plus a second
+     * scratch struct, which pushed a near-budget prompt over the board's
+     * largest free heap block during panel save/load. A failure leaves the
+     * caller reset to defaults below. */
     ykv_config_input_error_t input_error = {0};
     const bool parsed = result == ESP_OK && actual == length &&
-        ykv_llm_test_apply_stored_json(loaded, blob, length, true, loaded, &input_error) ==
-            YKV_CONFIG_INPUT_OK &&
-        ykv_llm_test_config_valid(loaded, true);
-    wipe(blob, length);
+        ykv_llm_test_apply_stored_json(config, blob, length, true, config,
+                                       &input_error) == YKV_CONFIG_INPUT_OK &&
+        ykv_llm_test_config_valid(config, true);
+    wipe(blob, length + 1U);
     free(blob);
     if (!parsed) {
-        ykv_llm_test_wipe(loaded);
-        free(loaded);
         ykv_llm_test_wipe(config);
         ykv_llm_test_defaults(config);
         if (error != NULL) *error = "bad_schema";
         return YKV_LLM_TEST_STORE_BAD_SCHEMA;
     }
-    ykv_llm_test_wipe(config);
-    *config = *loaded;
-    memset(loaded, 0, sizeof(*loaded));
-    free(loaded);
     return YKV_LLM_TEST_STORE_OK;
 }
 

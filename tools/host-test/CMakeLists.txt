@@ -130,6 +130,7 @@ add_test(NAME product_protocol COMMAND test_product_protocol)
 
 add_executable(test_llm_test_config
     "${TEST_SOURCE_DIR}/test_llm_test_config.c"
+    "${TEST_SOURCE_DIR}/alloc_budget.c"
     "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
     "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
     "${FROZEN_FIRMWARE_DIR}/text_speech.c"
@@ -142,6 +143,11 @@ target_include_directories(test_llm_test_config PRIVATE
     "${UNITY_DIR}"
 )
 ykv_test_options(test_llm_test_config)
+target_compile_definitions(test_llm_test_config PRIVATE YKV_TEST_ALLOC_BUDGET_WRAP=1)
+if(NOT MSVC)
+    target_link_options(test_llm_test_config PRIVATE
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
+endif()
 target_link_libraries(test_llm_test_config PRIVATE app_config_host)
 add_test(NAME llm_test_config COMMAND test_llm_test_config)
 
@@ -241,6 +247,7 @@ if(YKV_NVS_MOCK_TEST)
 
     add_executable(test_llm_test_store
         "${TEST_SOURCE_DIR}/test_llm_test_store.c"
+        "${TEST_SOURCE_DIR}/alloc_budget.c"
         "${TEST_SOURCE_DIR}/nvs_mock.c"
         "${FROZEN_FIRMWARE_DIR}/llm_test_store.c"
         "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
@@ -270,6 +277,11 @@ if(YKV_NVS_MOCK_TEST)
         "${IDF_PATH}/components/esp_partition/include"
     )
     ykv_test_options(test_llm_test_store)
+    target_compile_definitions(test_llm_test_store PRIVATE YKV_TEST_ALLOC_BUDGET_WRAP=1)
+    if(NOT MSVC)
+        target_link_options(test_llm_test_store PRIVATE
+            -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
+    endif()
     target_link_libraries(test_llm_test_store PRIVATE app_config_host)
     add_test(NAME llm_test_store_mock COMMAND test_llm_test_store)
 endif()

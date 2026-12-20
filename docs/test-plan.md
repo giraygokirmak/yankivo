@@ -565,7 +565,12 @@ coverage (`tools/host-test`, 10/10 tests PASS, unsanitized MinGW GCC 16.2.0 buil
 `-DYKV_HOST_SANITIZERS=OFF`; MinGW configure reported
 `Performing Test YKV_SANITIZER_RUNTIME_WORKS - Failed`, so no ASan/UBSan pass is claimed) exercises
 the schema-4 parser, store mock, portal markup and protocol budgets; a mocked-fetch
-headless-Chrome DOM check additionally passed 52/52 assertions (HOST-UNIT/DOM only). Device
+headless-Chrome DOM check additionally passed 52/52 assertions (HOST-UNIT/DOM only). The
+`test_llm_test_config` and `test_llm_test_store` targets additionally wrap
+`malloc/calloc/realloc/free` with GNU ld `--wrap` and enforce a 110,592-byte live-byte ceiling for
+18,606-character prompt apply/public/stored/request/prompt-parse and NVS save/load paths,
+malformed/escaped/duplicate/NUL inputs, Authorization retention and TTS speed formatting
+(HOST-UNIT software allocation-budget evidence only; not device heap headroom). Device
 partial evidence from COM7 current review firmware (`yankivo.bin` `0xfb720` = 1,029,920 bytes,
 sha256 `bd60797757577efa67bf3c279b63c3e2c97c3fd86ff693cb0c0115a243be06c5`, project version
 `332c19f-dirty`; prior dedupe/first-setup images `014097b`/`0xfb6b0`, `0xfb6e0` and
@@ -591,7 +596,17 @@ and control per panel, one STT language, one TTS voice, default 0.6 s silence st
 duplicate controls, no `id="services"`/`.service-settings` and no combined `Hizmet ayarları (STT,
 LLM, TTS)` heading, and zero `maxlength`. Captive-prompt, full-service-save, reboot/factory-reset,
 power-loss and mDNS-collision cases remain NOT EXECUTED / NOT MEASURED. The placeholders below
-must not be read as passing physical measurements.
+must not be read as passing physical measurements. Current heap-refactor image: `yankivo.bin`
+`0xf67f0` (1,009,648 bytes, sha256
+`90044bf85a4f257f231f9917d8d62f804ecbc32da9dc3ed1098a77b519eda6b0`, project version
+`82e1703-dirty`), full-layout flashed over COM7. Live 2026-12-20 checks: 18,606-character UTF-8
+prompt (Turkish text, quotes, backslash, newline, tab) saved `200 {"saved":true}`, GET returned
+byte-equal content and `prompt_chars=18606`/`configured:true`/`timeout_s:120`, panel request
+`{"input":"ping"}` returned `200 {"ok":true,"status":200,"response":"Pong."}`, embedded-NUL input
+returned `400 {"error":"invalid_input","field":"input"}`, `P*18606` restored and requested 200,
+and diagnostics showed `generation:1`, `sta_connected:true`, `free_heap:154332-163100`,
+`portal_asset_bytes:12962` with no reset/panic. The earlier request `401`/`502` was an invalid
+stored upstream token, not a request-path defect.
 
 | Case group | Planned inputs and required outcome | Execution record |
 |---|---|---|
@@ -778,7 +793,7 @@ compatibility. Parent-session implementation/test work may populate the record a
 | Case group | Planned input and required outcome | Pending result |
 |---|---|---|
 | Frozen request shape | Optional saved system prompt as leading system message, current transcript in exactly one user message; configured model and stream=false only | Exact fields/types/UTF-8 escaping; reject history, agent, conversation/session/tools and foreign configuration; no `/models` | HOST-UNIT PASS (request-body order/system/empty cases) |
-| Request bounds | Dynamic request sizing from transcript/system prompt/model including multibyte/required-escape cases; model 64 ASCII bytes max; no fixed character cap; prompt POST body 24 KiB and record 24 KiB budgets | Reject allocation/body overflow without network or pretending truncated JSON is valid; preserve ordinary UTF-8/escape required characters; exact buffer size includes NUL | HOST-UNIT PASS (`test_product_protocol`, `test_llm_test_config`, `test_llm_test_store`; 18,606-character prompt included) |
+| Request bounds | Dynamic request sizing from transcript/system prompt/model including multibyte/required-escape cases; model 64 ASCII bytes max; no fixed character cap; prompt POST body 24 KiB and record 24 KiB budgets; allocation-budget ceiling 110,592 bytes with allocation-free writers/in-place parse | Reject allocation/body overflow without network or pretending truncated JSON is valid; preserve ordinary UTF-8/escape required characters; exact buffer size includes NUL | HOST-UNIT PASS (`test_product_protocol`, `test_llm_test_config`, `test_llm_test_store`; 18,606-character prompt included; GNU ld `--wrap` allocation-budget tests under 110,592 bytes) |
 | Response content type/string success | Valid application/json or +json complete one-choice response with nonempty `message.content` string of 1/ordinary/long uncapped values | Accept only after full parse; trim only per documented downstream handling, not schema confusion | HOST-UNIT PASS (uncapped extraction/validation); device mock NOT EXECUTED |
 | Response shape rejection | Wrong Content-Type, `choices:[]`, multiple choices, wrong top-level/choices/message/content types, null/missing/empty/whitespace content, over 16,384 B response cap | Reject whole response; no text to TTS; no truncation into success | HOST-UNIT PASS (shape/UTF-8 validation); device mock NOT EXECUTED |
 | Streaming/truncation/size | SSE, partial JSON, early EOF, bad Content-Length/chunked end, boundary 16,384 B and +1, incomplete UTF-8/escape, oversized tool/metadata prefix | Reject mechanically within the dynamic/heap budget and 16,384 B response cap; never confuse accepted JSON parse with complete valid response | HOST-UNIT transport/bounds PASS; device mock NOT EXECUTED |

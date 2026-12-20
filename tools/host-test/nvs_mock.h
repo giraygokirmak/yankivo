@@ -47,4 +47,6 @@ int ykv_nvs_mock_entry_find(const char *partition,
                             const char *namespace_name, const char *key);
 uint8_t *ykv_nvs_mock_entry_data(int index);
 size_t ykv_nvs_mock_entry_size(int index);
+/* Test-only helper: replace an entry directly with raw bytes after commit. */
+esp_err_t ykv_nvs_mock_entry_write(int index, const void *data, size_t size);
 #endif

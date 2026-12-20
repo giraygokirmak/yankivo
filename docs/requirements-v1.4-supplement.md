@@ -218,3 +218,34 @@ Historical test requirements and evidence are not rewritten into passes.
   LLM/TTS/STT config saves/GET/update/delete 200 (trailing-slash rejected 400 `invalid_base_url`); an
   18,606-character `system_prompt` POST returned 200 `{"saved":true}`, GET returned
   `chars=18606 equal=True`, DELETE cleared to `configured:false`, and no reset/panic occurred.
+- **Long-prompt heap refactor and live panel verification (2026-12-20).** After the dedicated
+  `nvs_test` partition fix, a long prompt save still failed `400 {"error":"memory"}`: on the
+  board's ~110,592-byte largest free block, the save path simultaneously held two config structs,
+  the POST body, the prior prompt, the parsed cJSON tree/prompt copy and cJSON print growth,
+  exhausting heap around a 17.1–17.5 KiB prompt. The refactor removes those redundant allocations
+  instead of adding a prompt cap: length-bounded in-place JSON parse with trailing whitespace only
+  (trailing garbage, embedded NUL, duplicate top-level fields and duplicate `schema` rejected),
+  scratch configs that do not carry the prompt, prompt ownership transfer out of cJSON,
+  allocation-free public/stored config and LLM/TTS request writers, direct NVS record parse into
+  the caller config, NUL-terminated request bodies and early release of the prior config.
+  Persistence remains bounded only by the 24 KiB `YKV_LLM_TEST_JSON_MAX` record budget and 24 KiB
+  `YKV_LLM_TEST_REQUEST_BODY_MAX` POST/request budget; no character cap was added. Host evidence:
+  GNU ld `--wrap` allocation accounting with a 110,592-byte live-byte ceiling covers the
+  18,606-character apply/public/stored/LLM-request/TTS-request/prompt-parse and NVS save/load
+  paths, Authorization retention, TTS speed formatting, malformed/escaped/duplicate/NUL inputs and
+  corrupted-record rejection; fresh host `ctest` is 10/10 PASS (unsanitized MinGW GCC 16.2.0,
+  `-DYKV_HOST_SANITIZERS=OFF`). Final firmware `yankivo.bin` is `0xf67f0` (1,009,648 bytes, sha256
+  `90044bf85a4f257f231f9917d8d62f804ecbc32da9dc3ed1098a77b519eda6b0`, 38% app-slot free), built and
+  flashed full-layout (bootloader, partition table, app, `srmodels.bin`) over COM7. Live COM7
+  verification on `82e1703-dirty`: an 18,606-character UTF-8 prompt (including Turkish text,
+  quotes, backslash, newline and tab) saved `200 {"saved":true}`; GET returned `200` with
+  `prompt_chars=18606`, `configured:true`, `timeout_s:120`, `headers:["Authorization"]`,
+  `extras:[user=string]` and byte-equal UTF-8 content; `POST /api/llm-test/request` with
+  `{"input":"ping"}` returned `200 {"ok":true,"status":200,"response":"Pong."}`; `{"input":"a\0b"}`
+  returned `400 {"error":"invalid_input","field":"input"}`; `P*18606` was restored and requested
+  200 again; diagnostics showed `generation:1`, `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `portal_asset_bytes:12962`, `free_heap:154332-163100` and no reset/panic.
+  The earlier request `401`/`502` was isolated to an invalid/unusable stored upstream token; no
+  request-path code change was required and the live request succeeds with the valid stored
+  Authorization. Limits: this is bounded live save/GET/request evidence, not full pipeline or
+  acoustic acceptance; actual device heap headroom/soak remains NOT MEASURED.

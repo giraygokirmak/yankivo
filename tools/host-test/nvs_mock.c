@@ -140,6 +140,17 @@ size_t ykv_nvs_mock_entry_size(int index)
     return entries[index].size;
 }
 
+esp_err_t ykv_nvs_mock_entry_write(int index, const void *data, size_t size)
+{
+    if (index < 0 || index >= (int)MOCK_MAX_ENTRIES || !entries[index].used ||
+        (data == NULL && size != 0U) || size > MOCK_MAX_BLOB) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    entries[index].size = size;
+    if (size != 0U) memcpy(entries[index].bytes, data, size);
+    return ESP_OK;
+}
+
 esp_err_t nvs_flash_init(void) { return open_result; }
 esp_err_t nvs_flash_erase(void) { return ESP_FAIL; }
 

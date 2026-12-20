@@ -356,6 +356,22 @@ bool ykv_stt_test_config_valid(const ykv_llm_test_config_t *config,
            visible_text(config->language, strlen(config->language));
 }
 
+/* Match the former cJSON require_null_terminated contract for a body parsed in
+ * place with an explicit length: only JSON whitespace may follow the value;
+ * trailing garbage or an embedded NUL after the value is rejected. */
+static bool json_trailing_whitespace_only(const char *body, size_t body_length,
+                                          const char *end)
+{
+    if (body == NULL || end == NULL) return false;
+    const char *const limit = body + body_length;
+    if (end < body || end > limit) return false;
+    while (end < limit && (*end == ' ' || *end == '\t' ||
+                           *end == '\r' || *end == '\n')) {
+        ++end;
+    }
+    return end == limit;
+}
+
 static bool fail(ykv_config_input_error_t *error, ykv_config_input_status_t status,
                  const char *field, ykv_config_input_status_t *result)
 {
@@ -542,11 +558,28 @@ static bool config_clone(const ykv_llm_test_config_t *source,
     if (source->system_prompt == NULL) return true;
     const size_t length = strlen(source->system_prompt);
     char *copy = (char *)malloc(length + 1U);
-    if (copy == NULL) return false;
+    if (copy == NULL) {
+        /* Keep the destination valid (its non-prompt fields were copied)
+         * rather than leaving ownership fields pointing at source. */
+        return false;
+    }
     memcpy(copy, source->system_prompt, length + 1U);
     destination->system_prompt = copy;
     destination->system_prompt_length = length;
     return true;
+}
+
+/* Copy every field except the heap-owned prompt. During POST validation the
+ * old prompt stays owned by `current`; the new prompt is transferred from the
+ * parser only once, and an omitted prompt is copied at adoption time. This
+ * avoids holding an extra full-length prompt clone while the request body and
+ * parsed JSON string are both still resident. */
+static void copy_config_without_prompt(const ykv_llm_test_config_t *source,
+                                       ykv_llm_test_config_t *destination)
+{
+    *destination = *source;
+    destination->system_prompt = NULL;
+    destination->system_prompt_length = 0U;
 }
 
 static bool restore_candidate(const ykv_llm_test_config_t *current,
@@ -605,47 +638,38 @@ static ykv_config_input_status_t apply_json_internal(
         (void)restore_candidate(current, candidate);
         return YKV_CONFIG_INPUT_MEMORY;
     }
-    ykv_llm_test_defaults(scratch);
-    if (!config_clone(current, scratch)) {
-        if (error != NULL) {
-            error->status = YKV_CONFIG_INPUT_MEMORY;
-            error->field = NULL;
-        }
-        ykv_llm_test_wipe(scratch);
-        free(scratch);
-        (void)restore_candidate(current, candidate);
-        return YKV_CONFIG_INPUT_MEMORY;
-    }
-    char *copy = (char *)malloc(body_length + 1U);
-    if (copy == NULL) {
-        if (error != NULL) {
-            error->status = YKV_CONFIG_INPUT_MEMORY;
-            error->field = NULL;
-        }
-        ykv_llm_test_wipe(scratch);
-        free(scratch);
-        (void)restore_candidate(current, candidate);
-        return YKV_CONFIG_INPUT_MEMORY;
-    }
-    memcpy(copy, body, body_length);
-    copy[body_length] = '\0';
+    copy_config_without_prompt(current, scratch);
+    /* Parse the caller's already-bounded buffer in place. cJSON is told the
+     * exact length; trailing whitespace is checked below so no second copy of
+     * the POST/record body is needed. */
     const char *end = NULL;
-    cJSON *root = cJSON_ParseWithLengthOpts(copy, body_length + 1U, &end, true);
+    cJSON *root = cJSON_ParseWithLengthOpts(body, body_length, &end, false);
     ykv_config_input_status_t result = YKV_CONFIG_INPUT_OK;
-    if (root == NULL || !cJSON_IsObject(root)) {
+    /* ParseWithLengthOpts in non-null-terminated mode reports the offset
+     * immediately after the parsed value; require a real object, no embedded
+     * NUL anywhere in the length-bounded body (cJSON treats a NUL in a string
+     * as a terminator), and only JSON whitespace to the end. */
+    if (root == NULL || end == NULL ||
+        memchr(body, '\0', body_length) != NULL ||
+        !json_trailing_whitespace_only(body, body_length, end) ||
+        !cJSON_IsObject(root)) {
         fail(error, YKV_CONFIG_INPUT_JSON, NULL, &result);
     }
+
+    bool seen_schema = false;
     bool seen_url = false, seen_model = false, seen_voice = false;
     bool seen_language = false, seen_timeout = false, seen_headers = false;
     bool seen_silence = false, seen_extras = false;
     bool seen_system_prompt = false;
     const cJSON *child = NULL;
-    cJSON_ArrayForEach(child, root) {
+    if (result == YKV_CONFIG_INPUT_OK) cJSON_ArrayForEach(child, root) {
         if (child->string == NULL) {
             fail(error, YKV_CONFIG_INPUT_JSON, NULL, &result);
             break;
         }
         if (strcmp(child->string, "schema") == 0) {
+            if (seen_schema) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "schema", &result); break; }
+            seen_schema = true;
             if (!cJSON_IsNumber(child) || child->valuedouble != YKV_LLM_TEST_SCHEMA_VERSION) {
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "schema", &result);
                 break;
@@ -743,11 +767,10 @@ static ykv_config_input_status_t apply_json_internal(
             const size_t length = strlen(child->valuestring);
             char *prompt = NULL;
             if (length > 0U) {
-                prompt = (char *)malloc(length + 1U);
-                if (prompt == NULL) {
-                    fail(error, YKV_CONFIG_INPUT_MEMORY, NULL, &result); break;
-                }
-                memcpy(prompt, child->valuestring, length + 1U);
+                /* Transfer ownership out of the parsed tree instead of
+                 * allocating and copying a second full-length prompt. */
+                prompt = child->valuestring;
+                ((cJSON *)child)->valuestring = NULL;
             }
             prompt_release(scratch);
             scratch->system_prompt = prompt;
@@ -758,8 +781,6 @@ static ykv_config_input_status_t apply_json_internal(
         }
     }
     if (root != NULL) cJSON_Delete(root);
-    memset(copy, 0, body_length + 1U);
-    free(copy);
     if (result != YKV_CONFIG_INPUT_OK) {
         ykv_llm_test_wipe(scratch);
         free(scratch);
@@ -787,6 +808,34 @@ static ykv_config_input_status_t apply_json_internal(
         }
         return status;
     }
+    /* Omitting system_prompt keeps the previous prompt. When candidate aliases
+     * current (stored-record parse) the existing prompt can simply be moved
+     * through scratch; otherwise duplicate it only now, after the parse tree
+     * and any transferred new prompt are the only large allocations left. */
+    if (!seen_system_prompt && current->system_prompt != NULL) {
+        if (candidate == current) {
+            scratch->system_prompt = current->system_prompt;
+            scratch->system_prompt_length = current->system_prompt_length;
+            ((ykv_llm_test_config_t *)current)->system_prompt = NULL;
+            ((ykv_llm_test_config_t *)current)->system_prompt_length = 0U;
+        } else {
+            const size_t keep_length = strlen(current->system_prompt);
+            char *keep = (char *)malloc(keep_length + 1U);
+            if (keep == NULL) {
+                ykv_llm_test_wipe(scratch);
+                free(scratch);
+                (void)restore_candidate(current, candidate);
+                if (error != NULL) {
+                    error->status = YKV_CONFIG_INPUT_MEMORY;
+                    error->field = NULL;
+                }
+                return YKV_CONFIG_INPUT_MEMORY;
+            }
+            memcpy(keep, current->system_prompt, keep_length + 1U);
+            scratch->system_prompt = keep;
+            scratch->system_prompt_length = keep_length;
+        }
+    }
     adopt_config(candidate, scratch);
     ykv_llm_test_wipe(scratch);
     free(scratch);
@@ -811,147 +860,195 @@ ykv_config_input_status_t ykv_llm_test_apply_stored_json(
                                true, candidate, error);
 }
 
-static bool add_extras_json(cJSON *root, const ykv_llm_test_config_t *config)
+/* Direct, allocation-free JSON writer for the stored and public config views.
+ * Wiring cJSON trees here previously duplicated the whole system prompt in the
+ * tree and again in the printed buffer (and sized the result with a growing
+ * cJSON print buffer), pushing a ~17.5 KiB prompt over the device's largest
+ * free heap block. Counting and writing share one pass with no heap use. */
+typedef struct {
+    char *output;
+    size_t capacity;
+    size_t used;
+    bool ok;
+} config_json_writer_t;
+
+static void config_json_begin(config_json_writer_t *writer, char *output,
+                              size_t capacity)
 {
-    static const char *const type_names[] = {"string", "number", "boolean", "json"};
-    if (config->extra_count > YKV_LLM_TEST_MAX_EXTRAS) return false;
-    cJSON *extras = cJSON_CreateArray();
-    if (extras == NULL) return false;
-    for (size_t i = 0U; i < config->extra_count; ++i) {
-        const uint8_t type = config->extras[i].type;
-        if (type >= sizeof(type_names) / sizeof(type_names[0])) {
-            cJSON_Delete(extras);
-            return false;
-        }
-        cJSON *item = cJSON_CreateObject();
-        if (item == NULL ||
-            cJSON_AddStringToObject(item, "name", config->extras[i].name) == NULL ||
-            cJSON_AddStringToObject(item, "type", type_names[type]) == NULL ||
-            cJSON_AddStringToObject(item, "value", config->extras[i].value) == NULL) {
-            cJSON_Delete(item);
-            cJSON_Delete(extras);
-            return false;
-        }
-        cJSON_AddItemToArray(extras, item);
-    }
-    if (cJSON_AddItemToObject(root, "extras", extras) == false) {
-        cJSON_Delete(extras);
-        return false;
-    }
-    return true;
+    writer->output = output;
+    writer->capacity = capacity;
+    writer->used = 0U;
+    writer->ok = output == NULL || capacity != 0U;
 }
 
-static cJSON *build_config_json(const ykv_llm_test_config_t *config,
-                                bool public_view)
+static void config_json_text_n(config_json_writer_t *writer, const char *text,
+                               size_t length)
 {
-    if (config == NULL) return NULL;
-    const char *prompt = ykv_llm_test_system_prompt(config);
-    if (!ykv_llm_test_system_prompt_valid(prompt)) return NULL;
-    cJSON *root = cJSON_CreateObject();
-    cJSON *headers = cJSON_CreateArray();
-    if (root == NULL || headers == NULL) {
-        cJSON_Delete(root);
-        cJSON_Delete(headers);
-        return NULL;
+    if (!writer->ok) return;
+    if (length > SIZE_MAX - writer->used) { writer->ok = false; return; }
+    if (writer->output != NULL) {
+        if (writer->used + length >= writer->capacity) {
+            writer->ok = false;
+            return;
+        }
+        memcpy(writer->output + writer->used, text, length);
     }
-    bool ok = cJSON_AddNumberToObject(root, "schema", YKV_LLM_TEST_SCHEMA_VERSION) != NULL &&
-              cJSON_AddStringToObject(root, "base_url", config->base_url) != NULL &&
-              cJSON_AddStringToObject(root, "model_id", config->model_id) != NULL;
-    if (ok && !public_view && config->voice_id[0] != '\0') {
-        ok = cJSON_AddStringToObject(root, "voice_id", config->voice_id) != NULL;
+    writer->used += length;
+}
+
+static void config_json_text(config_json_writer_t *writer, const char *text)
+{
+    config_json_text_n(writer, text, strlen(text));
+}
+
+static void config_json_char(config_json_writer_t *writer, char c)
+{
+    if (!writer->ok) return;
+    if (writer->used == SIZE_MAX) { writer->ok = false; return; }
+    if (writer->output != NULL) {
+        if (writer->used + 1U >= writer->capacity) {
+            writer->ok = false;
+            return;
+        }
+        writer->output[writer->used] = c;
     }
-    if (ok && public_view) {
-        ok = cJSON_AddStringToObject(root, "voice_id", config->voice_id) != NULL;
-    }
-    ok = ok && cJSON_AddStringToObject(root, "language", config->language) != NULL &&
-         cJSON_AddStringToObject(root, "system_prompt", prompt) != NULL &&
-         cJSON_AddNumberToObject(root, "timeout_s", config->timeout_s) != NULL &&
-         cJSON_AddNumberToObject(root, "silence_ms", config->silence_ms) != NULL;
-    if (!ok || config->header_count > YKV_LLM_TEST_MAX_HEADERS) {
-        cJSON_Delete(root);
-        cJSON_Delete(headers);
-        return NULL;
-    }
-    for (size_t i = 0U; i < config->header_count && ok; ++i) {
-        if (public_view) {
-            ok = cJSON_AddItemToArray(headers,
-                cJSON_CreateString(config->headers[i].name)) != false;
-        } else {
-            cJSON *header = cJSON_CreateObject();
-            if (header == NULL ||
-                cJSON_AddStringToObject(header, "name", config->headers[i].name) == NULL ||
-                cJSON_AddStringToObject(header, "value", config->headers[i].value) == NULL) {
-                cJSON_Delete(header);
-                ok = false;
-                break;
+    ++writer->used;
+}
+
+static void config_json_string_n(config_json_writer_t *writer, const char *text,
+                                 size_t length)
+{
+    static const char hex[] = "0123456789abcdef";
+    config_json_char(writer, '"');
+    for (size_t i = 0U; i < length && writer->ok; ++i) {
+        const unsigned char c = (unsigned char)text[i];
+        switch (c) {
+        case '"': config_json_text(writer, "\\\""); break;
+        case '\\': config_json_text(writer, "\\\\"); break;
+        case '\b': config_json_text(writer, "\\b"); break;
+        case '\f': config_json_text(writer, "\\f"); break;
+        case '\n': config_json_text(writer, "\\n"); break;
+        case '\r': config_json_text(writer, "\\r"); break;
+        case '\t': config_json_text(writer, "\\t"); break;
+        default:
+            if (c < 0x20U) {
+                char escape[6] = {'\\', 'u', '0', '0',
+                                  hex[c >> 4], hex[c & 0x0fU]};
+                config_json_text_n(writer, escape, sizeof(escape));
+            } else {
+                config_json_char(writer, (char)c);
             }
-            ok = cJSON_AddItemToArray(headers, header) != false;
+            break;
         }
     }
-    if (!ok) {
-        cJSON_Delete(headers);
-        cJSON_Delete(root);
-        return NULL;
+    config_json_char(writer, '"');
+}
+
+static void config_json_string(config_json_writer_t *writer, const char *text)
+{
+    const char *value = text != NULL ? text : "";
+    config_json_string_n(writer, value, strlen(value));
+}
+
+static void config_json_uint(config_json_writer_t *writer, unsigned value)
+{
+    char text[12];
+    (void)snprintf(text, sizeof(text), "%u", value);
+    config_json_text(writer, text);
+}
+
+static bool write_config_json(const ykv_llm_test_config_t *config,
+                              bool public_view, char *output,
+                              size_t output_size, size_t *length_out)
+{
+    if (config == NULL) return false;
+    const char *prompt = ykv_llm_test_system_prompt(config);
+    if (!ykv_llm_test_system_prompt_valid(prompt)) return false;
+    if (config->header_count > YKV_LLM_TEST_MAX_HEADERS ||
+        config->extra_count > YKV_LLM_TEST_MAX_EXTRAS) return false;
+    if (output != NULL && output_size == 0U) return false;
+    config_json_writer_t writer;
+    config_json_begin(&writer, output, output_size);
+    config_json_text(&writer, "{\"schema\":");
+    config_json_uint(&writer, YKV_LLM_TEST_SCHEMA_VERSION);
+    config_json_text(&writer, ",\"base_url\":");
+    config_json_string(&writer, config->base_url);
+    config_json_text(&writer, ",\"model_id\":");
+    config_json_string(&writer, config->model_id);
+    if (public_view || config->voice_id[0] != '\0') {
+        config_json_text(&writer, ",\"voice_id\":");
+        config_json_string(&writer, config->voice_id);
     }
-    if (!cJSON_AddItemToObject(root, "headers", headers)) {
-        cJSON_Delete(headers);
-        cJSON_Delete(root);
-        return NULL;
+    config_json_text(&writer, ",\"language\":");
+    config_json_string(&writer, config->language);
+    config_json_text(&writer, ",\"system_prompt\":");
+    config_json_string(&writer, prompt);
+    config_json_text(&writer, ",\"timeout_s\":");
+    config_json_uint(&writer, config->timeout_s);
+    config_json_text(&writer, ",\"silence_ms\":");
+    config_json_uint(&writer, config->silence_ms);
+    config_json_text(&writer, ",\"headers\":[");
+    for (size_t i = 0U; i < config->header_count && writer.ok; ++i) {
+        if (i != 0U) config_json_char(&writer, ',');
+        if (public_view) {
+            config_json_string(&writer, config->headers[i].name);
+        } else {
+            config_json_text(&writer, "{\"name\":");
+            config_json_string(&writer, config->headers[i].name);
+            config_json_text(&writer, ",\"value\":");
+            config_json_string(&writer, config->headers[i].value);
+            config_json_char(&writer, '}');
+        }
     }
-    if (!add_extras_json(root, config)) {
-        cJSON_Delete(root);
-        return NULL;
+    config_json_text(&writer, "],\"extras\":[");
+    for (size_t i = 0U; i < config->extra_count && writer.ok; ++i) {
+        const uint8_t type = config->extras[i].type;
+        if (type > YKV_LLM_TEST_EXTRA_JSON) { writer.ok = false; break; }
+        static const char *const type_names[] = {"string", "number", "boolean", "json"};
+        if (i != 0U) config_json_char(&writer, ',');
+        config_json_text(&writer, "{\"name\":");
+        config_json_string(&writer, config->extras[i].name);
+        config_json_text(&writer, ",\"type\":");
+        config_json_string(&writer, type_names[type]);
+        config_json_text(&writer, ",\"value\":");
+        config_json_string(&writer, config->extras[i].value);
+        config_json_char(&writer, '}');
     }
+    config_json_char(&writer, ']');
     if (public_view) {
         const bool configured = config->base_url[0] != '\0' &&
                                 config->model_id[0] != '\0';
-        if (cJSON_AddBoolToObject(root, "configured", configured) == NULL) {
-            cJSON_Delete(root);
-            return NULL;
-        }
+        config_json_text(&writer, ",\"configured\":");
+        config_json_text(&writer, configured ? "true" : "false");
     }
-    return root;
+    config_json_char(&writer, '}');
+    if (!writer.ok) return false;
+    if (output != NULL) output[writer.used] = '\0';
+    if (length_out != NULL) *length_out = writer.used;
+    return true;
 }
 
 size_t ykv_llm_test_json_size(const ykv_llm_test_config_t *config,
                               bool public_view)
 {
-    cJSON *root = build_config_json(config, public_view);
-    if (root == NULL) return 0U;
-    char *printed = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (printed == NULL) return 0U;
-    const size_t length = strlen(printed);
-    cJSON_free(printed);
+    size_t length = 0U;
+    if (!write_config_json(config, public_view, NULL, 0U, &length)) return 0U;
     if (length == SIZE_MAX) return 0U;
     return length + 1U;
-}
-
-static bool print_config_json(const ykv_llm_test_config_t *config,
-                              bool public_view, char *output, size_t output_size)
-{
-    if (config == NULL || output == NULL || output_size == 0U ||
-        output_size > (size_t)INT_MAX - 1U) return false;
-    cJSON *root = build_config_json(config, public_view);
-    if (root == NULL) return false;
-    /* Match cJSON's guard-byte requirement without widening the caller's
-     * capacity contract (output_size includes the trailing NUL). */
-    const bool ok = cJSON_PrintPreallocated(root, output,
-                                            (int)(output_size + 1U), false);
-    cJSON_Delete(root);
-    return ok;
 }
 
 bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
                               char *output, size_t output_size)
 {
-    return print_config_json(config, false, output, output_size);
+    if (output == NULL) return false;
+    return write_config_json(config, false, output, output_size, NULL);
 }
 
 bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
                               char *output, size_t output_size)
 {
-    return print_config_json(config, true, output, output_size);
+    if (output == NULL) return false;
+    return write_config_json(config, true, output, output_size, NULL);
 }
 
 static bool parse_prompt(const char *body, size_t body_length,
@@ -960,32 +1057,30 @@ static bool parse_prompt(const char *body, size_t body_length,
     if (body == NULL || output == NULL || output_size == 0U ||
         body_length == 0U) return false;
     output[0] = '\0';
-    char *copy = (char *)malloc(body_length + 1U);
-    if (copy == NULL) return false;
-    memcpy(copy, body, body_length);
-    copy[body_length] = '\0';
     const char *end = NULL;
-    cJSON *root = cJSON_ParseWithLengthOpts(copy, body_length + 1U, &end, true);
+    cJSON *root = cJSON_ParseWithLengthOpts(body, body_length, &end, false);
     bool ok = false;
-    if (root != NULL && cJSON_IsObject(root)) {
-        const cJSON *input = NULL;
-        int members = 0;
-        const cJSON *child = NULL;
-        cJSON_ArrayForEach(child, root) {
-            if (child->string != NULL && strcmp(child->string, "input") == 0) input = child;
-            ++members;
-        }
-        if (members == 1 && cJSON_IsString(input) && input->valuestring != NULL) {
-            const size_t length = strlen(input->valuestring);
-            if (length > 0U && length < output_size) {
-                memcpy(output, input->valuestring, length + 1U);
-                ok = true;
+    if (root != NULL && end != NULL &&
+        memchr(body, '\0', body_length) == NULL) {
+        if (json_trailing_whitespace_only(body, body_length, end) &&
+            cJSON_IsObject(root)) {
+            const cJSON *input = NULL;
+            int members = 0;
+            const cJSON *child = NULL;
+            cJSON_ArrayForEach(child, root) {
+                if (child->string != NULL && strcmp(child->string, "input") == 0) input = child;
+                ++members;
+            }
+            if (members == 1 && cJSON_IsString(input) && input->valuestring != NULL) {
+                const size_t length = strlen(input->valuestring);
+                if (length > 0U && length < output_size) {
+                    memcpy(output, input->valuestring, length + 1U);
+                    ok = true;
+                }
             }
         }
     }
     cJSON_Delete(root);
-    memset(copy, 0, body_length + 1U);
-    free(copy);
     return ok;
 }
 
