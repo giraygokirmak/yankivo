@@ -161,6 +161,85 @@ ykv_llm_test_store_status_t ykv_llm_test_store_clear_key(
     return YKV_LLM_TEST_STORE_OK;
 }
 
+ykv_llm_test_store_status_t ykv_llm_test_store_read_raw(
+    const char *key, char **data, size_t *length, const char **error)
+{
+    if (error != NULL) *error = NULL;
+    if (data != NULL) *data = NULL;
+    if (length != NULL) *length = 0U;
+    if (key == NULL || data == NULL || length == NULL) {
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    nvs_handle_t handle;
+    esp_err_t opened = open_store(&handle, NVS_READONLY);
+    if (opened == ESP_ERR_NVS_NOT_FOUND) {
+        if (error != NULL) *error = "not_found";
+        return YKV_LLM_TEST_STORE_NOT_FOUND;
+    }
+    if (opened != ESP_OK) {
+        if (error != NULL) *error = "store_open";
+        return (opened == ESP_ERR_NVS_NO_FREE_PAGES ||
+                opened == ESP_ERR_NVS_NEW_VERSION_FOUND)
+                   ? YKV_LLM_TEST_STORE_BAD_SCHEMA : YKV_LLM_TEST_STORE_IO;
+    }
+    size_t size = 0U;
+    esp_err_t result = nvs_get_blob(handle, key, NULL, &size);
+    if (result == ESP_ERR_NVS_NOT_FOUND) {
+        nvs_close(handle);
+        if (error != NULL) *error = "not_found";
+        return YKV_LLM_TEST_STORE_NOT_FOUND;
+    }
+    if (result != ESP_OK || size == 0U || size > YKV_LLM_TEST_JSON_MAX) {
+        nvs_close(handle);
+        if (error != NULL) *error = "bad_schema";
+        return YKV_LLM_TEST_STORE_BAD_SCHEMA;
+    }
+    char *blob = (char *)malloc(size + 1U);
+    if (blob == NULL) {
+        nvs_close(handle);
+        if (error != NULL) *error = "memory";
+        return YKV_LLM_TEST_STORE_MEMORY;
+    }
+    size_t actual = size;
+    result = nvs_get_blob(handle, key, blob, &actual);
+    nvs_close(handle);
+    if (result != ESP_OK || actual != size) {
+        wipe(blob, size + 1U);
+        free(blob);
+        if (error != NULL) *error = "store_read";
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    blob[size] = '\0';
+    *data = blob;
+    *length = size;
+    return YKV_LLM_TEST_STORE_OK;
+}
+
+ykv_llm_test_store_status_t ykv_llm_test_store_write_raw(
+    const char *key, const char *data, size_t length, const char **error)
+{
+    if (error != NULL) *error = NULL;
+    if (key == NULL || data == NULL || length == 0U ||
+        length > YKV_LLM_TEST_JSON_MAX) {
+        if (error != NULL) *error = "invalid";
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    nvs_handle_t handle;
+    esp_err_t opened = open_store(&handle, NVS_READWRITE);
+    if (opened != ESP_OK) {
+        if (error != NULL) *error = "store_open";
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    esp_err_t result = nvs_set_blob(handle, key, data, length);
+    if (result == ESP_OK) result = nvs_commit(handle);
+    nvs_close(handle);
+    if (result != ESP_OK) {
+        if (error != NULL) *error = "store_write";
+        return YKV_LLM_TEST_STORE_IO;
+    }
+    return YKV_LLM_TEST_STORE_OK;
+}
+
 ykv_llm_test_store_status_t ykv_llm_test_store_load(
     ykv_llm_test_config_t *config, const char **error)
 {

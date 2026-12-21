@@ -80,10 +80,10 @@ update only `llmtest`/`ttstest`/`stttest` while main `#save` updates `appcfg`. T
 backend API still accepts `Authorization` as a header name in its historical `headers` array for
 direct API callers (duplicates rejected case-insensitively, empty value retains), and its GET
 returns header-name arrays plus extras/voice/language/system prompt/timeout/silence and
-`configured`. Panel/POST test timeouts accept 1-120 s (default 30 s); historical stored NVS
-receipts up to 600 s still load through `ykv_llm_test_apply_stored_json()` while the portal clamps
-displayed/saved values to 120 s. These differences are review findings, not canonical pass
-claims.
+`configured`. LLM/TTS/STT timeout inputs are numeric with no HTML min/max attributes or portal
+clamping; panel/POST, stored-record and schema-4 `appcfg` validation accept any positive integer
+seconds value in the 16-bit stored field (1-65535 s, default 30 s). These differences are review
+findings, not canonical pass claims.
 
 ## 2. Approved decisions and safety boundaries
 

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define APP_CONFIG_JSON_MEMBERS 64U
+#define APP_CONFIG_JSON_GROUPS 8U
 #define APP_CONFIG_JSON_GROUP_MAX 20U
 #define APP_CONFIG_JSON_NAME_MAX 32U
 #define APP_CONFIG_JSON_VALUE_MAX 512U
@@ -29,6 +30,12 @@ typedef struct {
 typedef struct {
     json_member_t members[APP_CONFIG_JSON_MEMBERS];
     size_t count;
+    char groups[APP_CONFIG_JSON_GROUPS][APP_CONFIG_JSON_GROUP_MAX];
+    size_t group_count;
+    bool schema_seen;
+    json_kind_t schema_kind;
+    char schema_value[APP_CONFIG_JSON_VALUE_MAX];
+    size_t schema_length;
 } json_members_t;
 
 typedef struct {
@@ -323,12 +330,13 @@ static bool json_name_reserved(const char *group, const char *name)
            strcmp(name, "authorization_value") == 0;
 }
 
-/* One-level object of groups; every member is a scalar. Duplicate group/member
- * names are rejected after JSON unescaping. */
+/* One-level object of groups; every member is a scalar. The backup/restore
+ * document adds one top-level scalar member, "schema":4. Duplicate group,
+ * member and schema names are rejected after JSON unescaping. */
 static bool json_parse_document(const char *text, size_t length, json_members_t *members)
 {
     json_cursor_t cursor = { text, length, 0U };
-    members->count = 0U;
+    memset(members, 0, sizeof(*members));
     json_skip_space(&cursor);
     if (cursor.offset >= cursor.length || cursor.text[cursor.offset] != '{') {
         return false;
@@ -341,52 +349,78 @@ static bool json_parse_document(const char *text, size_t length, json_members_t 
         return cursor.offset == cursor.length;
     }
     for (;;) {
-        char group[APP_CONFIG_JSON_GROUP_MAX];
-        if (!json_parse_key(&cursor, group, sizeof(group)) || !json_expect(&cursor, ':')) {
+        char key[APP_CONFIG_JSON_GROUP_MAX];
+        if (!json_parse_key(&cursor, key, sizeof(key)) || !json_expect(&cursor, ':')) {
             return false;
         }
-        if (strcmp(group, "cfg") == 0) {
-            return false;
-        }
-        if (!json_expect(&cursor, '{')) {
-            return false;
-        }
-        json_skip_space(&cursor);
-        if (cursor.offset < cursor.length && cursor.text[cursor.offset] == '}') {
-            ++cursor.offset;
+        if (strcmp(key, "schema") == 0) {
+            json_member_t scalar;
+            if (members->schema_seen) {
+                return false;
+            }
+            memset(&scalar, 0, sizeof(scalar));
+            if (!json_parse_scalar(&cursor, &scalar)) {
+                return false;
+            }
+            members->schema_seen = true;
+            members->schema_kind = scalar.kind;
+            members->schema_length = scalar.length;
+            memcpy(members->schema_value, scalar.value, scalar.length + 1U);
         } else {
-            for (;;) {
-                json_member_t *member;
-                if (members->count >= APP_CONFIG_JSON_MEMBERS) {
-                    return false;
-                }
-                member = &members->members[members->count];
-                memset(member, 0, sizeof(*member));
-                memcpy(member->group, group, strlen(group) + 1U);
-                if (!json_parse_key(&cursor, member->name, sizeof(member->name)) ||
-                    !json_expect(&cursor, ':') || !json_parse_scalar(&cursor, member)) {
-                    return false;
-                }
-                if (json_name_reserved(member->group, member->name)) {
-                    return false;
-                }
-                for (size_t i = 0; i < members->count; ++i) {
-                    if (strcmp(members->members[i].group, member->group) == 0 &&
-                        strcmp(members->members[i].name, member->name) == 0) {
-                        return false;
-                    }
-                }
-                ++members->count;
-                json_skip_space(&cursor);
-                if (cursor.offset < cursor.length && cursor.text[cursor.offset] == ',') {
-                    ++cursor.offset;
-                    continue;
-                }
-                if (cursor.offset < cursor.length && cursor.text[cursor.offset] == '}') {
-                    ++cursor.offset;
+            if (strcmp(key, "cfg") == 0 || !json_expect(&cursor, '{')) {
+                return false;
+            }
+            bool known_group = false;
+            for (size_t i = 0; i < members->group_count; ++i) {
+                if (strcmp(members->groups[i], key) == 0) {
+                    known_group = true;
                     break;
                 }
-                return false;
+            }
+            if (!known_group) {
+                if (members->group_count >= APP_CONFIG_JSON_GROUPS) {
+                    return false;
+                }
+                memcpy(members->groups[members->group_count], key, strlen(key) + 1U);
+                ++members->group_count;
+            }
+            json_skip_space(&cursor);
+            if (cursor.offset < cursor.length && cursor.text[cursor.offset] == '}') {
+                ++cursor.offset;
+            } else {
+                for (;;) {
+                    json_member_t *member;
+                    if (members->count >= APP_CONFIG_JSON_MEMBERS) {
+                        return false;
+                    }
+                    member = &members->members[members->count];
+                    memset(member, 0, sizeof(*member));
+                    memcpy(member->group, key, strlen(key) + 1U);
+                    if (!json_parse_key(&cursor, member->name, sizeof(member->name)) ||
+                        !json_expect(&cursor, ':') || !json_parse_scalar(&cursor, member)) {
+                        return false;
+                    }
+                    if (json_name_reserved(member->group, member->name)) {
+                        return false;
+                    }
+                    for (size_t i = 0; i < members->count; ++i) {
+                        if (strcmp(members->members[i].group, member->group) == 0 &&
+                            strcmp(members->members[i].name, member->name) == 0) {
+                            return false;
+                        }
+                    }
+                    ++members->count;
+                    json_skip_space(&cursor);
+                    if (cursor.offset < cursor.length && cursor.text[cursor.offset] == ',') {
+                        ++cursor.offset;
+                        continue;
+                    }
+                    if (cursor.offset < cursor.length && cursor.text[cursor.offset] == '}') {
+                        ++cursor.offset;
+                        break;
+                    }
+                    return false;
+                }
             }
         }
         json_skip_space(&cursor);
@@ -402,6 +436,30 @@ static bool json_parse_document(const char *text, size_t length, json_members_t 
     }
     json_skip_space(&cursor);
     return cursor.offset == cursor.length;
+}
+
+static bool json_schema_valid(const json_members_t *members)
+{
+    if (!members->schema_seen) {
+        return true;
+    }
+    return members->schema_kind == JSON_NUMBER &&
+           strcmp(members->schema_value, "4") == 0;
+}
+
+static bool json_groups_known(const json_members_t *members, bool wifi_only)
+{
+    for (size_t i = 0; i < members->group_count; ++i) {
+        const char *group = members->groups[i];
+        const bool known = strcmp(group, "wifi") == 0 ||
+                           (!wifi_only && (strcmp(group, "stt") == 0 ||
+                                          strcmp(group, "llm") == 0 ||
+                                          strcmp(group, "tts") == 0));
+        if (!known) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static const json_member_t *json_find(const json_members_t *members,
@@ -647,6 +705,7 @@ typedef struct {
     ykv_app_config_t *candidate;
     ykv_config_input_error_t *error;
     ykv_config_input_status_t status;
+    bool require_complete;
 } apply_context_t;
 
 static bool apply_fail(apply_context_t *context, ykv_config_input_status_t status,
@@ -774,9 +833,26 @@ static bool apply_boolean(apply_context_t *context, const json_member_t *member,
     return true;
 }
 
-ykv_config_input_status_t ykv_app_config_apply_json(
+/* True when every service field is still at its schema-4 default. Restore uses
+ * this to accept the valid Wi-Fi-only first-setup stage but reject an
+ * arbitrary half-filled document that would leave one service stale/empty. */
+static bool app_config_services_default(const ykv_app_config_t *config)
+{
+    ykv_app_config_t defaults;
+    ykv_app_config_defaults(&defaults);
+    return memcmp(&config->stt, &defaults.stt, sizeof(defaults.stt)) == 0 &&
+           memcmp(&config->llm, &defaults.llm, sizeof(defaults.llm)) == 0 &&
+           memcmp(&config->tts, &defaults.tts, sizeof(defaults.tts)) == 0 &&
+           memcmp(config->language, defaults.language, sizeof(defaults.language)) == 0 &&
+           memcmp(config->voice_id, defaults.voice_id, sizeof(defaults.voice_id)) == 0 &&
+           config->stt_max_upload_bytes == defaults.stt_max_upload_bytes &&
+           config->tts_speed_x100 == defaults.tts_speed_x100;
+}
+
+static ykv_config_input_status_t apply_config_json(
     const ykv_app_config_t *current, const char *body, size_t body_length,
-    ykv_app_config_t *candidate, ykv_config_input_error_t *error)
+    ykv_app_config_t *candidate, ykv_config_input_error_t *error,
+    bool require_complete)
 {
     ykv_config_input_status_t result = YKV_CONFIG_INPUT_OK;
     ykv_app_config_t *merged = NULL;
@@ -820,11 +896,19 @@ ykv_config_input_status_t ykv_app_config_apply_json(
         }
         return YKV_CONFIG_INPUT_MEMORY;
     }
-    memcpy(merged, current, sizeof(*merged));
+    /* Regular POST merges over the current config so omitted/empty secrets
+     * retain their old values. Backup restore starts from clean defaults so a
+     * missing field can never silently retain a stale device secret. */
+    if (require_complete) {
+        memcpy(merged, current, sizeof(*merged));
+    } else {
+        ykv_app_config_defaults(merged);
+    }
     memset(members, 0, sizeof(*members));
     context.candidate = merged;
     context.error = error;
     context.status = YKV_CONFIG_INPUT_OK;
+    context.require_complete = require_complete;
     if (!json_parse_document(body, body_length, members) || members->count == 0U) {
         result = YKV_CONFIG_INPUT_OBJECT;
         if (error != NULL) {
@@ -834,6 +918,11 @@ ykv_config_input_status_t ykv_app_config_apply_json(
         goto cleanup;
     }
     bool ok = true;
+    if (!json_groups_known(members, false)) {
+        ok = apply_fail(&context, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown");
+    } else if (!json_schema_valid(members)) {
+        ok = apply_fail(&context, YKV_CONFIG_INPUT_NUMBER, "schema");
+    }
     const json_member_t *m = json_find(members, "wifi", "allow_insecure_http");
     ok = ok && apply_boolean(&context, m, &merged->network.allow_insecure_http,
                              "wifi.allow_insecure_http");
@@ -875,7 +964,7 @@ ykv_config_input_status_t ykv_app_config_apply_json(
                             &merged->stt_max_upload_bytes,
                             sizeof(merged->stt_max_upload_bytes), "stt.max_upload_bytes");
     m = json_find(members, "stt", "timeout_s");
-    ok = ok && apply_number(&context, m, 1U, 120U, &merged->stt.timeout_s,
+    ok = ok && apply_number(&context, m, 1U, UINT16_MAX, &merged->stt.timeout_s,
                             sizeof(merged->stt.timeout_s), "stt.timeout_s");
 
     m = json_find(members, "llm", "base_url");
@@ -887,7 +976,7 @@ ykv_config_input_status_t ykv_app_config_apply_json(
     m = json_find(members, "llm", "authorization_header");
     ok = ok && apply_authorization(&context, m, &merged->llm, "llm.authorization_header");
     m = json_find(members, "llm", "timeout_s");
-    ok = ok && apply_number(&context, m, 1U, 120U, &merged->llm.timeout_s,
+    ok = ok && apply_number(&context, m, 1U, UINT16_MAX, &merged->llm.timeout_s,
                             sizeof(merged->llm.timeout_s), "llm.timeout_s");
 
     m = json_find(members, "tts", "base_url");
@@ -905,7 +994,7 @@ ykv_config_input_status_t ykv_app_config_apply_json(
     ok = ok && apply_number(&context, m, 50U, 200U, &merged->tts_speed_x100,
                             sizeof(merged->tts_speed_x100), "tts.speed");
     m = json_find(members, "tts", "timeout_s");
-    ok = ok && apply_number(&context, m, 1U, 120U, &merged->tts.timeout_s,
+    ok = ok && apply_number(&context, m, 1U, UINT16_MAX, &merged->tts.timeout_s,
                             sizeof(merged->tts.timeout_s), "tts.timeout_s");
 
     if (ok && ((merged->stt_max_upload_bytes - YKV_WAV_HEADER_BYTES) %
@@ -913,7 +1002,7 @@ ykv_config_input_status_t ykv_app_config_apply_json(
         ok = apply_fail(&context, YKV_CONFIG_INPUT_NUMBER, "stt.max_upload_bytes");
     }
     if (ok) {
-        for (size_t i = 0; i < members->count; ++i) {
+        for (size_t i = 0; ok && i < members->count; ++i) {
             const char *group = members->members[i].group;
             const char *name = members->members[i].name;
             const bool known =
@@ -951,12 +1040,18 @@ ykv_config_input_status_t ykv_app_config_apply_json(
     merged->version = APP_CONFIG_SCHEMA_VERSION;
     merged->complete = ykv_app_config_complete(merged, NULL, 0U);
     if (!merged->complete) {
-        result = YKV_CONFIG_INPUT_INCOMPLETE;
-        if (error != NULL) {
-            error->status = result;
-            error->field = "config";
+        if (context.require_complete || !ykv_app_config_wifi_ready(merged) ||
+            !app_config_services_default(merged)) {
+            result = YKV_CONFIG_INPUT_INCOMPLETE;
+            if (error != NULL) {
+                error->status = result;
+                error->field = "config";
+            }
+            goto cleanup;
         }
-        goto cleanup;
+        /* Restore-only: preserve the valid Wi-Fi-only provisioning stage (a
+         * stopped first-setup flow), which the regular full POST still rejects. */
+        merged->complete = false;
     }
     memcpy(candidate, merged, sizeof(*candidate));
     result = YKV_CONFIG_INPUT_OK;
@@ -966,6 +1061,20 @@ cleanup:
     free(merged);
     free(members);
     return result;
+}
+
+ykv_config_input_status_t ykv_app_config_apply_json(
+    const ykv_app_config_t *current, const char *body, size_t body_length,
+    ykv_app_config_t *candidate, ykv_config_input_error_t *error)
+{
+    return apply_config_json(current, body, body_length, candidate, error, true);
+}
+
+ykv_config_input_status_t ykv_app_config_apply_backup_json(
+    const ykv_app_config_t *current, const char *body, size_t body_length,
+    ykv_app_config_t *candidate, ykv_config_input_error_t *error)
+{
+    return apply_config_json(current, body, body_length, candidate, error, false);
 }
 
 bool ykv_app_config_wifi_ready(const ykv_app_config_t *config)
@@ -1031,7 +1140,12 @@ ykv_config_input_status_t ykv_app_config_apply_wifi_json(
         goto cleanup;
     }
     bool ok = true;
-    for (size_t i = 0; i < members->count; ++i) {
+    if (!json_groups_known(members, true)) {
+        ok = apply_fail(&context, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown");
+    } else if (!json_schema_valid(members)) {
+        ok = apply_fail(&context, YKV_CONFIG_INPUT_NUMBER, "schema");
+    }
+    for (size_t i = 0; ok && i < members->count; ++i) {
         const char *group = members->members[i].group;
         const char *name = members->members[i].name;
         const bool known = strcmp(group, "wifi") == 0 &&
@@ -1163,12 +1277,9 @@ bool ykv_app_config_complete(const ykv_app_config_t *config,
     REQUIRE(config->tts.model_id[0] != '\0', "tts.model_id");
     REQUIRE(config->voice_id[0] != '\0', "tts.voice_id");
     REQUIRE(config->tts.authorization_value[0] != '\0', "tts.authorization_header");
-    REQUIRE(config->stt.timeout_s >= 1U && config->stt.timeout_s <= 120U,
-            "stt.timeout_s");
-    REQUIRE(config->llm.timeout_s >= 1U && config->llm.timeout_s <= 120U,
-            "llm.timeout_s");
-    REQUIRE(config->tts.timeout_s >= 1U && config->tts.timeout_s <= 120U,
-            "tts.timeout_s");
+    REQUIRE(config->stt.timeout_s >= 1U, "stt.timeout_s");
+    REQUIRE(config->llm.timeout_s >= 1U, "llm.timeout_s");
+    REQUIRE(config->tts.timeout_s >= 1U, "tts.timeout_s");
     REQUIRE(config->stt_max_upload_bytes >= APP_CONFIG_STT_UPLOAD_STEP + YKV_WAV_HEADER_BYTES &&
             config->stt_max_upload_bytes <= APP_CONFIG_STT_UPLOAD_MAX &&
             ((config->stt_max_upload_bytes - YKV_WAV_HEADER_BYTES) %
@@ -1190,24 +1301,55 @@ typedef struct {
 static void json_writer_begin(json_writer_t *writer)
 {
     writer->used = 0U;
-    writer->ok = writer->output != NULL && writer->capacity > 0U;
-    if (writer->ok) {
+    writer->ok = writer->output == NULL || writer->capacity > 0U;
+    if (writer->ok && writer->output != NULL) {
         writer->output[0] = '\0';
+    }
+}
+
+static bool json_writer_room(json_writer_t *writer, size_t length)
+{
+    if (!writer->ok) {
+        return false;
+    }
+    if (writer->output == NULL) {
+        if (length > SIZE_MAX - writer->used) {
+            writer->ok = false;
+            return false;
+        }
+        return true;
+    }
+    if (writer->capacity == 0U || writer->used > writer->capacity - 1U ||
+        length > writer->capacity - 1U - writer->used) {
+        writer->ok = false;
+        return false;
+    }
+    return true;
+}
+
+static void json_writer_text_n(json_writer_t *writer, const char *text,
+                               size_t length)
+{
+    if (!json_writer_room(writer, length)) {
+        return;
+    }
+    if (writer->output != NULL) {
+        memcpy(writer->output + writer->used, text, length);
+        writer->used += length;
+        writer->output[writer->used] = '\0';
+    } else {
+        writer->used += length;
     }
 }
 
 static void json_writer_text(json_writer_t *writer, const char *text)
 {
-    if (!writer->ok) {
-        return;
-    }
-    const size_t length = strlen(text);
-    if (writer->capacity - writer->used <= length) {
-        writer->ok = false;
-        return;
-    }
-    memcpy(writer->output + writer->used, text, length + 1U);
-    writer->used += length;
+    json_writer_text_n(writer, text, strlen(text));
+}
+
+static void json_writer_char(json_writer_t *writer, char c)
+{
+    json_writer_text_n(writer, &c, 1U);
 }
 
 static void json_writer_string(json_writer_t *writer, const char *text)
@@ -1215,41 +1357,24 @@ static void json_writer_string(json_writer_t *writer, const char *text)
     if (!writer->ok) {
         return;
     }
-    if (writer->capacity - writer->used < 2U) {
-        writer->ok = false;
-        return;
-    }
-    writer->output[writer->used++] = '"';
-    for (const unsigned char *p = (const unsigned char *)text; *p != 0U; ++p) {
+    json_writer_char(writer, '"');
+    const char *value = text != NULL ? text : "";
+    for (const unsigned char *p = (const unsigned char *)value;
+         *p != 0U && writer->ok; ++p) {
         if (*p == '"' || *p == '\\') {
-            if (writer->capacity - writer->used <= 2U) {
-                writer->ok = false;
-                return;
-            }
-            writer->output[writer->used++] = '\\';
-            writer->output[writer->used++] = (char)*p;
+            json_writer_char(writer, '\\');
+            json_writer_char(writer, (char)*p);
         } else if (*p < 0x20U || *p == 0x7fU) {
             char escape[7];
             (void)snprintf(escape, sizeof(escape), "\\u%04x", (unsigned)*p);
             json_writer_text(writer, escape);
         } else {
-            if (writer->capacity - writer->used <= 1U) {
-                writer->ok = false;
-                return;
-            }
-            writer->output[writer->used++] = (char)*p;
+            json_writer_char(writer, (char)*p);
         }
-        if (!writer->ok) {
-            return;
-        }
-        writer->output[writer->used] = '\0';
     }
-    if (writer->capacity - writer->used <= 1U) {
-        writer->ok = false;
-        return;
+    if (writer->ok) {
+        json_writer_char(writer, '"');
     }
-    writer->output[writer->used++] = '"';
-    writer->output[writer->used] = '\0';
 }
 
 static void json_writer_number(json_writer_t *writer, uint32_t number)
@@ -1320,6 +1445,117 @@ bool ykv_app_config_public_json(const ykv_app_config_t *config,
     json_writer_string(&writer, missing);
     json_writer_text(&writer, "}");
     return writer.ok;
+}
+
+static void write_backup_authorization(json_writer_t *writer,
+                                       const char *authorization_value)
+{
+    if (authorization_value[0] == '\0') {
+        json_writer_string(writer, "");
+        return;
+    }
+    char line[APP_CONFIG_AUTH_HEADER_MAX + 1U];
+    const int written = snprintf(line, sizeof(line), "Authorization: %s",
+                                 authorization_value);
+    if (written <= 0 || (size_t)written >= sizeof(line)) {
+        writer->ok = false;
+        return;
+    }
+    json_writer_string(writer, line);
+    wipe(line, sizeof(line));
+}
+
+/* Full plaintext backup document. The schema matches the restore contract:
+ * every field (including secrets) is emitted and accepted by the strict
+ * per-service validators; GET /api/config remains the secret-free view. */
+static bool write_backup_json_body(const ykv_app_config_t *config,
+                                   bool include_services,
+                                   json_writer_t *writer)
+{
+    if (config == NULL || writer == NULL) {
+        return false;
+    }
+    const bool complete = ykv_app_config_complete(config, NULL, 0U);
+    if (include_services && !complete) {
+        return false;
+    }
+    json_writer_begin(writer);
+    json_writer_text(writer, "{\"schema\":");
+    json_writer_number(writer, APP_CONFIG_SCHEMA_VERSION);
+    json_writer_text(writer, ",\"wifi\":{\"ssid\":");
+    json_writer_string(writer, config->network.ssid);
+    json_writer_text(writer, ",\"password\":");
+    json_writer_string(writer, config->network.password);
+    json_writer_text(writer, ",\"device_name\":");
+    json_writer_string(writer, config->network.device_name);
+    json_writer_text(writer, ",\"allow_insecure_http\":");
+    json_writer_text(writer, config->network.allow_insecure_http ? "true" : "false");
+    json_writer_text(writer, "}");
+    if (include_services) {
+        json_writer_text(writer, ",\"stt\":{\"base_url\":");
+        json_writer_string(writer, config->stt.base_url);
+        json_writer_text(writer, ",\"model_id\":");
+        json_writer_string(writer, config->stt.model_id);
+        json_writer_text(writer, ",\"authorization_header\":");
+        write_backup_authorization(writer, config->stt.authorization_value);
+        json_writer_text(writer, ",\"language\":");
+        json_writer_string(writer, config->language);
+        json_writer_text(writer, ",\"max_upload_bytes\":");
+        json_writer_number(writer, config->stt_max_upload_bytes);
+        json_writer_text(writer, ",\"timeout_s\":");
+        json_writer_number(writer, config->stt.timeout_s);
+        json_writer_text(writer, "},\"llm\":{\"base_url\":");
+        json_writer_string(writer, config->llm.base_url);
+        json_writer_text(writer, ",\"model_id\":");
+        json_writer_string(writer, config->llm.model_id);
+        json_writer_text(writer, ",\"authorization_header\":");
+        write_backup_authorization(writer, config->llm.authorization_value);
+        json_writer_text(writer, ",\"timeout_s\":");
+        json_writer_number(writer, config->llm.timeout_s);
+        json_writer_text(writer, "},\"tts\":{\"base_url\":");
+        json_writer_string(writer, config->tts.base_url);
+        json_writer_text(writer, ",\"model_id\":");
+        json_writer_string(writer, config->tts.model_id);
+        json_writer_text(writer, ",\"voice_id\":");
+        json_writer_string(writer, config->voice_id);
+        json_writer_text(writer, ",\"authorization_header\":");
+        write_backup_authorization(writer, config->tts.authorization_value);
+        json_writer_text(writer, ",\"speed\":");
+        json_writer_number(writer, config->tts_speed_x100);
+        json_writer_text(writer, ",\"timeout_s\":");
+        json_writer_number(writer, config->tts.timeout_s);
+        json_writer_text(writer, "}");
+    }
+    json_writer_text(writer, "}");
+    return writer->ok;
+}
+
+bool ykv_app_config_backup_json(const ykv_app_config_t *config,
+                                bool include_services,
+                                char *output, size_t output_size)
+{
+    if (output == NULL || output_size == 0U) {
+        return false;
+    }
+    json_writer_t writer = { output, output_size, 0U, false };
+    if (!write_backup_json_body(config, include_services, &writer) ||
+        !writer.ok || writer.used >= output_size) {
+        output[0] = '\0';
+        return false;
+    }
+    output[writer.used] = '\0';
+    return true;
+}
+
+size_t ykv_app_config_backup_json_size(const ykv_app_config_t *config,
+                                       bool include_services)
+{
+    json_writer_t writer = { NULL, 0U, 0U, false };
+    if (!write_backup_json_body(config, include_services, &writer) ||
+        !writer.ok || writer.used == SIZE_MAX) {
+        return 0U;
+    }
+    return writer.used + 1U;
 }
 
 bool ykv_app_config_endpoint(const ykv_service_config_t *service, bool allow_insecure_http,

@@ -30,7 +30,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="lmodel">Model</label><input form="settings" id="lmodel" autocomplete="off">
 <label for="lauth">Tam Authorization başlık satırı</label><input form="settings" id="lauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="lconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
-<label for="ltimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ltimeout" class="small" type="number" min="1" max="120" value="30">
+<label for="ltimeout">Zaman aşımı (s)</label><input form="settings" id="ltimeout" class="small" type="number" value="30">
 <label for="llm-system">Sistem istemi (system rolü; boşsa gönderilmez)</label><textarea id="llm-system" rows="3"></textarea>
 <span class="muted">Kaydedilir ve LLM test paneli ile cihazdaki STT→LLM→TTS zinciri dahil tüm LLM isteklerinde <code>system</code> mesajı olarak gönderilir. Kullanıcı mesajı yine istek metni veya STT transkriptidir.</span>
 <div><strong>Özel başlıklar</strong> <button type="button" id="llm-add-header">Başlık ekle</button></div>
@@ -53,7 +53,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="tauth">Tam Authorization başlık satırı</label><input form="settings" id="tauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="tconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="voice">Ses kimliği</label><input form="settings" id="voice" autocomplete="off">
-<label for="ttimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="ttimeout" class="small" type="number" min="1" max="120" value="30">
+<label for="ttimeout">Zaman aşımı (s)</label><input form="settings" id="ttimeout" class="small" type="number" value="30">
 <label for="speed">Hız</label><select form="settings" id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
 <div id="tts-headers"></div>
@@ -75,7 +75,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="sauth">Tam Authorization başlık satırı</label><input form="settings" id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
 <label><input form="settings" id="sconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="slang">Dil</label><input form="settings" id="slang" class="small" value="tr">
-<label for="stimeout">Zaman aşımı (1…120 s)</label><input form="settings" id="stimeout" class="small" type="number" min="1" max="120" value="30">
+<label for="stimeout">Zaman aşımı (s)</label><input form="settings" id="stimeout" class="small" type="number" value="30">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input form="settings" id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
 <div><strong>Özel başlıklar</strong> <button type="button" id="stt-add-header">Başlık ekle</button></div>
@@ -89,6 +89,13 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <div><button type="button" id="stt-record">Kaydı başlat</button><button type="button" id="stt-device-record">Voice HAT mikrofonundan kaydet (slot 0)</button></div>
 <div id="stt-request-status" class="muted" role="status"></div>
 <label for="stt-response">Transkripsiyon</label><div id="stt-response" class="muted" role="log"></div>
+</fieldset>
+<fieldset id="backup-restore"><legend>Yedekleme ve geri yükleme (düz metin)</legend>
+<p class="muted">Tek JSON dosyası; Wi‑Fi (parola dahil), LLM, TTS, STT ayarlarını ve llmtest/ttstest/stttest test kayıtlarını <strong>düz metin</strong> olarak içerir. Dosyayı güvenli bir yerde saklayın.</p>
+<div><button type="button" id="backup-download">Yedeği indir</button></div>
+<label for="backup-file">Geri yüklenecek yedek dosyası (JSON)</label><input id="backup-file" type="file" accept="application/json,.json">
+<div><button type="button" id="backup-restore">Yedeği geri yükle</button></div>
+<div id="backup-status" class="muted" role="status"></div>
 </fieldset>
 <fieldset><legend>Cihaz tanılama</legend>
 <dl>
@@ -104,7 +111,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <dt>Portal varlığı</dt><dd id="d-asset">—</dd>
 </dl>
 </fieldset>
-<p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası cihazdan geri okunmaz. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
+<p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası normal ayar görünümlerinden geri okunmaz; yalnızca bu sayfadaki açık “Yedeği indir” düğmesi düz metin yedek dosyası üretir. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
 <p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. DSP/FIR, VAD, AEC ve session/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, ESP” kabulü anlamına gelmez.</p>
 <script>
 'use strict';
@@ -306,7 +313,7 @@ async function loadLlmTest(){
   const stored=Boolean(text(c.base_url)||text(c.model_id));
   if(stored||!$('lurl').value)$('lurl').value=text(c.base_url);
   if(stored||!$('lmodel').value)$('lmodel').value=text(c.model_id);
-  if(stored||!$('ltimeout').value)$('ltimeout').value=Math.min(120,Math.max(1,Number((stored&&c.timeout_s)||30)));
+  if(stored||!$('ltimeout').value)$('ltimeout').value=Number((stored&&c.timeout_s)||30);
   $('llm-system').value=text(c.system_prompt);
   llmTestAuth=applyPanelAuth('lconfigured','llm-headers',c.headers);
   fillExtraRows('llm-extras',c.extras);
@@ -381,7 +388,7 @@ async function loadTtsTest(){
   if(stored||!$('turl').value)$('turl').value=text(c.base_url);
   if(stored||!$('tmodel').value)$('tmodel').value=text(c.model_id);
   if(stored||!$('voice').value)$('voice').value=text(c.voice_id);
-  if(stored||!$('ttimeout').value)$('ttimeout').value=Math.min(120,Math.max(1,Number((stored&&c.timeout_s)||30)));
+  if(stored||!$('ttimeout').value)$('ttimeout').value=Number((stored&&c.timeout_s)||30);
   ttsTestAuth=applyPanelAuth('tconfigured','tts-headers',c.headers);
   fillExtraRows('tts-extras',c.extras);
  }catch(e){$('tts-save-status').textContent='TTS ayarları okunamadı: '+e.message;}
@@ -539,7 +546,7 @@ async function loadSttTest(){
   if(stored||!$('surl').value)$('surl').value=text(c.base_url);
   if(stored||!$('smodel').value)$('smodel').value=text(c.model_id);
   if(stored||!$('slang').value)$('slang').value=text((stored&&c.language)||'tr');
-  if(stored||!$('stimeout').value)$('stimeout').value=Math.min(120,Math.max(1,Number((stored&&c.timeout_s)||30)));
+  if(stored||!$('stimeout').value)$('stimeout').value=Number((stored&&c.timeout_s)||30);
   $('stt-silence').value=Number(c.silence_ms||600);
   sttTestAuth=applyPanelAuth('sconfigured','stt-headers',c.headers);
   fillExtraRows('stt-extras',c.extras);
@@ -689,6 +696,41 @@ async function sttDevPoll(){
  }catch(e){sttStatus('STT isteği başarısız: '+e.message,true);sttDevIdle();return;}
  sttDevTimer=setTimeout(sttDevPoll,400);
 }
+function backupStatus(s,bad=false){const el=$('backup-status');el.textContent=s;el.className=bad?'error':'muted';}
+$('backup-download').addEventListener('click',async()=>{
+ const button=$('backup-download');button.disabled=true;backupStatus('Yedek hazırlanıyor.');
+ try{
+  const r=await fetch('/api/backup',{cache:'no-store'});
+  if(!r.ok){let v={};try{v=await r.json();}catch(_){}throw Error(v.error||('HTTP '+r.status));}
+  const blob=await r.blob();
+  if(!blob.size)throw Error('Boş yedek yanıtı.');
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download='yankivo-backup.json';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  backupStatus('Yedek indirildi ('+blob.size+' bayt). Dosya düz metin gizli bilgiler içerir.');
+ }catch(e){backupStatus('Yedek indirilemedi: '+e.message,true);}
+ finally{button.disabled=false;}
+});
+$('backup-restore').addEventListener('click',async()=>{
+ const input=$('backup-file');
+ const file=input.files&&input.files[0];
+ if(!file){backupStatus('Önce bir yedek dosyası seçin.',true);return;}
+ const button=$('backup-restore');button.disabled=true;backupStatus('Yedek doğrulanıp geri yükleniyor.');
+ try{
+  const textBody=await file.text();
+  const r=await fetch('/api/backup/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:textBody});
+  let v={};try{v=await r.json();}catch(_){}
+  if(!r.ok||!v.restored){
+   if(v.error==='busy')throw Error('Cihazda etkin bir kayıt veya oynatma sürüyor; sonra tekrar deneyin.');
+   if(v.error==='turn_busy')throw Error('Cihazda etkin bir ses turu sürüyor; sonra tekrar deneyin.');
+   throw Error(v.field?v.field+': '+v.error:v.error||('HTTP '+r.status));
+  }
+  input.value='';
+  backupStatus('Yedek geri yüklendi (nesil '+v.generation+'). Cihaz yeniden başlatılıyor; Wi‑Fi yeniden doğrulanacak.');
+ }catch(e){backupStatus('Yedek geri yüklenemedi; önceki kayıtlar korunuyor: '+e.message,true);}
+ finally{button.disabled=false;}
+});
 $('stt-device-record').addEventListener('click',async()=>{
  const button=$('stt-device-record');
  if(sttDevState==='capturing'){

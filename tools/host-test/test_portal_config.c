@@ -293,7 +293,7 @@ static void test_numeric_bounds(void)
     fill_complete(&current);
     const char *bad[] = {
         "{\"stt\":{\"timeout_s\":0}}",
-        "{\"stt\":{\"timeout_s\":121}}",
+        "{\"stt\":{\"timeout_s\":65536}}",
         /* Character caps were removed; these unknown fields must be rejected. */
         "{\"llm\":{\"max_chars\":1}}",
         "{\"tts\":{\"max_chars\":1}}",
@@ -311,6 +311,11 @@ static void test_numeric_bounds(void)
              &candidate);
     TEST_ASSERT_EQUAL_UINT16(1, candidate.stt.timeout_s);
     TEST_ASSERT_EQUAL_UINT16(50, candidate.tts_speed_x100);
+    apply_ok(&current, "{\"stt\":{\"timeout_s\":121},\"llm\":{\"timeout_s\":600},"
+                       "\"tts\":{\"timeout_s\":65535}}", &candidate);
+    TEST_ASSERT_EQUAL_UINT16(121, candidate.stt.timeout_s);
+    TEST_ASSERT_EQUAL_UINT16(600, candidate.llm.timeout_s);
+    TEST_ASSERT_EQUAL_UINT16(65535, candidate.tts.timeout_s);
     /* The authoritative schema is version 4 (character-cap fields removed). */
     TEST_ASSERT_EQUAL_UINT32(4U, APP_CONFIG_SCHEMA_VERSION);
     TEST_ASSERT_EQUAL_UINT32(4U, candidate.version);
@@ -457,6 +462,213 @@ static void test_wifi_only_stage_json(void)
     }
 }
 
+static void test_backup_json_plaintext_and_roundtrip(void)
+{
+    ykv_app_config_t config;
+    ykv_app_config_t restored;
+    ykv_config_input_error_t error = {0};
+    fill_complete(&config);
+    strcpy(config.network.password, "wifi-plain-canary");
+    strcpy(config.stt.authorization_value, "Bearer stt-plain-canary");
+    strcpy(config.llm.authorization_value, "Bearer llm-plain-canary");
+    strcpy(config.tts.authorization_value, "Bearer tts-plain-canary");
+    config.stt.timeout_s = 65535U;
+    config.llm.timeout_s = 45U;
+    config.tts.timeout_s = 1U;
+
+    const size_t size = ykv_app_config_backup_json_size(&config, true);
+    TEST_ASSERT_TRUE(size > 0U && size <= APP_CONFIG_POST_MAX);
+    char json[APP_CONFIG_POST_MAX];
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json(&config, true, json, sizeof(json)));
+    TEST_ASSERT_EQUAL_UINT32(size, (uint32_t)strlen(json) + 1U);
+    /* Plaintext secrets and full Authorization lines are present in the
+     * explicit local backup; the normal public GET view remains secret-free. */
+    TEST_ASSERT_NOT_NULL(strstr(json, "\"password\":\"wifi-plain-canary\""));
+    TEST_ASSERT_NOT_NULL(strstr(json,
+        "\"authorization_header\":\"Authorization: Bearer stt-plain-canary\""));
+    TEST_ASSERT_NOT_NULL(strstr(json,
+        "\"authorization_header\":\"Authorization: Bearer llm-plain-canary\""));
+    TEST_ASSERT_NOT_NULL(strstr(json,
+        "\"authorization_header\":\"Authorization: Bearer tts-plain-canary\""));
+    TEST_ASSERT_NOT_NULL(strstr(json, "\"schema\":4"));
+    TEST_ASSERT_NOT_NULL(strstr(json, "\"timeout_s\":65535"));
+    TEST_ASSERT_NULL(strstr(json, "\"speed\":\""));
+    /* Failed serialization clears the output; re-encode for the round trip. */
+    TEST_ASSERT_FALSE(ykv_app_config_backup_json(&config, true, json, size - 1U));
+    TEST_ASSERT_FALSE(ykv_app_config_backup_json(&config, true, NULL, sizeof(json)));
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json(&config, true, json, sizeof(json)));
+
+    /* Restore from clean defaults reproduces every field and secret. */
+    ykv_app_config_t other;
+    fill_complete(&other);
+    strcpy(other.network.password, "stale-password");
+    strcpy(other.llm.authorization_value, "Bearer stale-llm");
+    strcpy(other.llm.model_id, "stale-model");
+    other.llm.timeout_s = 99U;
+    ykv_app_config_defaults(&restored);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_app_config_apply_backup_json(&other, json, strlen(json),
+                                         &restored, &error));
+    TEST_ASSERT_EQUAL_STRING("test-ssid", restored.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("wifi-plain-canary", restored.network.password);
+    TEST_ASSERT_EQUAL_STRING("Bearer llm-plain-canary",
+                             restored.llm.authorization_value);
+    TEST_ASSERT_EQUAL_STRING("Bearer stt-plain-canary",
+                             restored.stt.authorization_value);
+    TEST_ASSERT_EQUAL_STRING("Bearer tts-plain-canary",
+                             restored.tts.authorization_value);
+    TEST_ASSERT_EQUAL_UINT16(65535U, restored.stt.timeout_s);
+    TEST_ASSERT_EQUAL_UINT16(45U, restored.llm.timeout_s);
+    TEST_ASSERT_EQUAL_UINT16(1U, restored.tts.timeout_s);
+    TEST_ASSERT_TRUE(restored.complete);
+    TEST_ASSERT_TRUE(ykv_app_config_complete(&restored, NULL, 0U));
+    /* Normal GET stays secret-free for the restored record. */
+    char public_json[APP_CONFIG_POST_MAX];
+    TEST_ASSERT_TRUE(ykv_app_config_public_json(&restored, public_json,
+                                                sizeof(public_json)));
+    TEST_ASSERT_NULL(strstr(public_json, "plain-canary"));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"password_configured\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(public_json, "\"headers_configured\":true"));
+}
+
+static void test_backup_wifi_only_stage_and_partial_rejection(void)
+{
+    ykv_app_config_t current;
+    ykv_app_config_t candidate;
+    ykv_config_input_error_t error = {0};
+    fill_complete(&current);
+    strcpy(current.network.password, "current-secret");
+    strcpy(current.llm.authorization_value, "Bearer current-llm");
+
+    /* A stopped first-setup Wi-Fi stage serializes without services. */
+    ykv_app_config_t stage;
+    ykv_app_config_defaults(&stage);
+    const char *wifi_only =
+        "{\"wifi\":{\"ssid\":\"stage-only\",\"password\":\"stage-pass\","
+        "\"device_name\":\"yankivo\",\"allow_insecure_http\":false}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_app_config_apply_wifi_json(&stage, wifi_only, strlen(wifi_only),
+                                       &stage, &error));
+    char json[APP_CONFIG_POST_MAX];
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json(&stage, false, json, sizeof(json)));
+    TEST_ASSERT_NULL(strstr(json, "\"stt\""));
+    TEST_ASSERT_NOT_NULL(strstr(json, "\"password\":\"stage-pass\""));
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json_size(&stage, false) > 0U);
+    /* A Wi-Fi-only stage cannot produce a full service backup. */
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)ykv_app_config_backup_json_size(&stage, true));
+
+    /* Restore replaces stale current secrets instead of merging over them. */
+    ykv_app_config_defaults(&candidate);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_app_config_apply_backup_json(&current, json, strlen(json),
+                                         &candidate, &error));
+    TEST_ASSERT_TRUE(ykv_app_config_wifi_ready(&candidate));
+    TEST_ASSERT_FALSE(ykv_app_config_complete(&candidate, NULL, 0U));
+    TEST_ASSERT_FALSE(candidate.complete);
+    TEST_ASSERT_EQUAL_STRING("stage-only", candidate.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("stage-pass", candidate.network.password);
+    TEST_ASSERT_EQUAL_STRING("", candidate.llm.authorization_value);
+    TEST_ASSERT_EQUAL_STRING("", candidate.llm.model_id);
+    /* The regular full portal POST still rejects the same partial stage on a
+     * device that has no complete previous service config to merge over. */
+    ykv_app_config_t empty_current;
+    ykv_app_config_defaults(&empty_current);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_INCOMPLETE,
+        ykv_app_config_apply_json(&empty_current, json, strlen(json),
+                                  &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("", candidate.network.ssid);
+
+    /* Arbitrary half-filled service configs stay rejected even on restore. */
+    static const char *const half[] = {
+        "{\"wifi\":{\"ssid\":\"x\"},\"llm\":{\"base_url\":\"http://llm.local/v1\","
+        "\"model_id\":\"m\",\"authorization_header\":\"Authorization: Bearer x\","
+        "\"timeout_s\":30}}",
+        "{\"wifi\":{\"ssid\":\"x\"},\"stt\":{\"base_url\":\"http://stt.local/v1\","
+        "\"model_id\":\"m\",\"authorization_header\":\"Authorization: Bearer x\","
+        "\"timeout_s\":30}}",
+        "{\"stt\":{\"model_id\":\"only-service\"}}",
+        "{\"schema\":3,\"wifi\":{\"ssid\":\"x\"}}",
+    };
+    for (size_t i = 0; i < sizeof(half) / sizeof(half[0]); ++i) {
+        ykv_app_config_t before;
+        memset(&before, 0x5a, sizeof(before));
+        ykv_app_config_t rejected = before;
+        TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK,
+            ykv_app_config_apply_backup_json(&current, half[i], strlen(half[i]),
+                                             &rejected, &error));
+        /* Rejected restores leave the candidate at the previous full copy. */
+        TEST_ASSERT_EQUAL_STRING("test-ssid", rejected.network.ssid);
+        TEST_ASSERT_EQUAL_STRING("current-secret", rejected.network.password);
+        TEST_ASSERT_EQUAL_STRING("Bearer current-llm",
+                                 rejected.llm.authorization_value);
+    }
+}
+
+static void test_backup_strict_validation(void)
+{
+    ykv_app_config_t current;
+    ykv_app_config_t candidate;
+    ykv_config_input_error_t error = {0};
+    fill_complete(&current);
+    char base[APP_CONFIG_POST_MAX];
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json(&current, true, base, sizeof(base)));
+    /* Duplicate scalar/group members, unknown fields, type errors and trailing
+     * garbage are rejected by the same strict parser as POST /api/config. */
+    static const char *const extra[] = {
+        ",\"schema\":4",
+        ",\"unknown\":1",
+        ",\"wifi\":{\"ssid\":\"dup\"}",
+        ",\"wifi\":{\"max_chars\":1}",
+        ",\"tts\":{\"speed\":49}",
+        ",\"llm\":{\"timeout_s\":0}",
+        ",\"stt\":{\"timeout_s\":65536}",
+        ",\"wifi\":{\"password\":12}",
+        " trailing",
+    };
+    for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); ++i) {
+        char body[APP_CONFIG_POST_MAX + 64U];
+        const size_t base_len = strlen(base) - 1U;
+        TEST_ASSERT_TRUE(base_len + strlen(extra[i]) + 2U < sizeof(body));
+        memcpy(body, base, base_len);
+        memcpy(body + base_len, extra[i], strlen(extra[i]) + 1U);
+        if (strncmp(extra[i], " trailing", 9U) != 0) {
+            strcat(body, "}");
+        }
+        TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK,
+            ykv_app_config_apply_backup_json(&current, body, strlen(body),
+                                             &candidate, &error));
+        TEST_ASSERT_EQUAL_STRING("test-ssid", candidate.network.ssid);
+    }
+    /* Top-level schema must be exactly the scalar number 4 when present. */
+    const char *bad_schema[] = {
+        "{\"schema\":\"4\",\"wifi\":{\"ssid\":\"x\"}}",
+        "{\"schema\":1,\"wifi\":{\"ssid\":\"x\"}}",
+    };
+    for (size_t i = 0; i < sizeof(bad_schema) / sizeof(bad_schema[0]); ++i) {
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_NUMBER,
+            ykv_app_config_apply_backup_json(&current, bad_schema[i],
+                                             strlen(bad_schema[i]),
+                                             &candidate, &error));
+    }
+    /* Leading zeros in numbers, a fractional schema token and an unknown
+     * top-level group are rejected before publication. */
+    const char *leading_zero = "{\"schema\":04,\"wifi\":{\"ssid\":\"x\"}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OBJECT,
+        ykv_app_config_apply_backup_json(&current, leading_zero,
+                                         strlen(leading_zero),
+                                         &candidate, &error));
+    const char *fractional = "{\"schema\":4.0,\"wifi\":{\"ssid\":\"x\"}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OBJECT,
+        ykv_app_config_apply_backup_json(&current, fractional,
+                                         strlen(fractional),
+                                         &candidate, &error));
+    const char *unknown_top = "{\"foo\":{\"bar\":1},\"wifi\":{\"ssid\":\"x\"}}";
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_UNKNOWN_FIELD,
+        ykv_app_config_apply_backup_json(&current, unknown_top,
+                                         strlen(unknown_top),
+                                         &candidate, &error));
+}
+
 static void test_stage_record_validity_and_attempt_marker(void)
 {
     ykv_app_config_t current;
@@ -521,6 +733,9 @@ int main(void)
     RUN_TEST(test_store_roundtrip_and_corruption);
     RUN_TEST(test_store_crc_known_vector);
     RUN_TEST(test_wifi_only_stage_json);
+    RUN_TEST(test_backup_json_plaintext_and_roundtrip);
+    RUN_TEST(test_backup_wifi_only_stage_and_partial_rejection);
+    RUN_TEST(test_backup_strict_validation);
     RUN_TEST(test_stage_record_validity_and_attempt_marker);
     return UNITY_END();
 }

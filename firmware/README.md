@@ -78,10 +78,9 @@ blocked**.
   the TTS panel's "LLM yanitini TTS'e gonder" button sends the LLM response directly; the
   returned audio is exposed in an `<audio controls>` element for playback. Local chunked WAV
   mock through the device returned byte-identical audio/wav and confirmed the saved header was
-  sent. The panel/POST timeout contract is 1–120 s (default 30 s) matching schema-4 `appcfg`;
-  historical stored NVS receipts up to 600 s still load through
-  `ykv_llm_test_apply_stored_json()`, while the portal displays/saves historical values clamped
-  to 120 s. Large streaming checks after the lwIP tuning fix: fast 2 MiB mock (3/3 runs) and
+  sent. Panel/POST and stored-record timeout validation accept any positive integer seconds
+  value in the stored 16-bit field (1-65535 s, default 30 s), matching schema-4 `appcfg`, and the
+  portal inputs have no HTML min/max attributes or loader clamping. Large streaming checks after the lwIP tuning fix: fast 2 MiB mock (3/3 runs) and
   5 ms/chunk paced 1 MiB mock (2/2 runs) completed byte-identical without stalling, and a live
   command-level TTS test-panel request to the configured real provider returned HTTP 200,
   169004-byte RIFF/WAVE in 10.9 s (saved Authorization header name present, value never read
@@ -103,7 +102,7 @@ blocked**.
   test-panel evidence only (no acoustic measurement); full product STT/turn/TTS upstream
   acceptance remains **NOT EXECUTED**.
 - STT test panel (2026-12-17): a sibling `STT test paneli` fieldset provides an OpenAI-compatible
-  `/v1` endpoint (base URL, model, language, timeout 1–120 s default 30 s, dedicated full
+  `/v1` endpoint (base URL, model, language, numeric timeout 1-65535 s default 30 s, dedicated full
   `Authorization: <value>` line, and up to 8 custom headers excluding `Authorization`) stored as
   plaintext JSON in the dedicated `nvs_test`/`testcfg` store under key `stttest` (the whole
   partition is erased by factory reset; GET returns header names only, never values; an empty
@@ -213,8 +212,8 @@ blocked**.
   shared container. Dedupe `014097b` removed the duplicate test-only `llm-url`/`llm-model`,
   `tts-url`/`tts-model`, `stt-url`/`stt-model` controls and `Temel URL (/v1 ile bitmeli)`; the
   final review removed the duplicate test-only `llm-timeout`, `tts-voice`, `tts-timeout`,
-  `stt-language` and `stt-timeout` controls, leaving `ltimeout`/`ttimeout`/`stimeout` (1–120 s,
-  default 30 s), `voice`, `slang`, one dedicated Authorization line (`lauth`/`tauth`/`sauth`) per
+  `stt-language` and `stt-timeout` controls, leaving `ltimeout`/`ttimeout`/`stimeout` (numeric,
+  default 30 s, no HTML min/max limits), `voice`, `slang`, one dedicated Authorization line (`lauth`/`tauth`/`sauth`) per
   panel, and `stt-silence` as the sole test-only service setting. Each panel has exactly one
   `Temel URL` label/control, one `Model` label/control, one timeout label/control, one
   Authorization label/control, and one language or voice label/control where applicable; loaders
@@ -222,9 +221,9 @@ blocked**.
   clearing a test config restores matching `appcfg` values when present, otherwise defaults.
   Custom-header rows reject `Authorization` client-side; panel saves submit the dedicated full
   `Authorization: <value>` line or retain the stored test auth with an empty value, and only
-  update `llmtest`/`ttstest`/`stttest` (the main `#save` updates `appcfg`). Panel/POST timeout
-  validation is 1–120 s default 30 s; historical stored NVS receipts up to 600 s still load via
-  `ykv_llm_test_apply_stored_json()` while the portal clamps displayed/saved values to 120 s. The
+  update `llmtest`/`ttstest`/`stttest` (the main `#save` updates `appcfg`). Panel/POST and
+  stored-record timeout validation accept any positive integer seconds value in the stored
+  16-bit field (1-65535 s, default 30 s); the portal cannot clamp loaded values. The
   fields keep `form="settings"` association so they submit with `#save`; all three test panels
   start `hidden disabled` in raw markup and `setServices()` toggles them when
   `wifi_ready&&connected` (staged `complete:false` records can be completed after STA

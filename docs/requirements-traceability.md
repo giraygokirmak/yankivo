@@ -471,9 +471,9 @@ STT test-panel increment (2026-12-17): the portal adds a separate `STT test pane
 (base URL, model, language, timeout, dedicated full `Authorization: <value>` line, up to 8
 custom headers excluding `Authorization`) stored in the dedicated `nvs_test`/`testcfg` store under `stttest`; GET exposes
 header names only and empty POST values retain stored secrets. The shared test-panel record
-carries `language` (default `tr`). At that historical increment the timeout ceiling was 1-600 s;
-the current panel/POST contract is 1-120 s default 30 s with historical stored NVS receipts up
-to 600 s still loadable through `ykv_llm_test_apply_stored_json()`. Browser microphone capture uses
+carries `language` (default `tr`). Timeout is a positive integer seconds value in the stored
+16-bit field (1-65535 s, default 30 s) for panel/POST, stored records and schema-4 `appcfg`;
+the portal timeout inputs have no HTML min/max attributes and do not clamp loaded values. Browser microphone capture uses
 `MediaRecorder` + Web Audio decode, converts to 16 kHz mono 16-bit WAV (max 30 s), and POSTs it
 as `audio/wav` (44 bytes to 1 MiB) to `/api/stt-test/request`; the device validates RIFF/WAVE
 and streams the WAV in chunks into multipart/form-data to `{base_url}/audio/transcriptions`
@@ -541,8 +541,8 @@ STT transport evidence on the flashed device (2026-12-17):
   dynamic TX buffer increase was retained.
 - Known limitation (accepted for the trusted-LAN Phase 1 scope): the STT handler connects to the
   upstream before consuming the browser upload, so an unreachable upstream can hold one of the
-  four `httpd` sockets until `timeout_s` expires (panel/POST 1-120 s; historical stored receipts
-  up to 600 s remain loadable).
+  four `httpd` sockets until `timeout_s` expires (panel/POST and stored records: positive integer
+  1-65535 s).
 - Browser microphone capture was not re-exercised in this increment; it still requires a secure
   context (HTTPS or `http://localhost`), so the plain-HTTP LAN portal cannot record. These are
   command-level device transport/upstream observations. No acoustic measurement exists, and full
@@ -970,7 +970,7 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   `Temel URL (/v1 ile bitmeli)`; the final review removed `llm-timeout`, `tts-voice`,
   `tts-timeout`, `stt-language` and `stt-timeout`, leaving each panel with exactly one `Temel URL`
   label/control, one `Model` label/control, one timeout label/control (`ltimeout`/`ttimeout`/
-  `stimeout`, 1-120 s default 30 s), one dedicated Authorization label/control
+  `stimeout`, numeric with no HTML min/max limits, default 30 s), one dedicated Authorization label/control
   (`lauth`/`tauth`/`sauth`) and one language (`slang`) or voice (`voice`) control where
   applicable. Panel loaders only fill retained URL/model/language/voice/timeout fields when
   empty or when a test record exists; clearing a test config restores the matching `appcfg`
@@ -1081,8 +1081,9 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   dedicated field; duplicates are rejected case-insensitively and an empty value retains the
   stored value) and its GET returns header names/extras/voice/language/system prompt/timeout/
   silence plus `configured` rather than `headers_configured` only. Panel save buttons do not
-  update `appcfg` (the portal footer states this); historical stored test timeouts above 120 s
-  are displayed/saved clamped to 120 s while the stored-record loader still accepts up to 600 s.
+  update `appcfg` (the portal footer states this); timeout inputs are numeric without HTML
+  min/max limits and the portal displays/saves any positive integer seconds value in the stored
+  16-bit field (1-65535 s, default 30 s).
   The canonical HTTPS-only baseline wording conflicts with the 2026-12-19 supplement operator
   correction: implemented `ykv_config_valid_base_url()` accepts HTTP and HTTPS unconditionally
   and ignores the legacy `wifi.allow_insecure_http` NVS compatibility field; the portal no

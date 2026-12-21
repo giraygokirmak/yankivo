@@ -191,12 +191,13 @@ unverified hardware-success claims.
   `stt-url`/`stt-model`, `llm-timeout`, `tts-voice`, `tts-timeout`, `stt-language`,
   `stt-timeout` and the `Temel URL (/v1 ile bitmeli)` label: each panel now has exactly one
   settings-backed `Temel URL` control (`lurl`/`turl`/`surl`), one `Model` control
-  (`lmodel`/`tmodel`/`smodel`), one timeout control (`ltimeout`/`ttimeout`/`stimeout`, 1–120 s,
-  default 30 s), one dedicated Authorization line field (`lauth`/`tauth`/`sauth`), and one
-  `slang` language or `voice` voice field where applicable. Panel POST timeout validation is
-  1–120 s default 30 s; historical stored NVS receipts up to 600 s still load through
-  `ykv_llm_test_apply_stored_json()`, while the portal clamps displayed/saved historical values
-  to 120 s. Panel loaders only fill empty retained URL/model/language/voice fields unless a test
+  (`lmodel`/`tmodel`/`smodel`), one numeric timeout control (`ltimeout`/`ttimeout`/`stimeout`,
+  default 30 s) with no HTML min/max attributes, one dedicated Authorization line field
+  (`lauth`/`tauth`/`sauth`), and one `slang` language or `voice` voice field where applicable.
+  Panel POST and stored-record timeout validation accept any positive integer seconds value in
+  the stored 16-bit field (1–65535 s, default 30 s); the portal neither clamps nor rewrites a
+  loaded timeout value. Schema-4 `appcfg` uses the same 1–65535 s numeric contract for
+  `stt`/`llm`/`tts.timeout_s`. Panel loaders only fill empty retained URL/model/language/voice fields unless a test
   record exists; clearing a test config restores the matching `appcfg` values when available,
   otherwise defaults (`30`, `tr`, empty), and reloads the deleted test record.
   Authorization is entered only through the dedicated `lauth`/`tauth`/`sauth` full

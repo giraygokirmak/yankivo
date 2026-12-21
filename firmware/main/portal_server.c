@@ -5,6 +5,7 @@
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "llm_test_store.h"
+#include "turn.h"
 #include "uart_bridge.h"
 #include "wake.h"
 #include "wav.h"
@@ -90,6 +91,38 @@ static esp_err_t config_get(httpd_req_t *request)
         : send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
     free(json);
     return result;
+}
+
+/* Overwrite plaintext backup/restore bodies and secret copies before freeing;
+ * plaintext is an accepted at-rest risk but no longer retained in RAM. */
+static void secure_zero(void *memory, size_t length)
+{
+    if (memory == NULL) return;
+    volatile uint8_t *p = (volatile uint8_t *)memory;
+    while (length-- > 0U) *p++ = 0U;
+}
+
+static esp_err_t backup_stream_begin(httpd_req_t *request)
+{
+    safe_headers(request);
+    (void)httpd_resp_set_type(request, "application/json");
+    /* This is the explicit plaintext local backup route; stop browsers or
+     * intermediary caches from reusing the response and offer it as a file. */
+    (void)httpd_resp_set_hdr(request, "Pragma", "no-cache");
+    (void)httpd_resp_set_hdr(request, "Content-Disposition",
+                             "attachment; filename=\"yankivo-backup.json\"");
+    return httpd_resp_set_status(request, "200 OK");
+}
+
+static esp_err_t backup_stream_chunk(httpd_req_t *request, const char *text,
+                                     size_t length)
+{
+    return httpd_resp_send_chunk(request, text, (ssize_t)length);
+}
+
+static esp_err_t backup_stream_end(httpd_req_t *request)
+{
+    return httpd_resp_send_chunk(request, NULL, 0);
 }
 
 static esp_err_t request_error(httpd_req_t *request, const char *status,
@@ -281,6 +314,506 @@ static esp_err_t wifi_post(httpd_req_t *request)
     const esp_err_t result = wifi_post_impl(request);
     (void)xSemaphoreGive(s_lock);
     return result;
+}
+
+static const char *const kTestStoreKeys[3] = {
+    YKV_LLM_TEST_STORE_KEY, YKV_TTS_TEST_STORE_KEY, YKV_STT_TEST_STORE_KEY,
+};
+static const char *const kBackupTestLabels[3] = {
+    "llmtest", "ttstest", "stttest",
+};
+
+/* Serialized by the caller holding s_lock. Claims the turn exclusion state so
+ * wake/manual turns cannot start while a backup/restore or manual playback
+ * owns audio/config state. Rejects an active turn, capture, chain or reader. */
+static bool portal_exclusive_begin(void)
+{
+    if (portal_pipeline_busy()) return false;
+    return turn_exclusive_acquire();
+}
+
+static bool backup_validate_test_slice(int index, const char *json,
+                                       size_t length,
+                                       ykv_config_input_error_t *error)
+{
+    if (json == NULL || length == 0U) return true;
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    if (config == NULL) {
+        if (error != NULL) {
+            error->status = YKV_CONFIG_INPUT_MEMORY;
+            error->field = NULL;
+        }
+        return false;
+    }
+    ykv_llm_test_defaults(config);
+    ykv_config_input_error_t input_error = {0};
+    ykv_config_input_status_t parsed = ykv_llm_test_apply_stored_json(
+        config, json, length, true, config, &input_error);
+    if (parsed == YKV_CONFIG_INPUT_OK) {
+        const bool valid = index == 0 ? ykv_llm_test_config_valid(config, true)
+                          : index == 1 ? ykv_tts_test_config_valid(config, true)
+                                       : ykv_stt_test_config_valid(config, true);
+        if (!valid) {
+            parsed = YKV_CONFIG_INPUT_INCOMPLETE;
+            input_error.status = parsed;
+            input_error.field = "config";
+        }
+    }
+    ykv_llm_test_wipe(config);
+    free(config);
+    if (parsed != YKV_CONFIG_INPUT_OK) {
+        if (error != NULL) {
+            error->status = input_error.status != YKV_CONFIG_INPUT_OK
+                                ? input_error.status : parsed;
+            error->field = kBackupTestLabels[index];
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool backup_store_test_slice(int index, const char *json,
+                                    size_t length, const char **store_error)
+{
+    if (json == NULL || length == 0U) {
+        return ykv_llm_test_store_clear_key(kTestStoreKeys[index], store_error) ==
+               YKV_LLM_TEST_STORE_OK;
+    }
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    if (config == NULL) {
+        if (store_error != NULL) *store_error = "memory";
+        return false;
+    }
+    ykv_llm_test_defaults(config);
+    ykv_config_input_error_t input_error = {0};
+    const bool parsed = ykv_llm_test_apply_stored_json(
+        config, json, length, true, config, &input_error) == YKV_CONFIG_INPUT_OK;
+    bool saved = false;
+    if (parsed) {
+        saved = ykv_llm_test_store_save_key(kTestStoreKeys[index], config,
+                                            store_error) == YKV_LLM_TEST_STORE_OK;
+    } else if (store_error != NULL) {
+        *store_error = "invalid";
+    }
+    ykv_llm_test_wipe(config);
+    free(config);
+    return saved;
+}
+
+typedef struct {
+    char *data;
+    size_t length;
+    bool existed;
+} backup_snapshot_t;
+
+static bool backup_restore_snapshots(const backup_snapshot_t snapshots[3],
+                                     const char **store_error)
+{
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+        const char *ignored = NULL;
+        if (snapshots[i].existed) {
+            if (snapshots[i].data == NULL ||
+                ykv_llm_test_store_write_raw(kTestStoreKeys[i],
+                                             snapshots[i].data,
+                                             snapshots[i].length,
+                                             &ignored) != YKV_LLM_TEST_STORE_OK) {
+                ok = false;
+            }
+        } else if (ykv_llm_test_store_clear_key(kTestStoreKeys[i],
+                                                &ignored) !=
+                   YKV_LLM_TEST_STORE_OK) {
+            ok = false;
+        }
+    }
+    if (!ok && store_error != NULL) *store_error = "rollback_failed";
+    return ok;
+}
+
+/* Serialize the combined plaintext backup directly into chunked HTTP output.
+ * Only one inner record (at most 24 KiB plus its config working copy) is
+ * resident at a time, so a full three-record backup stays inside the board's
+ * largest free heap block. All records are validated before the first chunk is
+ * sent so a failure still yields a JSON error response. */
+static bool backup_get_validate_test(int index, size_t *json_size_out)
+{
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    if (config == NULL) return false;
+    ykv_llm_test_defaults(config);
+    const ykv_llm_test_store_status_t loaded =
+        ykv_llm_test_store_load_key(kTestStoreKeys[index], config, NULL);
+    bool valid = loaded == YKV_LLM_TEST_STORE_NOT_FOUND;
+    if (loaded == YKV_LLM_TEST_STORE_OK) {
+        valid = index == 0 ? ykv_llm_test_config_valid(config, true)
+              : index == 1 ? ykv_tts_test_config_valid(config, true)
+                           : ykv_stt_test_config_valid(config, true);
+    }
+    size_t size = 0U;
+    if (valid && loaded == YKV_LLM_TEST_STORE_OK) {
+        size = ykv_llm_test_json_size(config, false);
+        if (size == 0U) valid = false;
+    }
+    ykv_llm_test_wipe(config);
+    free(config);
+    if (valid && json_size_out != NULL) *json_size_out = size;
+    return valid;
+}
+
+static esp_err_t backup_get(httpd_req_t *request)
+{
+    if (request->content_len != 0U) {
+        return request_error(request, "400 Bad Request", "body_not_accepted",
+                             "body");
+    }
+    (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!portal_exclusive_begin()) {
+        (void)xSemaphoreGive(s_lock);
+        return send_json(request, "409 Conflict",
+                         portal_pipeline_busy()
+                             ? "{\"error\":\"busy\"}"
+                             : "{\"error\":\"turn_busy\"}");
+    }
+    ykv_app_config_t *copy = (ykv_app_config_t *)malloc(sizeof(*copy));
+    if (copy == NULL) {
+        turn_exclusive_release();
+        (void)xSemaphoreGive(s_lock);
+        return send_json(request, "503 Service Unavailable",
+                         "{\"error\":\"memory\"}");
+    }
+    memcpy(copy, s_config, sizeof(*copy));
+    const bool ready = ykv_app_config_wifi_ready(copy);
+    const bool complete = ready && ykv_app_config_complete(copy, NULL, 0U);
+    char failed_reason[32] = "serialization";
+    const char *failed_field = NULL;
+    char *appcfg = NULL;
+    size_t appcfg_size = 0U;
+    bool ok = true;
+    if (!ready) {
+        ok = false;
+        (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                       "not_configured");
+        failed_field = "appcfg";
+    }
+    if (ok) {
+        appcfg_size = ykv_app_config_backup_json_size(copy, complete);
+        appcfg = appcfg_size != 0U ? (char *)malloc(appcfg_size) : NULL;
+        if (appcfg == NULL) {
+            ok = false;
+            (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                           appcfg_size == 0U ? "serialization" : "memory");
+            failed_field = "appcfg";
+        } else if (!ykv_app_config_backup_json(copy, complete, appcfg,
+                                               appcfg_size)) {
+            ok = false;
+            failed_field = "appcfg";
+        }
+    }
+    for (int i = 0; ok && i < 3; ++i) {
+        if (!backup_get_validate_test(i, NULL)) {
+            ok = false;
+            (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                           "store_bad_schema");
+            failed_field = kBackupTestLabels[i];
+        }
+    }
+    secure_zero(copy, sizeof(*copy));
+    free(copy);
+    if (!ok) {
+        if (appcfg != NULL) {
+            secure_zero(appcfg, appcfg_size);
+            free(appcfg);
+        }
+        turn_exclusive_release();
+        (void)xSemaphoreGive(s_lock);
+        if (strcmp(failed_reason, "not_configured") == 0) {
+            return request_error(request, "409 Conflict", failed_reason,
+                                 failed_field);
+        }
+        if (strcmp(failed_reason, "memory") == 0) {
+            return send_json(request, "503 Service Unavailable",
+                             "{\"error\":\"memory\"}");
+        }
+        return request_error(request, "503 Service Unavailable",
+                             failed_reason, failed_field);
+    }
+
+    /* Headers are only started once all validation has succeeded. */
+    esp_err_t sent = backup_stream_begin(request);
+    if (sent == ESP_OK) {
+        sent = backup_stream_chunk(request, "{\"schema\":4,\"appcfg\":",
+                                   sizeof("{\"schema\":4,\"appcfg\":") - 1U);
+    }
+    if (sent == ESP_OK) {
+        sent = backup_stream_chunk(request, appcfg, strlen(appcfg));
+    }
+    if (appcfg != NULL) {
+        secure_zero(appcfg, appcfg_size);
+        free(appcfg);
+        appcfg = NULL;
+    }
+    for (int i = 0; sent == ESP_OK && i < 3; ++i) {
+        ykv_llm_test_config_t *config =
+            (ykv_llm_test_config_t *)malloc(sizeof(*config));
+        char *json = NULL;
+        if (config == NULL) {
+            sent = ESP_FAIL;
+            break;
+        }
+        ykv_llm_test_defaults(config);
+        const ykv_llm_test_store_status_t loaded =
+            ykv_llm_test_store_load_key(kTestStoreKeys[i], config, NULL);
+        bool present = false;
+        if (loaded == YKV_LLM_TEST_STORE_OK) {
+            const size_t size = ykv_llm_test_json_size(config, false);
+            json = size != 0U ? (char *)malloc(size) : NULL;
+            if (json == NULL) {
+                sent = ESP_FAIL;
+            } else if (!ykv_llm_test_encode_json(config, json, size)) {
+                secure_zero(json, size);
+                free(json);
+                json = NULL;
+                sent = ESP_FAIL;
+            } else {
+                present = true;
+            }
+        }
+        ykv_llm_test_wipe(config);
+        free(config);
+        if (sent != ESP_OK) break;
+        char prefix[32];
+        const int prefix_length = snprintf(prefix, sizeof(prefix), ",\"%s\":",
+                                           kBackupTestLabels[i]);
+        if (prefix_length <= 0 || (size_t)prefix_length >= sizeof(prefix)) {
+            sent = ESP_FAIL;
+        }
+        if (sent == ESP_OK) {
+            sent = backup_stream_chunk(request, prefix,
+                                       (size_t)prefix_length);
+        }
+        if (sent == ESP_OK) {
+            if (present) {
+                sent = backup_stream_chunk(request, json, strlen(json));
+            } else {
+                sent = backup_stream_chunk(request, "null", 4U);
+            }
+        }
+        if (json != NULL) {
+            secure_zero(json, strlen(json));
+            free(json);
+        }
+    }
+    if (sent == ESP_OK) {
+        sent = backup_stream_chunk(request, "}", 1U);
+    }
+    if (sent == ESP_OK) sent = backup_stream_end(request);
+    turn_exclusive_release();
+    (void)xSemaphoreGive(s_lock);
+    return sent;
+}
+
+static esp_err_t backup_restore_post(httpd_req_t *request)
+{
+    char *body = NULL;
+    size_t used = 0U;
+    if (!read_json_body_max(request, YKV_BACKUP_JSON_MAX, &body, &used)) {
+        return ESP_OK;
+    }
+    ykv_backup_document_t document;
+    memset(&document, 0, sizeof(document));
+    ykv_config_input_error_t error = {0};
+    if (!ykv_backup_parse_json(body, used, &document, &error)) {
+        char status_text[40];
+        const ykv_config_input_status_t status =
+            error.status != YKV_CONFIG_INPUT_OK ? error.status
+                                                : YKV_CONFIG_INPUT_JSON;
+        (void)snprintf(status_text, sizeof(status_text),
+                       "%d Invalid Configuration",
+                       status == YKV_CONFIG_INPUT_TOO_LARGE ? 413 : 400);
+        const esp_err_t result = request_error(
+            request, status_text, ykv_config_input_status_name(status),
+            error.field);
+        secure_zero(body, used + 1U);
+        free(body);
+        return result;
+    }
+    (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!portal_exclusive_begin()) {
+        const bool pipeline = portal_pipeline_busy();
+        (void)xSemaphoreGive(s_lock);
+        secure_zero(body, used + 1U);
+        free(body);
+        return send_json(request, "409 Conflict",
+                         pipeline ? "{\"error\":\"busy\"}"
+                                  : "{\"error\":\"turn_busy\"}");
+    }
+    ykv_app_config_t *candidate =
+        (ykv_app_config_t *)malloc(sizeof(*candidate));
+    backup_snapshot_t snapshots[3];
+    memset(snapshots, 0, sizeof(snapshots));
+    if (candidate == NULL) {
+        turn_exclusive_release();
+        (void)xSemaphoreGive(s_lock);
+        secure_zero(body, used + 1U);
+        free(body);
+        return send_json(request, "503 Service Unavailable",
+                         "{\"error\":\"memory\"}");
+    }
+    ykv_config_input_status_t failed_status = YKV_CONFIG_INPUT_OK;
+    const char *failed_field = NULL;
+    char failed_reason[40] = "";
+    const char *http_status = NULL;
+
+    failed_status = ykv_app_config_apply_backup_json(
+        s_config, document.appcfg, document.appcfg_length, candidate, &error);
+    if (failed_status != YKV_CONFIG_INPUT_OK) {
+        failed_field = error.field;
+        goto failed;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const char *slice = i == 0 ? document.llmtest
+                          : i == 1 ? document.ttstest : document.stttest;
+        const size_t length = i == 0 ? document.llmtest_length
+                             : i == 1 ? document.ttstest_length
+                                      : document.stttest_length;
+        if (!backup_validate_test_slice(i, slice, length, &error)) {
+            failed_status = error.status != YKV_CONFIG_INPUT_OK
+                                ? error.status : YKV_CONFIG_INPUT_JSON;
+            failed_field = error.field != NULL ? error.field
+                                               : kBackupTestLabels[i];
+            goto failed;
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        const char *store_error = NULL;
+        const ykv_llm_test_store_status_t read =
+            ykv_llm_test_store_read_raw(kTestStoreKeys[i],
+                                        &snapshots[i].data,
+                                        &snapshots[i].length, &store_error);
+        if (read == YKV_LLM_TEST_STORE_OK) {
+            snapshots[i].existed = true;
+        } else if (read == YKV_LLM_TEST_STORE_NOT_FOUND) {
+            snapshots[i].existed = false;
+        } else {
+            (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                           store_error != NULL ? store_error : "store_read");
+            http_status = "503 Service Unavailable";
+            failed_field = kBackupTestLabels[i];
+            goto failed;
+        }
+    }
+    {
+        const char *store_error = NULL;
+        bool written = true;
+        for (int i = 0; i < 3; ++i) {
+            const char *slice = i == 0 ? document.llmtest
+                              : i == 1 ? document.ttstest : document.stttest;
+            const size_t length = i == 0 ? document.llmtest_length
+                                 : i == 1 ? document.ttstest_length
+                                          : document.stttest_length;
+            if (!backup_store_test_slice(i, slice, length, &store_error)) {
+                written = false;
+                break;
+            }
+        }
+        if (!written) {
+            const char *rollback_error = NULL;
+            (void)backup_restore_snapshots(snapshots, &rollback_error);
+            (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                           rollback_error != NULL ? rollback_error
+                                : (store_error != NULL ? store_error
+                                                       : "store_write"));
+            http_status = "503 Service Unavailable";
+            failed_field = NULL;
+            goto failed;
+        }
+    }
+    {
+        char publish_error[80] = "persistence_failed";
+        uint32_t generation = 0U;
+        const esp_err_t saved = s_callbacks.publish != NULL
+            ? s_callbacks.publish(candidate, publish_error,
+                                  sizeof(publish_error), &generation)
+            : ESP_ERR_NOT_SUPPORTED;
+        if (saved != ESP_OK) {
+            const char *rollback_error = NULL;
+            (void)backup_restore_snapshots(snapshots, &rollback_error);
+            if (saved == ESP_ERR_INVALID_STATE) {
+                (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                               "turn_busy");
+                http_status = "409 Conflict";
+            } else {
+                (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
+                               rollback_error != NULL ? rollback_error
+                                                      : publish_error);
+                http_status = "503 Service Unavailable";
+            }
+            failed_field = NULL;
+            goto failed;
+        }
+        memcpy(s_config, candidate, sizeof(*s_config));
+        s_generation = generation;
+        char response[160];
+        (void)snprintf(response, sizeof(response),
+                       "{\"restored\":true,\"generation\":%lu,"
+                       "\"wifi_ready\":%s,\"complete\":%s,\"restart\":true}",
+                       (unsigned long)generation,
+                       ykv_app_config_wifi_ready(candidate) ? "true" : "false",
+                       ykv_app_config_complete(candidate, NULL, 0U)
+                           ? "true" : "false");
+        secure_zero(candidate, sizeof(*candidate));
+        free(candidate);
+        for (int i = 0; i < 3; ++i) {
+            if (snapshots[i].data != NULL) {
+                secure_zero(snapshots[i].data, snapshots[i].length + 1U);
+                free(snapshots[i].data);
+            }
+        }
+        secure_zero(body, used + 1U);
+        free(body);
+        /* A successful publish consumes the turn claim; the deferred restart
+         * ends this process, so the release is a no-op here. */
+        turn_exclusive_release();
+        (void)xSemaphoreGive(s_lock);
+        return send_json(request, "200 OK", response);
+    }
+failed:
+    {
+        esp_err_t result;
+        if (http_status == NULL) {
+            char status_text[40];
+            (void)snprintf(status_text, sizeof(status_text),
+                           "%d Invalid Configuration",
+                           failed_status == YKV_CONFIG_INPUT_TOO_LARGE
+                               ? 413 : 400);
+            result = request_error(
+                request, status_text,
+                ykv_config_input_status_name(failed_status), failed_field);
+        } else if (failed_field != NULL && strcmp(http_status, "503 Service Unavailable") == 0) {
+            result = request_error(request, http_status, failed_reason,
+                                   failed_field);
+        } else {
+            char body_json[96];
+            (void)snprintf(body_json, sizeof(body_json),
+                           "{\"error\":\"%s\"}", failed_reason);
+            result = send_json(request, http_status, body_json);
+        }
+        secure_zero(candidate, sizeof(*candidate));
+        free(candidate);
+        for (int i = 0; i < 3; ++i) {
+            if (snapshots[i].data != NULL) {
+                secure_zero(snapshots[i].data, snapshots[i].length + 1U);
+                free(snapshots[i].data);
+            }
+        }
+        secure_zero(body, used + 1U);
+        free(body);
+        turn_exclusive_release();
+        (void)xSemaphoreGive(s_lock);
+        return result;
+    }
 }
 
 static esp_err_t wifi_scan_get(httpd_req_t *request)
@@ -1490,7 +2023,7 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     const bool status_reading = s_status_readers != 0U;
     (void)xSemaphoreGive(s_record_lock);
     if (worker_busy || status_reading || state == STT_RECORD_CAPTURING ||
-        state == STT_RECORD_TRANSCRIBING || chain_busy) {
+        state == STT_RECORD_TRANSCRIBING || chain_busy || turn_is_busy()) {
         return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
     }
     ykv_llm_test_config_t *config =
@@ -2121,6 +2654,11 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
            (content_type[11] == '\0' || content_type[11] == ';' || content_type[11] == ' ')))) {
         return request_error(request, "415 Unsupported Media Type", "wav_required", "Content-Type");
     }
+    /* Manual playback owns audio and excludes turns, WakeNet and concurrent
+     * portal backup/restore for the whole transfer/playback. */
+    if (!turn_exclusive_acquire()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
     uint8_t *rx = (uint8_t *)malloc(TTS_PLAY_RX_CHUNK);
     tts_play_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -2136,6 +2674,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         free(rx); free(ctx.decode);
         if (ctx.ring != NULL) vStreamBufferDelete(ctx.ring);
         if (ctx.done != NULL) vSemaphoreDelete(ctx.done);
+        turn_exclusive_release();
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     /* Real-time pacer: preempts the HTTP worker while PCM is ready, then blocks
@@ -2145,6 +2684,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         free(rx); free(ctx.decode);
         vStreamBufferDelete(ctx.ring);
         vSemaphoreDelete(ctx.done);
+        turn_exclusive_release();
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     wake_set_enabled(false);
@@ -2187,6 +2727,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     vSemaphoreDelete(ctx.done);
     free(rx);
     free(ctx.decode);
+    turn_exclusive_release();
     if (ctx.playback.error != ESP_OK) {
         return send_json(request, "500 Internal Server Error", "{\"error\":\"audio_failed\"}");
     }
@@ -2258,7 +2799,7 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     s_callbacks = *callbacks;
     s_generation = initial_generation;
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
-    configuration.max_uri_handlers = 28U;
+    configuration.max_uri_handlers = 30U;
     /* Reserve lwIP sockets for the LLM/TTS outbound HTTP clients; the default
      * 7 server sessions can exhaust CONFIG_LWIP_MAX_SOCKETS=10. */
     configuration.max_open_sockets = 4U;
@@ -2281,6 +2822,8 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post},
         {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = wifi_scan_get},
         {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = diagnostics_get},
+        {.uri = "/api/backup", .method = HTTP_GET, .handler = backup_get},
+        {.uri = "/api/backup/restore", .method = HTTP_POST, .handler = backup_restore_post},
         {.uri = "/api/turn", .method = HTTP_POST, .handler = turn_post},
         {.uri = "/api/llm-test/config", .method = HTTP_GET, .handler = llm_test_config_get},
         {.uri = "/api/llm-test/config", .method = HTTP_POST, .handler = llm_test_config_post},

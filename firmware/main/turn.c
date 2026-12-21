@@ -30,6 +30,10 @@ static const char *s_error;
 static uint8_t *s_pcm;
 static unsigned s_record_ms = TURN_RECORD_MS;
 static portMUX_TYPE s_request_mux = portMUX_INITIALIZER_UNLOCKED;
+/* Portal-owned exclusive operation (manual playback, backup/restore). While
+ * held, publication of a new configuration may consume the already-claimed
+ * TURN_RECONFIG state without racing another writer. */
+static bool s_exclusive_held;
 
 static void publish_state(turn_state_t state, esp_err_t error)
 {
@@ -221,9 +225,32 @@ bool turn_prepare_reconfigure(void)
 {
     if (s_queue == NULL || s_config == NULL) return true;
     bool accepted = false;
+    bool claimed = false;
+    taskENTER_CRITICAL(&s_request_mux);
+    if (s_state == TURN_RECONFIG && s_exclusive_held) {
+        /* A portal restore/backup already claimed this exclusive state. The
+         * configuration save consumes the claim; a second publication before
+         * the deferred restart is still rejected as busy below. */
+        s_exclusive_held = false;
+        accepted = true;
+    } else if (s_state == TURN_IDLE && uxQueueMessagesWaiting(s_queue) == 0U) {
+        s_state = TURN_RECONFIG;
+        accepted = true;
+        claimed = true;
+    }
+    taskEXIT_CRITICAL(&s_request_mux);
+    if (claimed) wake_set_enabled(false);
+    return accepted;
+}
+
+bool turn_exclusive_acquire(void)
+{
+    if (s_queue == NULL || s_config == NULL) return true;
+    bool accepted = false;
     taskENTER_CRITICAL(&s_request_mux);
     if (s_state == TURN_IDLE && uxQueueMessagesWaiting(s_queue) == 0U) {
         s_state = TURN_RECONFIG;
+        s_exclusive_held = true;
         accepted = true;
     }
     taskEXIT_CRITICAL(&s_request_mux);
@@ -231,11 +258,33 @@ bool turn_prepare_reconfigure(void)
     return accepted;
 }
 
+void turn_exclusive_release(void)
+{
+    if (s_queue == NULL || s_config == NULL) return;
+    bool released = false;
+    taskENTER_CRITICAL(&s_request_mux);
+    if (s_state == TURN_RECONFIG && s_exclusive_held) {
+        s_state = TURN_IDLE;
+        s_exclusive_held = false;
+        released = true;
+    }
+    taskEXIT_CRITICAL(&s_request_mux);
+    if (!released) return;
+    publish_state(TURN_IDLE, ESP_OK);
+    if (wifi_mgmt_sta_connected() && wifi_mgmt_time_synchronized()) wake_set_enabled(true);
+}
+
 void turn_cancel_reconfigure(void)
 {
+    bool released = false;
     taskENTER_CRITICAL(&s_request_mux);
-    if (s_state == TURN_RECONFIG) s_state = TURN_IDLE;
+    if (s_state == TURN_RECONFIG) {
+        s_state = TURN_IDLE;
+        s_exclusive_held = false;
+        released = true;
+    }
     taskEXIT_CRITICAL(&s_request_mux);
+    if (!released) return;
     /* If saving and publication actually succeeded, the caller restarts and
      * never calls this. Only failures can return the device to WakeNet. */
     publish_state(TURN_IDLE, ESP_OK);

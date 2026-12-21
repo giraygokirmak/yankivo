@@ -94,6 +94,18 @@ void ykv_app_config_defaults(ykv_app_config_t *config);
  */
 bool ykv_config_valid_base_url(const char *base_url, bool allow_insecure_http);
 
+/* Encodes the full plaintext backup document (Wi-Fi password and service
+ * Authorization values included). This is intentionally the only secret
+ * serializer and is used only by the explicit local backup/download endpoint.
+ * If include_services is false only the Wifi/device group is emitted (first
+ * setup stage has no service records to disclose). Returns JSON size incl. NUL
+ * or 0 on invalid input/overflow. */
+size_t ykv_app_config_backup_json_size(const ykv_app_config_t *config,
+                                       bool include_services);
+bool ykv_app_config_backup_json(const ykv_app_config_t *config,
+                                bool include_services,
+                                char *output, size_t output_size);
+
 /* Parse exactly a complete Authorization header line, without CR/LF:
  *     Authorization: Bearer local-development-token
  * The returned secret is the value only. Empty input is handled by the caller
@@ -109,6 +121,14 @@ bool ykv_config_parse_authorization_header(const char *header,
  * candidate is restored to current and no partial configuration is publishable.
  */
 ykv_config_input_status_t ykv_app_config_apply_json(
+    const ykv_app_config_t *current, const char *body, size_t body_length,
+    ykv_app_config_t *candidate, ykv_config_input_error_t *error);
+
+/* Restore of a full backup document. Uses the same strict schema-4 validation
+ * as POST /api/config but does not require completeness (a Wi-Fi-only backup is
+ * valid); it still rejects malformed/unknown/invalid fields. Missing fields
+ * take defaults rather than retaining the current device's secrets. */
+ykv_config_input_status_t ykv_app_config_apply_backup_json(
     const ykv_app_config_t *current, const char *body, size_t body_length,
     ykv_app_config_t *candidate, ykv_config_input_error_t *error);
 

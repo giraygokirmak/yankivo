@@ -29,5 +29,13 @@ ykv_llm_test_store_status_t ykv_llm_test_store_save_key(
     const char *key, const ykv_llm_test_config_t *config, const char **error);
 ykv_llm_test_store_status_t ykv_llm_test_store_clear_key(
     const char *key, const char **error);
+/* Raw per-key blob read/write used by portal restore's pre-commit snapshot
+ * and rollback. They touch only the named key and never erase the namespace
+ * or partition. read allocates length+1 bytes (NUL-terminated) and returns
+ * NOT_FOUND when the key is absent; the caller must wipe and free it. */
+ykv_llm_test_store_status_t ykv_llm_test_store_read_raw(
+    const char *key, char **data, size_t *length, const char **error);
+ykv_llm_test_store_status_t ykv_llm_test_store_write_raw(
+    const char *key, const char *data, size_t length, const char **error);
 
 #endif

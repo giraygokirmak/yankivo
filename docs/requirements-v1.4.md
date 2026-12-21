@@ -204,7 +204,7 @@ records still fail closed and are never silently overwritten.
 | `llm.base_url` | string <=192 bytes | yes | Independently configured absolute HTTPS origin plus exactly `/v1`; no trailing slash. |
 | `llm.model_id` | string <=64 bytes | yes | Exact outbound `model` value; no default model, agent or chat identity. |
 | `llm.authorization_value` | secret string <=192 bytes | yes | Complete retained HTTP `Authorization` header value; NVS-only write-only logical field. |
-| `llm.timeout_s` | u16 1..120; default 30 | no | Whole-request timeout including DNS, connect/TLS, send and response receive. |
+| `llm.timeout_s` | u16 1..65535; default 30 | no | Whole-request timeout including DNS, connect/TLS, send and response receive. |
 | `sys.log_level` | u8 | no | Must never enable secret or conversation-content logging. |
 
 There are no `llm.max_chars` or `tts.max_chars` fields in schema 4. Text limits are derived

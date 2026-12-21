@@ -5,6 +5,7 @@
 #include "unity.h"
 #include "alloc_budget.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -250,15 +251,22 @@ static void test_defaults_and_apply_public_json(void)
     TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)extras_restored.extra_count);
     free(extras_stored);
 
-    /* Panel/POST timeout contract is 1..120 s, default 30 s, matching
-     * schema-4 appcfg; the stored record validator still accepts up to 600 s
-     * for historical NVS receipts. */
-    ykv_llm_test_config_t long_tts;
-    ykv_llm_test_defaults(&long_tts);
-    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
-        apply_ok(&tts, "{\"timeout_s\":120}", false, &long_tts));
-    TEST_ASSERT_EQUAL_UINT16(120U, long_tts.timeout_s);
-    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&long_tts, false));
+    /* Timeout has no panel-specific 120 s ceiling: any positive integer
+     * representable by the 16-bit seconds field is accepted by both the panel
+     * POST path and stored-record parsing. */
+    static const uint16_t accepted_timeouts[] = {1U, 120U, 121U, 600U, 65535U};
+    for (size_t i = 0U; i < sizeof(accepted_timeouts) / sizeof(accepted_timeouts[0]); ++i) {
+        char timeout_body[40];
+        (void)snprintf(timeout_body, sizeof(timeout_body),
+                       "{\"timeout_s\":%u}", (unsigned)accepted_timeouts[i]);
+        ykv_llm_test_config_t long_tts;
+        ykv_llm_test_defaults(&long_tts);
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+            apply_ok(&tts, timeout_body, false, &long_tts));
+        TEST_ASSERT_EQUAL_UINT16(accepted_timeouts[i], long_tts.timeout_s);
+        TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&long_tts, false));
+        ykv_llm_test_wipe(&long_tts);
+    }
     const char *stored_600 =
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"tts-1\","
         "\"voice_id\":\"alloy\",\"timeout_s\":600}";
@@ -270,6 +278,7 @@ static void test_defaults_and_apply_public_json(void)
                                        false, &historical, &historical_error));
     TEST_ASSERT_EQUAL_UINT16(600U, historical.timeout_s);
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&historical, false));
+    ykv_llm_test_wipe(&historical);
 
     /* System prompt: optional, preserved when omitted, clearable, round-trips
      * through NVS encode/public JSON, and appears in the public view. */
@@ -503,7 +512,6 @@ static void test_defaults_and_apply_public_json(void)
     ykv_llm_test_wipe(&system_kept);
     ykv_llm_test_wipe(&system_restored);
     ykv_llm_test_wipe(&with_system);
-    ykv_llm_test_wipe(&long_tts);
     ykv_llm_test_wipe(&extras_restored);
     ykv_llm_test_wipe(&with_extras);
     ykv_llm_test_wipe(&clamped);
@@ -565,7 +573,10 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v2\",\"model_id\":\"m\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":0}",
-        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":121}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":-1}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":1.5}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":65536}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"timeout_s\":\"30\"}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":299}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":2001}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"silence_ms\":600.5}",
@@ -813,6 +824,263 @@ static void test_parse_prompt(void)
  * The board reports 110,592 bytes largest free; the 18,606-character save,
  * GET/public JSON, stored JSON and request writer must stay well below that
  * with no redundant prompt/config copies or cJSON print growth. */
+static void make_backup_test_config(ykv_llm_test_config_t *config,
+                                    const char *model,
+                                    const char *voice,
+                                    const char *language,
+                                    const char *auth)
+{
+    ykv_llm_test_defaults(config);
+    (void)snprintf(config->base_url, sizeof(config->base_url),
+                   "http://192.168.2.10:2099/v1");
+    (void)snprintf(config->model_id, sizeof(config->model_id), "%s", model);
+    if (voice != NULL) {
+        (void)snprintf(config->voice_id, sizeof(config->voice_id), "%s", voice);
+    }
+    if (language != NULL) {
+        (void)snprintf(config->language, sizeof(config->language), "%s",
+                       language);
+    }
+    config->timeout_s = 300U;
+    config->header_count = 1U;
+    (void)snprintf(config->headers[0].name, sizeof(config->headers[0].name),
+                   "Authorization");
+    (void)snprintf(config->headers[0].value, sizeof(config->headers[0].value),
+                   "Bearer %s", auth);
+    config->extra_count = 1U;
+    (void)snprintf(config->extras[0].name, sizeof(config->extras[0].name),
+                   "user");
+    (void)snprintf(config->extras[0].value, sizeof(config->extras[0].value),
+                   "yankivo/esp32/main");
+    config->extras[0].type = YKV_LLM_TEST_EXTRA_STRING;
+    TEST_ASSERT_TRUE(ykv_llm_test_config_valid(config, true));
+}
+
+static void test_backup_document_roundtrip_and_nulls(void)
+{
+    ykv_llm_test_config_t llm, tts, stt, decoded;
+    make_backup_test_config(&llm, "openclaw/main", NULL, NULL, "llm-backup-canary");
+    const char *prompt = "Sistem istemi: T\u00fcrk\u00e7e yan\u0131t ver.\nSat\u0131r 2 \"t\u0131rnak\" \\ ters";
+    TEST_ASSERT_TRUE(ykv_llm_test_set_system_prompt(&llm, prompt));
+    make_backup_test_config(&tts, "speaches-ai/piper-tr_TR-dfki-medium", "dfki",
+                            NULL, "tts-backup-canary");
+    make_backup_test_config(&stt, "Systran/faster-whisper-small", NULL, "tr",
+                            "stt-backup-canary");
+    stt.silence_ms = 450U;
+    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts, true));
+    TEST_ASSERT_TRUE(ykv_stt_test_config_valid(&stt, true));
+
+    const char *appcfg =
+        "{\"schema\":4,\"wifi\":{\"ssid\":\"corpse\",\"password\":\"wifi-backup-canary\","
+        "\"device_name\":\"yankivo\",\"allow_insecure_http\":false}}";
+    char llm_json[YKV_LLM_TEST_JSON_MAX];
+    char tts_json[YKV_LLM_TEST_JSON_MAX];
+    char stt_json[YKV_LLM_TEST_JSON_MAX];
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&llm, llm_json, sizeof(llm_json)));
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&tts, tts_json, sizeof(tts_json)));
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&stt, stt_json, sizeof(stt_json)));
+
+    const ykv_backup_parts_t parts = {
+        .appcfg_json = appcfg,
+        .appcfg_length = strlen(appcfg),
+        .llmtest_json = llm_json,
+        .llmtest_length = strlen(llm_json),
+        .ttstest_json = tts_json,
+        .ttstest_length = strlen(tts_json),
+        .stttest_json = stt_json,
+        .stttest_length = strlen(stt_json),
+    };
+    const size_t size = ykv_backup_json_size(&parts);
+    TEST_ASSERT_TRUE(size > 0U && size <= YKV_BACKUP_JSON_MAX);
+    char *document = alloc_buffer(size);
+    TEST_ASSERT_TRUE(ykv_backup_json(&parts, document, size));
+    TEST_ASSERT_EQUAL_UINT32(size, (uint32_t)strlen(document) + 1U);
+    TEST_ASSERT_FALSE(ykv_backup_json(&parts, document, size - 1U));
+    TEST_ASSERT_TRUE(ykv_backup_json(&parts, document, size));
+
+    /* The combined file is plaintext by design: Wi-Fi password, header values,
+     * extras and prompts from all records are present. */
+    TEST_ASSERT_NOT_NULL(strstr(document, "\"schema\":4"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "wifi-backup-canary"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "llm-backup-canary"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "tts-backup-canary"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "stt-backup-canary"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "yankivo/esp32/main"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "dfki"));
+    TEST_ASSERT_NOT_NULL(strstr(document, "Systran/faster-whisper-small"));
+    /* The prompt is JSON-escaped in the document and decoded by the record
+     * parser below; its exact text is verified on the restored record. */
+    TEST_ASSERT_NOT_NULL(strstr(document, "Sistem istemi:"));
+
+    ykv_backup_document_t split;
+    ykv_config_input_error_t error = {0};
+    TEST_ASSERT_TRUE(ykv_backup_parse_json(document, strlen(document), &split,
+                                           &error));
+    /* Slices point into the original body and are exact. */
+    TEST_ASSERT_TRUE(split.appcfg > document &&
+                     split.appcfg + split.appcfg_length <= document + strlen(document));
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)strlen(appcfg),
+                             (uint32_t)split.appcfg_length);
+    TEST_ASSERT_EQUAL_STRING_LEN(appcfg, split.appcfg, split.appcfg_length);
+    TEST_ASSERT_EQUAL_STRING_LEN(llm_json, split.llmtest, split.llmtest_length);
+    TEST_ASSERT_EQUAL_STRING_LEN(tts_json, split.ttstest, split.ttstest_length);
+    TEST_ASSERT_EQUAL_STRING_LEN(stt_json, split.stttest, split.stttest_length);
+
+    /* Restore each record through its existing validator with the shared
+     * clear-text record parse path (same authoritative validator). */
+    ykv_llm_test_defaults(&decoded);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_stored_json(&decoded, split.llmtest,
+                                       split.llmtest_length, true, &decoded,
+                                       &error));
+    TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&decoded, true));
+    TEST_ASSERT_EQUAL_STRING("openclaw/main", decoded.model_id);
+    TEST_ASSERT_EQUAL_STRING("Bearer llm-backup-canary",
+                             decoded.headers[0].value);
+    TEST_ASSERT_EQUAL_STRING("yankivo/esp32/main", decoded.extras[0].value);
+    TEST_ASSERT_EQUAL_STRING(prompt, decoded.system_prompt);
+    TEST_ASSERT_EQUAL_UINT16(300U, decoded.timeout_s);
+    ykv_llm_test_wipe(&decoded);
+    ykv_llm_test_defaults(&decoded);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_stored_json(&decoded, split.ttstest,
+                                       split.ttstest_length, true, &decoded,
+                                       &error));
+    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&decoded, true));
+    TEST_ASSERT_EQUAL_STRING("dfki", decoded.voice_id);
+    TEST_ASSERT_EQUAL_STRING("Bearer tts-backup-canary",
+                             decoded.headers[0].value);
+    ykv_llm_test_wipe(&decoded);
+    ykv_llm_test_defaults(&decoded);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_stored_json(&decoded, split.stttest,
+                                       split.stttest_length, true, &decoded,
+                                       &error));
+    TEST_ASSERT_TRUE(ykv_stt_test_config_valid(&decoded, true));
+    TEST_ASSERT_EQUAL_STRING("Systran/faster-whisper-small", decoded.model_id);
+    TEST_ASSERT_EQUAL_STRING("tr", decoded.language);
+    TEST_ASSERT_EQUAL_UINT16(450U, decoded.silence_ms);
+    TEST_ASSERT_EQUAL_STRING("Bearer stt-backup-canary",
+                             decoded.headers[0].value);
+    ykv_llm_test_wipe(&decoded);
+    free(document);
+
+    /* Absent test records serialize as JSON null and parse back as length 0. */
+    const ykv_backup_parts_t sparse = {
+        .appcfg_json = appcfg,
+        .appcfg_length = strlen(appcfg),
+        .llmtest_json = llm_json,
+        .llmtest_length = strlen(llm_json),
+    };
+    const size_t sparse_size = ykv_backup_json_size(&sparse);
+    TEST_ASSERT_TRUE(sparse_size > 0U);
+    char *sparse_doc = alloc_buffer(sparse_size);
+    TEST_ASSERT_TRUE(ykv_backup_json(&sparse, sparse_doc, sparse_size));
+    TEST_ASSERT_NOT_NULL(strstr(sparse_doc, "\"ttstest\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(sparse_doc, "\"stttest\":null"));
+    TEST_ASSERT_TRUE(ykv_backup_parse_json(sparse_doc, strlen(sparse_doc),
+                                           &split, &error));
+    TEST_ASSERT_TRUE(split.llmtest_length > 0U);
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)split.ttstest_length);
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)split.stttest_length);
+    TEST_ASSERT_NULL(split.ttstest);
+    TEST_ASSERT_NULL(split.stttest);
+    free(sparse_doc);
+    /* A non-NUL-terminated slice still serializes/validates correctly. */
+    char small = 'x';
+    const ykv_backup_parts_t zero = {
+        .appcfg_json = &small,
+        .appcfg_length = 0U,
+    };
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)ykv_backup_json_size(&zero));
+    ykv_llm_test_wipe(&llm);
+    ykv_llm_test_wipe(&tts);
+    ykv_llm_test_wipe(&stt);
+}
+
+static void test_backup_outer_parser_strictness(void)
+{
+    ykv_backup_document_t document;
+    ykv_config_input_error_t error = {0};
+    const char *valid =
+        "{\"schema\":4,\"appcfg\":{\"schema\":4},"
+        "\"llmtest\":{\"a\":\"}\"}, \"ttstest\": null,"
+        "\"stttest\":null}";
+    TEST_ASSERT_TRUE(ykv_backup_parse_json(valid, strlen(valid), &document,
+                                           &error));
+    TEST_ASSERT_EQUAL_UINT32(0U, (uint32_t)document.ttstest_length);
+
+    static const char *const rejected[] = {
+        "", "[]", "null", "{}", "{\"schema\":4}", "{\"schema\":4,\"appcfg\":{}}",
+        /* Duplicate and unknown outer members. */
+        "{\"schema\":4,\"schema\":4,\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":null,\"extra\":1}",
+        /* Wrong types for the outer schema/appcfg/test records. */
+        "{\"schema\":\"4\",\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4.0,\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":5,\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4,\"appcfg\":[],\"llmtest\":null,\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":[],\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":1,\"ttstest\":null,\"stttest\":null}",
+        /* Malformed JSON, trailing data and unterminated strings. */
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":null} x",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":null,\"ttstest\":null,\"stttest\":\"}",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":{\"x\":1,},\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":{\"x\":01},\"ttstest\":null,\"stttest\":null}",
+        "{\"schema\":4,\"appcfg\":{},\"llmtest\":{\"x\":},\"ttstest\":null,\"stttest\":null}",
+    };
+    for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i) {
+        TEST_ASSERT_FALSE_MESSAGE(
+            ykv_backup_parse_json(rejected[i], strlen(rejected[i]),
+                                  &document, &error), rejected[i]);
+        TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK, error.status);
+    }
+    /* Embedded NUL, empty body, and oversize input are rejected with status. */
+    const char embedded[] = "{\"schema\":4,\0\"appcfg\":{}}";
+    TEST_ASSERT_FALSE(ykv_backup_parse_json(embedded, sizeof(embedded) - 1U,
+                                            &document, &error));
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON, error.status);
+    TEST_ASSERT_FALSE(ykv_backup_parse_json("", 0U, &document, &error));
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_JSON, error.status);
+    char *huge = (char *)malloc(YKV_BACKUP_JSON_MAX + 1U);
+    TEST_ASSERT_NOT_NULL(huge);
+    if (huge != NULL) {
+        memset(huge, ' ', YKV_BACKUP_JSON_MAX + 1U);
+        TEST_ASSERT_FALSE(ykv_backup_parse_json(huge, YKV_BACKUP_JSON_MAX + 1U,
+                                                &document, &error));
+        TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_TOO_LARGE, error.status);
+        free(huge);
+    }
+    /* Duplicate escaped/general keys are recognized after JSON unescaping. */
+    const char *escaped_dup =
+        "{\"sche\\u006da\":4,\"schema\":4,\"appcfg\":{},\"llmtest\":null,"
+        "\"ttstest\":null,\"stttest\":null}";
+    TEST_ASSERT_FALSE(ykv_backup_parse_json(escaped_dup, strlen(escaped_dup),
+                                            &document, &error));
+    /* Nested strings with braces and escapes do not confuse the scanner. */
+    const char *nested =
+        "{\"schema\":4,\"appcfg\":{\"wifi\":{\"password\":\"a\\\"}\\\\b\"}},"
+        "\"llmtest\":{\"system_prompt\":\"line1\\nline2\\u00e7\"},"
+        "\"ttstest\":null,\"stttest\":null}";
+    TEST_ASSERT_TRUE_MESSAGE(ykv_backup_parse_json(nested, strlen(nested),
+                                                   &document, &error),
+                             nested);
+    /* Inner slices are validated by each reader's own parser, not here: an
+     * outer-syntax-valid but inner-invalid record still parses into a slice. */
+    const char *inner_bad =
+        "{\"schema\":4,\"appcfg\":{\"bogus\":1},\"llmtest\":{\"schema\":9},"
+        "\"ttstest\":null,\"stttest\":null}";
+    TEST_ASSERT_TRUE(ykv_backup_parse_json(inner_bad, strlen(inner_bad),
+                                           &document, &error));
+    ykv_llm_test_config_t config;
+    ykv_llm_test_defaults(&config);
+    TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_stored_json(&config, document.llmtest,
+                                       document.llmtest_length, true, &config,
+                                       &error));
+    ykv_llm_test_wipe(&config);
+}
+
 static void test_long_prompt_allocation_budget(void)
 {
     const size_t prompt_length = 18606U;
@@ -1140,6 +1408,8 @@ int main(void)
     RUN_TEST(test_system_prompt_setter_and_validation);
     RUN_TEST(test_rejections);
     RUN_TEST(test_parse_prompt);
+    RUN_TEST(test_backup_document_roundtrip_and_nulls);
+    RUN_TEST(test_backup_outer_parser_strictness);
     RUN_TEST(test_long_prompt_allocation_budget);
     RUN_TEST(test_alloc_budget_malformed_and_escaped);
     return UNITY_END();

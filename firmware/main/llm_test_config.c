@@ -314,7 +314,6 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         !visible_text(config->language, strlen(config->language)) ||
         strlen(config->language) > APP_CONFIG_LANGUAGE_MAX ||
         config->timeout_s < 1U ||
-        config->timeout_s > YKV_LLM_TEST_TIMEOUT_MAX ||
         !ykv_llm_test_system_prompt_valid(config->system_prompt) ||
         (config->system_prompt == NULL && config->system_prompt_length != 0U) ||
         (config->system_prompt != NULL &&
@@ -606,7 +605,7 @@ static void adopt_config(ykv_llm_test_config_t *destination,
 
 static ykv_config_input_status_t apply_json_internal(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
-    bool allow_insecure_http, bool relax_timeout, ykv_llm_test_config_t *candidate,
+    bool allow_insecure_http, ykv_llm_test_config_t *candidate,
     ykv_config_input_error_t *error)
 {
     if (error != NULL) {
@@ -728,12 +727,9 @@ static ykv_config_input_status_t apply_json_internal(
         } else if (strcmp(child->string, "timeout_s") == 0) {
             if (seen_timeout) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "timeout_s", &result); break; }
             seen_timeout = true;
-            const double timeout_max = relax_timeout
-                ? (double)YKV_LLM_TEST_TIMEOUT_MAX
-                : (double)YKV_LLM_TEST_PANEL_TIMEOUT_MAX;
             if (!cJSON_IsNumber(child) || child->valuedouble < 1.0 ||
-                child->valuedouble > timeout_max ||
-                child->valuedouble != (double)(int)child->valuedouble) {
+                child->valuedouble > (double)YKV_LLM_TEST_TIMEOUT_MAX ||
+                child->valuedouble != (double)(uint16_t)child->valuedouble) {
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "timeout_s", &result); break;
             }
             scratch->timeout_s = (uint16_t)child->valuedouble;
@@ -787,23 +783,18 @@ static ykv_config_input_status_t apply_json_internal(
         (void)restore_candidate(current, candidate);
         return result;
     }
-    if ((!relax_timeout && scratch->timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX) ||
-        !ykv_llm_test_config_valid(scratch, allow_insecure_http)) {
-        const bool bad_timeout =
-            !relax_timeout && scratch->timeout_s > YKV_LLM_TEST_PANEL_TIMEOUT_MAX;
+    if (!ykv_llm_test_config_valid(scratch, allow_insecure_http)) {
         const bool missing_url = scratch->base_url[0] == '\0';
         const bool missing_model = scratch->model_id[0] == '\0';
         ykv_llm_test_wipe(scratch);
         free(scratch);
         (void)restore_candidate(current, candidate);
-        const ykv_config_input_status_t status = bad_timeout
-            ? YKV_CONFIG_INPUT_NUMBER
-            : ((missing_url || missing_model) ? YKV_CONFIG_INPUT_INCOMPLETE
-                                              : YKV_CONFIG_INPUT_AUTH);
+        const ykv_config_input_status_t status =
+            (missing_url || missing_model) ? YKV_CONFIG_INPUT_INCOMPLETE
+                                           : YKV_CONFIG_INPUT_AUTH;
         if (error != NULL) {
             error->status = status;
-            error->field = bad_timeout ? "timeout_s" :
-                           missing_url ? "base_url" :
+            error->field = missing_url ? "base_url" :
                            missing_model ? "model_id" : "headers";
         }
         return status;
@@ -848,7 +839,7 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     ykv_config_input_error_t *error)
 {
     return apply_json_internal(current, body, body_length, allow_insecure_http,
-                               false, candidate, error);
+                               candidate, error);
 }
 
 ykv_config_input_status_t ykv_llm_test_apply_stored_json(
@@ -857,7 +848,7 @@ ykv_config_input_status_t ykv_llm_test_apply_stored_json(
     ykv_config_input_error_t *error)
 {
     return apply_json_internal(current, body, body_length, allow_insecure_http,
-                               true, candidate, error);
+                               candidate, error);
 }
 
 /* Direct, allocation-free JSON writer for the stored and public config views.
@@ -1044,6 +1035,537 @@ bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
     return write_config_json(config, false, output, output_size, NULL);
 }
 
+/* Combined plaintext backup document writer. The inner JSON documents are
+ * embedded verbatim (already encoded by their authoritative serializers) so
+ * the combined file carries the same clear-text secrets as the per-record
+ * backups. */
+static bool backup_append(const ykv_backup_parts_t *parts, char *output,
+                          size_t output_size, size_t *used, const char *text,
+                          size_t length)
+{
+    (void)parts;
+    if (length > SIZE_MAX - *used) return false;
+    if (output != NULL) {
+        if (*used + length >= output_size) return false;
+        if (length != 0U) memcpy(output + *used, text, length);
+    }
+    *used += length;
+    return true;
+}
+
+static bool backup_append_text(const ykv_backup_parts_t *parts, char *output,
+                               size_t output_size, size_t *used,
+                               const char *text)
+{
+    return backup_append(parts, output, output_size, used, text, strlen(text));
+}
+
+static bool backup_write_document(const ykv_backup_parts_t *parts, char *output,
+                                  size_t output_size, size_t *used_out)
+{
+    if (parts == NULL || parts->appcfg_json == NULL ||
+        parts->appcfg_length == 0U ||
+        parts->appcfg_length > YKV_BACKUP_JSON_MAX ||
+        memchr(parts->appcfg_json, '\0', parts->appcfg_length) != NULL) {
+        return false;
+    }
+    const char *test_json[3] = {
+        parts->llmtest_json, parts->ttstest_json, parts->stttest_json,
+    };
+    size_t test_length[3] = {
+        parts->llmtest_length, parts->ttstest_length, parts->stttest_length,
+    };
+    static const char *const test_labels[3] = {
+        "llmtest", "ttstest", "stttest",
+    };
+    for (size_t i = 0U; i < 3U; ++i) {
+        if (test_length[i] == 0U) continue;
+        if (test_json[i] == NULL || test_length[i] > YKV_BACKUP_JSON_MAX ||
+            memchr(test_json[i], '\0', test_length[i]) != NULL) {
+            return false;
+        }
+    }
+    size_t used = 0U;
+    if (!backup_append_text(parts, output, output_size, &used,
+                            "{\"schema\":4,\"appcfg\":") ||
+        !backup_append(parts, output, output_size, &used,
+                       parts->appcfg_json, parts->appcfg_length)) {
+        return false;
+    }
+    for (size_t i = 0U; i < 3U; ++i) {
+        if (!backup_append_text(parts, output, output_size, &used, ",\"") ||
+            !backup_append_text(parts, output, output_size, &used,
+                                test_labels[i]) ||
+            !backup_append_text(parts, output, output_size, &used, "\":")) {
+            return false;
+        }
+        if (test_length[i] == 0U) {
+            if (!backup_append_text(parts, output, output_size, &used,
+                                    "null")) {
+                return false;
+            }
+        } else if (!backup_append(parts, output, output_size, &used,
+                                  test_json[i], test_length[i])) {
+            return false;
+        }
+    }
+    if (!backup_append_text(parts, output, output_size, &used, "}")) {
+        return false;
+    }
+    if (used > YKV_BACKUP_JSON_MAX) return false;
+    if (output != NULL) output[used] = '\0';
+    *used_out = used;
+    return true;
+}
+
+size_t ykv_backup_json_size(const ykv_backup_parts_t *parts)
+{
+    size_t used = 0U;
+    if (!backup_write_document(parts, NULL, 0U, &used) || used == SIZE_MAX) {
+        return 0U;
+    }
+    return used + 1U;
+}
+
+bool ykv_backup_json(const ykv_backup_parts_t *parts,
+                     char *output, size_t output_size)
+{
+    if (output == NULL || output_size == 0U) return false;
+    size_t used = 0U;
+    if (!backup_write_document(parts, output, output_size, &used)) {
+        output[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+/* Strict JSON scanner for the combined backup envelope. It validates the
+ * complete JSON grammar while retaining slices into the caller's body for the
+ * inner records, which are then validated by their existing parsers. */
+typedef struct {
+    const char *text;
+    size_t length;
+    size_t offset;
+} backup_cursor_t;
+
+static void backup_skip_ws(backup_cursor_t *cursor)
+{
+    while (cursor->offset < cursor->length) {
+        const char c = cursor->text[cursor->offset];
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
+        ++cursor->offset;
+    }
+}
+
+static bool backup_expect(backup_cursor_t *cursor, char expected)
+{
+    backup_skip_ws(cursor);
+    if (cursor->offset >= cursor->length ||
+        cursor->text[cursor->offset] != expected) {
+        return false;
+    }
+    ++cursor->offset;
+    return true;
+}
+
+static int backup_hex(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool backup_hex4(backup_cursor_t *cursor, unsigned *value)
+{
+    if (cursor->length - cursor->offset < 4U) return false;
+    unsigned out = 0U;
+    for (size_t i = 0U; i < 4U; ++i) {
+        const int digit = backup_hex(cursor->text[cursor->offset + i]);
+        if (digit < 0) return false;
+        out = (out << 4) | (unsigned)digit;
+    }
+    cursor->offset += 4U;
+    *value = out;
+    return true;
+}
+
+static bool backup_append_utf8(char *out, size_t capacity, size_t *used,
+                               unsigned codepoint)
+{
+    char bytes[4];
+    size_t count;
+    if (codepoint <= 0x7fU) {
+        bytes[0] = (char)codepoint;
+        count = 1U;
+    } else if (codepoint <= 0x7ffU) {
+        bytes[0] = (char)(0xc0U | (codepoint >> 6));
+        bytes[1] = (char)(0x80U | (codepoint & 0x3fU));
+        count = 2U;
+    } else if (codepoint <= 0xffffU) {
+        bytes[0] = (char)(0xe0U | (codepoint >> 12));
+        bytes[1] = (char)(0x80U | ((codepoint >> 6) & 0x3fU));
+        bytes[2] = (char)(0x80U | (codepoint & 0x3fU));
+        count = 3U;
+    } else if (codepoint <= 0x10ffffU) {
+        bytes[0] = (char)(0xf0U | (codepoint >> 18));
+        bytes[1] = (char)(0x80U | ((codepoint >> 12) & 0x3fU));
+        bytes[2] = (char)(0x80U | ((codepoint >> 6) & 0x3fU));
+        bytes[3] = (char)(0x80U | (codepoint & 0x3fU));
+        count = 4U;
+    } else {
+        return false;
+    }
+    if (out == NULL) return true;
+    if (capacity == 0U || *used >= capacity - 1U ||
+        count > capacity - 1U - *used) {
+        return false;
+    }
+    memcpy(out + *used, bytes, count);
+    *used += count;
+    out[*used] = '\0';
+    return true;
+}
+
+static bool backup_scan_string(backup_cursor_t *cursor, char *out,
+                               size_t capacity, size_t *out_length)
+{
+    size_t used = 0U;
+    if (out != NULL) {
+        if (capacity == 0U) return false;
+        out[0] = '\0';
+    }
+    backup_skip_ws(cursor);
+    if (cursor->offset >= cursor->length ||
+        cursor->text[cursor->offset] != '"') {
+        return false;
+    }
+    ++cursor->offset;
+    while (cursor->offset < cursor->length) {
+        const unsigned char c =
+            (unsigned char)cursor->text[cursor->offset++];
+        if (c == '"') {
+            if (out_length != NULL) *out_length = used;
+            return true;
+        }
+        if (c < 0x20U) return false;
+        if (c != '\\') {
+            if (out != NULL) {
+                if (used >= capacity - 1U) return false;
+                out[used++] = (char)c;
+                out[used] = '\0';
+            }
+            continue;
+        }
+        if (cursor->offset >= cursor->length) return false;
+        const char escaped = cursor->text[cursor->offset++];
+        char decoded;
+        switch (escaped) {
+        case '"': decoded = '"'; break;
+        case '\\': decoded = '\\'; break;
+        case '/': decoded = '/'; break;
+        case 'b': decoded = '\b'; break;
+        case 'f': decoded = '\f'; break;
+        case 'n': decoded = '\n'; break;
+        case 'r': decoded = '\r'; break;
+        case 't': decoded = '\t'; break;
+        case 'u': {
+            unsigned codepoint;
+            if (!backup_hex4(cursor, &codepoint) || codepoint == 0U) {
+                return false;
+            }
+            if (codepoint >= 0xd800U && codepoint <= 0xdbffU) {
+                unsigned low;
+                if (cursor->length - cursor->offset < 6U ||
+                    cursor->text[cursor->offset] != '\\' ||
+                    cursor->text[cursor->offset + 1U] != 'u') {
+                    return false;
+                }
+                cursor->offset += 2U;
+                if (!backup_hex4(cursor, &low) || low < 0xdc00U ||
+                    low > 0xdfffU) {
+                    return false;
+                }
+                codepoint = 0x10000U + ((codepoint - 0xd800U) << 10) +
+                            (low - 0xdc00U);
+            } else if (codepoint >= 0xdc00U && codepoint <= 0xdfffU) {
+                return false;
+            }
+            if (!backup_append_utf8(out, capacity, &used, codepoint)) {
+                return false;
+            }
+            continue;
+        }
+        default:
+            return false;
+        }
+        if (out != NULL) {
+            if (used >= capacity - 1U) return false;
+            out[used++] = decoded;
+            out[used] = '\0';
+        }
+    }
+    return false;
+}
+
+static bool backup_skip_number(backup_cursor_t *cursor)
+{
+    const char *text = cursor->text;
+    const size_t length = cursor->length;
+    size_t p = cursor->offset;
+    if (p >= length) return false;
+    if (text[p] == '-') {
+        ++p;
+        if (p >= length) return false;
+    }
+    if (text[p] == '0') {
+        ++p;
+        if (p < length && text[p] >= '0' && text[p] <= '9') return false;
+    } else if (text[p] >= '1' && text[p] <= '9') {
+        while (p < length && text[p] >= '0' && text[p] <= '9') ++p;
+    } else {
+        return false;
+    }
+    if (p < length && text[p] == '.') {
+        ++p;
+        if (p >= length || text[p] < '0' || text[p] > '9') return false;
+        while (p < length && text[p] >= '0' && text[p] <= '9') ++p;
+    }
+    if (p < length && (text[p] == 'e' || text[p] == 'E')) {
+        ++p;
+        if (p < length && (text[p] == '+' || text[p] == '-')) ++p;
+        if (p >= length || text[p] < '0' || text[p] > '9') return false;
+        while (p < length && text[p] >= '0' && text[p] <= '9') ++p;
+    }
+    cursor->offset = p;
+    return true;
+}
+
+static bool backup_skip_value(backup_cursor_t *cursor, unsigned depth)
+{
+    if (depth > 64U) return false;
+    backup_skip_ws(cursor);
+    if (cursor->offset >= cursor->length) return false;
+    const char c = cursor->text[cursor->offset];
+    if (c == '"') {
+        return backup_scan_string(cursor, NULL, 0U, NULL);
+    }
+    if (c == '{') {
+        ++cursor->offset;
+        backup_skip_ws(cursor);
+        if (cursor->offset < cursor->length &&
+            cursor->text[cursor->offset] == '}') {
+            ++cursor->offset;
+            return true;
+        }
+        for (;;) {
+            if (!backup_scan_string(cursor, NULL, 0U, NULL) ||
+                !backup_expect(cursor, ':') ||
+                !backup_skip_value(cursor, depth + 1U)) {
+                return false;
+            }
+            backup_skip_ws(cursor);
+            if (cursor->offset >= cursor->length) return false;
+            if (cursor->text[cursor->offset] == ',') {
+                ++cursor->offset;
+                continue;
+            }
+            if (cursor->text[cursor->offset] == '}') {
+                ++cursor->offset;
+                return true;
+            }
+            return false;
+        }
+    }
+    if (c == '[') {
+        ++cursor->offset;
+        backup_skip_ws(cursor);
+        if (cursor->offset < cursor->length &&
+            cursor->text[cursor->offset] == ']') {
+            ++cursor->offset;
+            return true;
+        }
+        for (;;) {
+            if (!backup_skip_value(cursor, depth + 1U)) return false;
+            backup_skip_ws(cursor);
+            if (cursor->offset >= cursor->length) return false;
+            if (cursor->text[cursor->offset] == ',') {
+                ++cursor->offset;
+                continue;
+            }
+            if (cursor->text[cursor->offset] == ']') {
+                ++cursor->offset;
+                return true;
+            }
+            return false;
+        }
+    }
+    if (c == 't') {
+        if (cursor->length - cursor->offset < 4U ||
+            memcmp(cursor->text + cursor->offset, "true", 4U) != 0) {
+            return false;
+        }
+        cursor->offset += 4U;
+        return true;
+    }
+    if (c == 'f') {
+        if (cursor->length - cursor->offset < 5U ||
+            memcmp(cursor->text + cursor->offset, "false", 5U) != 0) {
+            return false;
+        }
+        cursor->offset += 5U;
+        return true;
+    }
+    if (c == 'n') {
+        if (cursor->length - cursor->offset < 4U ||
+            memcmp(cursor->text + cursor->offset, "null", 4U) != 0) {
+            return false;
+        }
+        cursor->offset += 4U;
+        return true;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        return backup_skip_number(cursor);
+    }
+    return false;
+}
+
+static bool backup_fail(ykv_config_input_error_t *error,
+                        ykv_config_input_status_t status, const char *field)
+{
+    if (error != NULL) {
+        error->status = status;
+        error->field = field;
+    }
+    return false;
+}
+
+bool ykv_backup_parse_json(const char *body, size_t body_length,
+                           ykv_backup_document_t *document,
+                           ykv_config_input_error_t *error)
+{
+    if (error != NULL) {
+        error->status = YKV_CONFIG_INPUT_OK;
+        error->field = NULL;
+    }
+    if (document != NULL) memset(document, 0, sizeof(*document));
+    if (body == NULL || body_length == 0U ||
+        memchr(body, '\0', body_length) != NULL) {
+        return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+    }
+    if (body_length > YKV_BACKUP_JSON_MAX) {
+        return backup_fail(error, YKV_CONFIG_INPUT_TOO_LARGE, "body");
+    }
+    if (document == NULL) {
+        return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+    }
+    backup_cursor_t cursor = { body, body_length, 0U };
+    backup_skip_ws(&cursor);
+    if (cursor.offset >= cursor.length || cursor.text[cursor.offset] != '{') {
+        return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+    }
+    ++cursor.offset;
+    backup_skip_ws(&cursor);
+    if (cursor.offset < cursor.length && cursor.text[cursor.offset] == '}') {
+        return backup_fail(error, YKV_CONFIG_INPUT_INCOMPLETE, "body");
+    }
+    ykv_backup_document_t parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    unsigned seen = 0U;
+    static const char *const names[5] = {
+        "schema", "appcfg", "llmtest", "ttstest", "stttest",
+    };
+    for (;;) {
+        char key[32];
+        size_t key_length = 0U;
+        if (!backup_scan_string(&cursor, key, sizeof(key), &key_length) ||
+            key_length == 0U || !backup_expect(&cursor, ':')) {
+            return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+        }
+        int index = -1;
+        for (int i = 0; i < 5; ++i) {
+            if (strcmp(key, names[i]) == 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            return backup_fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "unknown");
+        }
+        const unsigned bit = 1U << (unsigned)index;
+        if ((seen & bit) != 0U) {
+            return backup_fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD,
+                               names[index]);
+        }
+        seen |= bit;
+        backup_skip_ws(&cursor);
+        if (cursor.offset >= cursor.length) {
+            return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+        }
+        const size_t start = cursor.offset;
+        if (!backup_skip_value(&cursor, 0U)) {
+            return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+        }
+        const size_t end = cursor.offset;
+        if (index == 0) {
+            if (end - start != 1U || body[start] != '4') {
+                return backup_fail(error, YKV_CONFIG_INPUT_NUMBER, "schema");
+            }
+        } else if (index == 1) {
+            if (body[start] != '{') {
+                return backup_fail(error, YKV_CONFIG_INPUT_TYPE, "appcfg");
+            }
+            parsed.appcfg = body + start;
+            parsed.appcfg_length = end - start;
+        } else {
+            const char *field = names[index];
+            if (body[start] == '{') {
+                const char *slice = body + start;
+                const size_t slice_length = end - start;
+                if (index == 2) {
+                    parsed.llmtest = slice;
+                    parsed.llmtest_length = slice_length;
+                } else if (index == 3) {
+                    parsed.ttstest = slice;
+                    parsed.ttstest_length = slice_length;
+                } else {
+                    parsed.stttest = slice;
+                    parsed.stttest_length = slice_length;
+                }
+            } else if (end - start == 4U &&
+                       memcmp(body + start, "null", 4U) == 0) {
+                /* length 0 represents an absent record */
+            } else {
+                return backup_fail(error, YKV_CONFIG_INPUT_TYPE, field);
+            }
+        }
+        backup_skip_ws(&cursor);
+        if (cursor.offset >= cursor.length) {
+            return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+        }
+        if (cursor.text[cursor.offset] == ',') {
+            ++cursor.offset;
+            continue;
+        }
+        if (cursor.text[cursor.offset] == '}') {
+            ++cursor.offset;
+            break;
+        }
+        return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+    }
+    backup_skip_ws(&cursor);
+    if (cursor.offset != cursor.length) {
+        return backup_fail(error, YKV_CONFIG_INPUT_JSON, "body");
+    }
+    for (int i = 0; i < 5; ++i) {
+        if ((seen & (1U << (unsigned)i)) == 0U) {
+            return backup_fail(error, YKV_CONFIG_INPUT_INCOMPLETE, names[i]);
+        }
+    }
+    *document = parsed;
+    return true;
+}
+
 bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
                               char *output, size_t output_size)
 {
@@ -1095,3 +1617,4 @@ bool ykv_tts_test_parse_prompt(const char *body, size_t body_length,
 {
     return parse_prompt(body, body_length, output, output_size);
 }
+

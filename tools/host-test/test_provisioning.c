@@ -367,6 +367,34 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('ltimeout').value)"));
     TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('ttimeout').value)"));
     TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('stimeout').value)"));
+    /* Timeout inputs stay numeric but carry no min/max attributes, and the
+     * panel loaders do not clamp stored values to a 1..120 s range. */
+    static const char *const timeout_input_ids[] = {
+        "id=\"ltimeout\"", "id=\"ttimeout\"", "id=\"stimeout\"",
+    };
+    for (size_t i = 0U; i < sizeof(timeout_input_ids) / sizeof(timeout_input_ids[0]); ++i) {
+        const char *hit = strstr(html, timeout_input_ids[i]);
+        TEST_ASSERT_NOT_NULL(hit);
+        if (hit == NULL) continue;
+        const char *tag_start = hit;
+        while (tag_start > html && tag_start[-1] != '<') --tag_start;
+        const char *tag_end = strchr(hit, '>');
+        TEST_ASSERT_NOT_NULL(tag_end);
+        if (tag_end == NULL) continue;
+        const size_t tag_length = (size_t)(tag_end - tag_start) + 1U;
+        char *tag = (char *)malloc(tag_length + 1U);
+        TEST_ASSERT_NOT_NULL(tag);
+        if (tag != NULL) {
+            memcpy(tag, tag_start, tag_length);
+            tag[tag_length] = '\0';
+            TEST_ASSERT_NOT_NULL(strstr(tag, "type=\"number\""));
+            TEST_ASSERT_NULL(strstr(tag, "min="));
+            TEST_ASSERT_NULL(strstr(tag, "max="));
+            free(tag);
+        }
+    }
+    TEST_ASSERT_NULL(strstr(html, "Math.min(120,Math.max(1"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "Zaman a\u015f\u0131m\u0131 (s)"));
     /* Each panel keeps one dedicated Authorization label/control and no
      * custom-header default duplicates it; Authorization is rejected in the
      * custom-header rows and retained only when the test record already has
@@ -427,6 +455,23 @@ static void test_portal_html_has_no_external_assets(void)
             TEST_ASSERT_TRUE(post != NULL && post < llm_save_end);
         }
     }
+    /* Plaintext local backup/restore controls live in their own fieldset and
+     * are separate from the secret-free normal config views. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"backup-restore\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"backup-download\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"backup-file\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"backup-restore\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"backup-status\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "fetch('/api/backup'"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "fetch('/api/backup/restore'"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "yankivo-backup.json"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "type=\"file\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "d\u00fcz metin"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "Yede\u011fi indir"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "Yede\u011fi geri y\u00fckle"));
+    /* The replaceable-secret statement is scoped to normal views only. */
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "normal ayar g\u00f6r\u00fcn\u00fcmlerinden geri okunmaz"));
     TEST_ASSERT_NOT_NULL(strstr(html, "else if(llmTestAuth)headers.push({name:'Authorization',value:''});"));
     TEST_ASSERT_NOT_NULL(strstr(html, "else if(ttsTestAuth)headers.push({name:'Authorization',value:''});"));
     TEST_ASSERT_NOT_NULL(strstr(html, "else if(sttTestAuth)headers.push({name:'Authorization',value:''});"));

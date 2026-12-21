@@ -26,7 +26,8 @@ Historical test requirements and evidence are not rewritten into passes.
 - appcfg schema **4**. Device-local records store schema/version, generation, byte count, CRC-32
   and completeness. NVS plaintext is explicitly accepted. CRC detects accidental damage only;
   it is not encryption or authentication.
-- Services have independent base URL, model, timeout (1–120 s, default 30 s) and full
+- Services have independent base URL, model, positive integer timeout (1-65535 s, default 30 s;
+  numeric panel inputs have no HTML min/max limits) and full
   **`Authorization: value`** input; test records (`llmtest`/`ttstest`/`stttest`) keep their
   historical JSON header arrays, with the UI entering Authorization only through the dedicated
   field and rejecting it in custom-header rows.
@@ -150,14 +151,15 @@ Historical test requirements and evidence are not rewritten into passes.
   duplicate test-only `llm-url`/`llm-model`, `tts-url`/`tts-model`, `stt-url`/`stt-model`
   controls and `Temel URL (/v1 ile bitmeli)`; the final review removed the remaining duplicate
   test-only `llm-timeout`, `tts-voice`, `tts-timeout`, `stt-language` and `stt-timeout` controls,
-  leaving exactly one `Temel URL`, one `Model`, one timeout (1–120 s, default 30 s), one
+  leaving exactly one `Temel URL`, one `Model`, one numeric timeout (no HTML min/max limits,
+  default 30 s), one
   dedicated full `Authorization: <value>` line (`lauth`/`tauth`/`sauth`), one STT language
   (`slang`) or TTS voice (`voice`), and only `stt-silence` as a test-only service setting.
   Custom-header rows reject `Authorization` client-side; panel saves submit only test records
   (`llmtest`/`ttstest`/`stttest`) while the main `#save` updates schema-4 `appcfg`, as noted in
-  the portal footer. Panel/POST timeout validation is 1–120 s default 30 s while historical
-  stored NVS receipts up to 600 s still load via `ykv_llm_test_apply_stored_json()`; the portal
-  clamps displayed/saved historical values to 120 s. SERIAL-HIL: prior schema-3 boot logged
+  the portal footer. Panel/POST, stored-record and schema-4 `appcfg` timeout validation accept
+  any positive integer seconds value in the stored 16-bit field (1-65535 s, default 30 s); the
+  portal neither clamps nor rewrites loaded timeout values. SERIAL-HIL: prior schema-3 boot logged
   `No committed schema-4 configuration; opening setup AP`, `Incompatible appcfg schema;
   provisioning will replace it`, `Setup AP ready at http://192.168.4.1`, `config generation:
   0`; after the authorized provisioning save to `corpse`, a fresh boot logged `Verified Wi-Fi
@@ -191,8 +193,9 @@ Historical test requirements and evidence are not rewritten into passes.
   `headers_configured` booleans); the test-record backend API still accepts `Authorization` in
   its historical `headers` array for direct API callers (duplicates rejected case-insensitively,
   empty value retains) and returns header names/extras/voice/language/prompt/timeout/silence plus
-  `configured` rather than only `headers_configured`; panel saves do not update `appcfg`; and
-  historical stored test timeouts above 120 s are displayed/saved clamped to 120 s. Limits:
+  `configured` rather than only `headers_configured`; and panel saves do not update `appcfg`.
+  Timeout inputs are numeric without HTML min/max limits and accept any positive integer seconds
+  value in the stored 16-bit field (1-65535 s). Limits:
   full-service save, captive prompts, BOOT30, mDNS collision and physical power-loss are NOT
   MEASURED; appcfg remains Wi-Fi-only staged (`complete:false`); ACOUSTIC **NOT EXECUTED**.
 - **Long system prompt storage and save fix (2026-12-19).** An 18,606-character `system_prompt`

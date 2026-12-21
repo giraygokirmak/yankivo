@@ -26,10 +26,10 @@ extern "C" {
 #define YKV_LLM_TEST_MAX_HEADERS 8U
 #define YKV_LLM_TEST_HEADER_NAME_MAX 48U
 #define YKV_LLM_TEST_HEADER_VALUE_MAX APP_CONFIG_AUTH_VALUE_MAX
-/* Stored-record ceiling remains 600 s for existing NVS receipts; the panel
- * POST contract is 1..120 s, matching schema-4 appcfg, default 30 s. */
-#define YKV_LLM_TEST_TIMEOUT_MAX 600U
-#define YKV_LLM_TEST_PANEL_TIMEOUT_MAX 120U
+/* Timeout is any positive integer second value representable by the stored
+ * 16-bit seconds field (1..65535 s); the portal inputs have no min/max
+ * attributes and there is no smaller panel or stored-record ceiling. */
+#define YKV_LLM_TEST_TIMEOUT_MAX UINT16_MAX
 #define YKV_LLM_TEST_TIMEOUT_DEFAULT 30U
 /* Extra request-body fields. The panel-managed keys (model, messages, stream,
  * input, voice, file, language, response_format, speed, temperature) are
@@ -154,8 +154,8 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     bool allow_insecure_http, ykv_llm_test_config_t *candidate,
     ykv_config_input_error_t *error);
 
-/* NVS receipt relay only: honours the historical 600 s stored ceiling while
- * the portal POST path stays at 1..120 s. */
+/* NVS receipt relay: parses an existing stored record with the same numeric
+ * timeout contract as the portal POST path. */
 ykv_config_input_status_t ykv_llm_test_apply_stored_json(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
     bool allow_insecure_http, ykv_llm_test_config_t *candidate,
@@ -169,6 +169,49 @@ size_t ykv_llm_test_json_size(const ykv_llm_test_config_t *config,
 /* Full JSON including secret header values, used only for plaintext NVS. */
 bool ykv_llm_test_encode_json(const ykv_llm_test_config_t *config,
                               char *output, size_t output_size);
+
+/* One combined plaintext backup document. The outer object carries the
+ * schema-4 appcfg backup object plus the three optional test-panel records:
+ *   {"schema":4,"appcfg":{...},"llmtest":{...}|null,
+ *    "ttstest":{...}|null,"stttest":{...}|null}
+ * The test-record parts are full stored JSON objects (ykv_llm_test_encode_json)
+ * or absent when the record does not exist. This file is deliberately the
+ * plaintext secret backup format, not a public GET view. */
+#define YKV_BACKUP_JSON_MAX (3U * YKV_LLM_TEST_JSON_MAX + APP_CONFIG_POST_MAX + 512U)
+
+typedef struct {
+    const char *appcfg_json;
+    size_t appcfg_length;
+    const char *llmtest_json;
+    size_t llmtest_length; /* 0 means the record is absent (JSON null). */
+    const char *ttstest_json;
+    size_t ttstest_length;
+    const char *stttest_json;
+    size_t stttest_length;
+} ykv_backup_parts_t;
+
+size_t ykv_backup_json_size(const ykv_backup_parts_t *parts);
+bool ykv_backup_json(const ykv_backup_parts_t *parts,
+                     char *output, size_t output_size);
+
+typedef struct {
+    const char *appcfg;
+    size_t appcfg_length;
+    const char *llmtest;
+    size_t llmtest_length; /* 0 means JSON null / record absent. */
+    const char *ttstest;
+    size_t ttstest_length;
+    const char *stttest;
+    size_t stttest_length;
+} ykv_backup_document_t;
+
+/* Strictly splits a combined backup document into slices that reference the
+ * caller's body buffer. Unknown/duplicate/missing outer members and malformed
+ * JSON are rejected; each inner slice is then validated by its own existing
+ * parser/validator. */
+bool ykv_backup_parse_json(const char *body, size_t body_length,
+                           ykv_backup_document_t *document,
+                           ykv_config_input_error_t *error);
 
 /* Secret-free GET representation: header names and configured boolean only. */
 bool ykv_llm_test_public_json(const ykv_llm_test_config_t *config,
