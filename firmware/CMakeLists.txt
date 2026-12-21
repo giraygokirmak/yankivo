@@ -111,3 +111,12 @@ endif()
 # IDF adds -fno-lto in its root. Do not remove it: this opt-in must put -flto
 # after that existing option on the actual application ELF link command.
 target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-flto")
+# The prebuilt ESP-SR hufzip flash_model_info() allocates info_str from
+# MALLOC_CAP_SPIRAM, which cannot work on this PSRAM-less ESP32. Redirect its
+# calls to the product internal-heap parser in wake_model_info.c.
+target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=flash_model_info"
+    "-Wl,--undefined=__wrap_flash_model_info")
+# ESP-SR MFCC options request PSRAM-first aligned buffers; on this PSRAM-less
+# ESP32 redirect that allocation capability to internal heap (wake_heap_compat.c).
+target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=heap_caps_aligned_alloc"
+    "-Wl,--undefined=__wrap_heap_caps_aligned_alloc")

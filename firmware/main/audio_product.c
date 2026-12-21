@@ -1,6 +1,7 @@
 /* Product extension compiled in audio.c so the H1 diagnostic globals remain
  * owned by one module and the same session mutex protects all sessions.
  * No secondary s_capture memory is allocated here. */
+#include "wake_tone.h"
 
 /* The HTTP receiver fills a WAV ring buffer; the decode task drains it and
  * writes I2S blocks synchronously, so network jitter is absorbed before the
@@ -261,5 +262,49 @@ esp_err_t audio_playback_finish(void)
                      (unsigned)elapsed_ms, (unsigned)dma_ovf, (int)result);
     s_product_playing = false;
     xSemaphoreGive(s_lock);
+    return result;
+}
+
+/* Short acknowledgement chime for an accepted wake-word recording start. The
+ * PCM lives in flash (wake_tone_data.c); each 10 ms block is rendered with
+ * integer copies into the shared TX block. The regular playback session owns
+ * the audio lock and amplifier, and is fully finished before the STT capture
+ * tries to take exclusive microphone control. */
+_Static_assert(AUDIO_BLOCK_BYTES == YKV_WAKE_TONE_BLOCK_OUTPUT_BYTES,
+               "Wake tone block must match the shared TX DMA block");
+
+esp_err_t audio_play_wake_tone(void)
+{
+    if (!s_ready || s_tone_worker_shutdown_failed) return ESP_ERR_INVALID_STATE;
+    if (ykv_wake_tone_pcm_frames !=
+        (size_t)YKV_WAKE_TONE_BLOCKS * YKV_WAKE_TONE_BLOCK_FRAMES) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const int64_t started = esp_timer_get_time();
+    esp_err_t result = audio_playback_start();
+    if (result != ESP_OK) {
+        uart_bridge_logf("WAKE-TONE: start error=%d", (int)result);
+        return result;
+    }
+    unsigned blocks = 0U;
+    for (size_t frame = 0U;
+         frame < ykv_wake_tone_pcm_frames && result == ESP_OK;
+         frame += YKV_WAKE_TONE_BLOCK_FRAMES) {
+        const size_t rendered = ykv_wake_tone_render_block(
+            ykv_wake_tone_pcm, ykv_wake_tone_pcm_frames, frame, s_tx_block,
+            AUDIO_BLOCK_BYTES);
+        if (rendered != YKV_WAKE_TONE_BLOCK_OUTPUT_BYTES) {
+            result = ESP_ERR_INVALID_SIZE;
+            break;
+        }
+        result = audio_playback_write(s_tx_block, rendered);
+        ++blocks;
+    }
+    const esp_err_t finish = audio_playback_finish();
+    if (result == ESP_OK) result = finish;
+    uart_bridge_logf("WAKE-TONE: blocks=%u ms=%u result=%d",
+                     blocks,
+                     (unsigned)((esp_timer_get_time() - started) / 1000),
+                     (int)result);
     return result;
 }

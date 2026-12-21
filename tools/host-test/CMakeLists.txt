@@ -119,6 +119,8 @@ add_executable(test_product_protocol
     "${FROZEN_FIRMWARE_DIR}/wav.c"
     "${FROZEN_FIRMWARE_DIR}/thinking_loop.c"
     "${FROZEN_FIRMWARE_DIR}/thinking_loop_data.c"
+    "${FROZEN_FIRMWARE_DIR}/wake_tone.c"
+    "${FROZEN_FIRMWARE_DIR}/wake_tone_data.c"
     "${CJSON_SOURCE}"
 )
 target_include_directories(test_product_protocol PRIVATE

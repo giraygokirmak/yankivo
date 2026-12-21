@@ -482,6 +482,10 @@ static void test_portal_html_has_no_external_assets(void)
         "Authorization reddedilir; Authorization yaln\u0131zca yukar\u0131daki alandan girilir."));
     TEST_ASSERT_NOT_NULL(strstr(html, "varsay\u0131lan 0,6 s"));
     TEST_ASSERT_NULL(strstr(html, "yakla\u015f\u0131k 1 s"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "\u201cHi, Jason\u201d"));
+    TEST_ASSERT_NULL(strstr(html, "Hi, ESP"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "sttDevState==='idle'&&!sttDevTimer&&!document.hidden"));
     TEST_ASSERT_NOT_NULL(strstr(html,
         "Panel kaydet d\u00fc\u011fmeleri yaln\u0131zca ilgili test kayd\u0131n\u0131 (llmtest/ttstest/stttest) g\u00fcnceller;"));
     TEST_ASSERT_NOT_NULL(strstr(html, "appcfg"));

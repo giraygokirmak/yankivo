@@ -25,8 +25,18 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
                               uint32_t initial_generation,
                               const portal_callbacks_t *callbacks);
 
-/* True while a device-side STT capture, its STT->LLM->TTS playback pipeline or
- * a manual Voice HAT playback owns audio, so the main loop keeps WakeNet off. */
+/* True while a device-side STT capture, its STT->LLM->TTS playback pipeline,
+ * a manual Voice HAT playback, backup/restore or a config/wifi write owns
+ * audio/config state, so the main loop keeps WakeNet off. */
 bool portal_pipeline_busy(void);
+
+/* True while no portal capture/chain/exclusive operation is active and a
+ * valid stttest record is stored, so WakeNet may listen for its wake word. */
+bool portal_wake_allowed(void);
+
+/* WakeNet detection entry point: start the same Voice HAT STT recording flow
+ * as the STT panel device-record button. Performs atomic busy/exclusive and
+ * configuration checks; returns true only when a recording was accepted. */
+bool portal_wake_record_start(void);
 
 #endif

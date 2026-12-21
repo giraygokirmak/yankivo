@@ -1,43 +1,65 @@
 #include "wake.h"
 
-#include "app_config.h"
 #include "audio.h"
+#include "portal_server.h"
 #include "turn.h"
 #include "uart_bridge.h"
 #include "wifi_mgmt.h"
 
-#include "esp_afe_sr_models.h"
-#include "esp_afe_config.h"
+#include "esp_heap_caps.h"
+#include "esp_wn_iface.h"
+#include "esp_wn_models.h"
+#include "model_path.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/semphr.h"
+#include "sdkconfig.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-/* No AEC/NS/VAD/AGC and no assumed 512-sample input. The only signal for a
- * product turn is WakeNet's WAKENET_DETECTED, not elapsed capture time. */
-#define WAKE_MAX_FEED_SAMPLES 2048U
-#define WAKE_PCM_ARENA_SAMPLES AUDIO_PRODUCT_BLOCK_SAMPLES
+/* Plain ESP32 has no PSRAM, so the AFE path is unusable: its ring buffer is
+ * allocated with MALLOC_CAP_SPIRAM and fails at runtime. Drive the selected
+ * WakeNet9s model directly from the Voice HAT MEMS PCM stream instead. */
+#define WAKE_MODEL_NAME "wn9s_hijason"
+#define WAKE_MODEL_DATA_FILE "wn9_data"
+#define WAKE_MODEL_INDEX_FILE "wn9_index"
+#define WAKE_MODEL_INFO_FILE "_MODEL_INFO_"
+#define WAKE_MODEL_INFO_TEXT "wakenet9_tts2h12v2_Hi,Jason_3_0.630_0.635"
+#define WAKE_MODEL_DATA_BYTES 124545U
+#define WAKE_MODEL_INDEX_BYTES 1200U
+#define WAKE_MODEL_RATE_HZ 16000
+#define WAKE_MAX_CHUNK_SAMPLES 1024U
+#define WAKE_CAPTURE_DURATION_MS 3600000U
+#define WAKE_RETRY_DELAY_MS 500U
+#define WAKE_IDLE_POLL_MS 50U
+/* Vendor model_create() has unchecked allocations after its outer malloc.
+ * Require enough free/internal largest-block headroom before calling it so a
+ * transient low-memory state skips listening instead of partially building a
+ * model. WakeNet consumes about 26 KiB on this no-PSRAM board: after it is
+ * created, the largest free internal block must still leave room for a manual
+ * Voice HAT playback ring (96 KiB) plus portal/HTTP overhead. In current runs
+ * model creation leaves the largest block at ~40-70 KiB, so wake throttles
+ * itself while other listeners can still start. */
+#define WAKE_CREATE_MIN_FREE_BYTES 98304U
+#define WAKE_CREATE_MIN_LARGEST_BYTES 49152U
+#define WAKE_POST_CREATE_MIN_FREE_BYTES 98304U
+#define WAKE_POST_CREATE_MIN_LARGEST_BYTES 32768U
+
+_Static_assert(AUDIO_PRODUCT_BLOCK_SAMPLES > 0U, "Wake needs 10 ms PCM blocks");
 
 typedef struct {
-    esp_afe_sr_data_t *data;
-    int16_t feed[WAKE_MAX_FEED_SAMPLES];
-    int chunk;
-    int channels;
+    model_iface_data_t *model;
+    int16_t chunk[WAKE_MAX_CHUNK_SAMPLES];
+    int chunk_samples;
     int filled;
     bool detected;
 } wake_context_t;
 
-static const esp_afe_sr_iface_t *s_afe;
-static esp_afe_sr_data_t *s_data;
-static int s_chunk;
-static int s_channels;
+static const esp_wn_iface_t *s_iface;
 static bool s_enabled;
 static volatile bool s_audio_active;
-static bool s_blocked;
+static volatile bool s_blocked;
 static TaskHandle_t s_task;
-static SemaphoreHandle_t s_idle;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static bool wake_enabled(void)
@@ -48,26 +70,188 @@ static bool wake_enabled(void)
     return enabled;
 }
 
-static bool wake_block(const int16_t *samples, void *opaque)
+/* Listening requires a connected STA, synchronized time, an idle product turn
+ * and a portal that can accept the shared Voice HAT STT recording. */
+static bool wake_ready(void)
+{
+    return wake_enabled() && !s_blocked && !turn_is_busy() &&
+           wifi_mgmt_sta_connected() && wifi_mgmt_time_synchronized() &&
+           portal_wake_allowed();
+}
+
+static bool wake_info_payload_matches(const char *data, int size)
+{
+    if (data == NULL || size <= 0) return false;
+    const size_t expected = strlen(WAKE_MODEL_INFO_TEXT);
+    if ((size_t)size < expected) return false;
+    if (memcmp(data, WAKE_MODEL_INFO_TEXT, expected) != 0) return false;
+    const size_t extra = (size_t)size - expected;
+    if (extra == 0U) return true;
+    if (extra == 1U && (data[expected] == '\n' || data[expected] == '\r')) return true;
+    return extra == 2U && data[expected] == '\r' && data[expected + 1U] == '\n';
+}
+
+/* Validate the static mapped srmodels image before any vendor model creation.
+ * The selected model is packaged by Kconfig, so an unexpected or partial image
+ * must never be treated as Hi, Jason. */
+static esp_err_t wake_validate_model(srmodel_list_t *models)
+{
+#if !defined(CONFIG_SR_WN_WN9S_HIJASON)
+    (void)models;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
+    if (models == NULL || models->num <= 0 || models->model_data == NULL ||
+        models->model_name == NULL) return ESP_ERR_NOT_FOUND;
+    if (get_model_base_path() != NULL) return ESP_ERR_INVALID_STATE;
+    int found = -1;
+    for (int i = 0; i < models->num; ++i) {
+        if (models->model_name[i] != NULL &&
+            strcmp(models->model_name[i], WAKE_MODEL_NAME) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) return ESP_ERR_NOT_FOUND;
+    if (esp_srmodel_exists(models, (char *)WAKE_MODEL_NAME) != found) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const srmodel_data_t *model = models->model_data[found];
+    if (model == NULL || model->num <= 0 || model->files == NULL ||
+        model->data == NULL || model->sizes == NULL) return ESP_ERR_NOT_FOUND;
+    bool data_ok = false;
+    bool index_ok = false;
+    bool info_ok = false;
+    for (int i = 0; i < model->num; ++i) {
+        const char *name = model->files[i];
+        if (name == NULL || model->data[i] == NULL) continue;
+        if (strcmp(name, WAKE_MODEL_DATA_FILE) == 0) {
+            data_ok = (unsigned)model->sizes[i] == WAKE_MODEL_DATA_BYTES;
+        } else if (strcmp(name, WAKE_MODEL_INDEX_FILE) == 0) {
+            index_ok = (unsigned)model->sizes[i] == WAKE_MODEL_INDEX_BYTES;
+        } else if (strcmp(name, WAKE_MODEL_INFO_FILE) == 0) {
+            info_ok = wake_info_payload_matches(model->data[i], model->sizes[i]);
+        }
+    }
+    return data_ok && index_ok && info_ok ? ESP_OK : ESP_ERR_NOT_FOUND;
+#endif
+}
+
+static bool wake_state_claim(void)
+{
+    taskENTER_CRITICAL(&s_state_mux);
+    const bool claim = s_enabled && !s_audio_active;
+    if (claim) s_audio_active = true;
+    taskEXIT_CRITICAL(&s_state_mux);
+    return claim;
+}
+
+static void wake_state_release(void)
+{
+    taskENTER_CRITICAL(&s_state_mux);
+    s_audio_active = false;
+    taskEXIT_CRITICAL(&s_state_mux);
+}
+
+static model_iface_data_t *wake_create_model(wake_context_t *context,
+                                             esp_err_t *error_out)
+{
+    *error_out = ESP_OK;
+    const size_t free_before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    const size_t largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    uart_bridge_logf("WakeNet model create heap before: free=%lu largest=%lu",
+                     (unsigned long)free_before, (unsigned long)largest_before);
+    if (free_before < WAKE_CREATE_MIN_FREE_BYTES ||
+        largest_before < WAKE_CREATE_MIN_LARGEST_BYTES) {
+        uart_bridge_logf("WakeNet model create skipped: heap free=%lu largest=%lu; "
+                         "need free>=%lu largest>=%lu",
+                         (unsigned long)free_before, (unsigned long)largest_before,
+                         (unsigned long)WAKE_CREATE_MIN_FREE_BYTES,
+                         (unsigned long)WAKE_CREATE_MIN_LARGEST_BYTES);
+        *error_out = ESP_ERR_NO_MEM;
+        return NULL;
+    }
+    model_iface_data_t *model = s_iface->create(WAKE_MODEL_NAME, DET_MODE_90);
+    const size_t free_after = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    const size_t largest_after = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    uart_bridge_logf("WakeNet model create heap after: free=%lu largest=%lu model=%s",
+                     (unsigned long)free_after, (unsigned long)largest_after,
+                     model != NULL ? "ok" : "failed");
+    if (model == NULL) {
+        *error_out = ESP_ERR_NO_MEM;
+        return NULL;
+    }
+    if (free_after < WAKE_POST_CREATE_MIN_FREE_BYTES ||
+        largest_after < WAKE_POST_CREATE_MIN_LARGEST_BYTES) {
+        /* Keep the portal's manual playback/config paths usable: WakeNet is a
+         * temporary listener, not a resident service. Destroy this model and
+         * retry after a short backoff. */
+        uart_bridge_logf("WakeNet model create released: post-create free=%lu "
+                         "largest=%lu needs free>=%lu largest>=%lu",
+                         (unsigned long)free_after, (unsigned long)largest_after,
+                         (unsigned long)WAKE_POST_CREATE_MIN_FREE_BYTES,
+                         (unsigned long)WAKE_POST_CREATE_MIN_LARGEST_BYTES);
+        s_iface->destroy(model);
+        *error_out = ESP_ERR_NO_MEM;
+        return NULL;
+    }
+    const int chunk = s_iface->get_samp_chunksize(model);
+    const int channels = s_iface->get_channel_num(model);
+    const int rate = s_iface->get_samp_rate(model);
+    const int words = s_iface->get_word_num(model);
+    const char *word = words > 0 ? s_iface->get_word_name(model, 1) : NULL;
+    if (channels != 1 || chunk <= 0 || (unsigned)chunk > WAKE_MAX_CHUNK_SAMPLES ||
+        rate != WAKE_MODEL_RATE_HZ || words != 1 || word == NULL ||
+        strcmp(word, "Hi,Jason") != 0) {
+        uart_bridge_logf("WakeNet model metadata rejected: chunk=%d channels=%d rate=%d "
+                         "words=%d word_match=%u",
+                         chunk, channels, rate, words,
+                         word != NULL && strcmp(word, "Hi,Jason") == 0 ? 1U : 0U);
+        s_iface->destroy(model);
+        uart_bridge_logf("WakeNet model destroy heap after: free=%lu largest=%lu",
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        *error_out = ESP_ERR_NOT_SUPPORTED;
+        return NULL;
+    }
+    context->chunk_samples = chunk;
+    uart_bridge_logf("WakeNet Hi, Jason direct model ready; runtime chunk=%d samples mono "
+                     "rate=%d; heap free=%lu largest=%lu",
+                     chunk, rate,
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    return model;
+}
+
+static void wake_destroy_model(model_iface_data_t *model, const char *reason)
+{
+    if (model == NULL || s_iface == NULL) return;
+    uart_bridge_logf("WakeNet model destroy heap before: free=%lu largest=%lu reason=%s",
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                     reason);
+    s_iface->destroy(model);
+    uart_bridge_logf("WakeNet model destroy heap after: free=%lu largest=%lu",
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+static bool wake_capture_block(const int16_t *samples, void *opaque)
 {
     wake_context_t *context = (wake_context_t *)opaque;
-    if (s_blocked || !wake_enabled() || !wifi_mgmt_sta_connected()) return false;
-    for (unsigned i = 0; i < WAKE_PCM_ARENA_SAMPLES; ++i) {
-        if (s_blocked || !wake_enabled()) return false;
-        context->feed[context->filled++] = samples[i];
-        if (context->filled != context->chunk * context->channels) continue;
-        /* ESP-SR returns the accepted input size, not zero on success. The
-         * interface takes one configured chunk, so full size is required. */
-        if (s_afe->feed(context->data, context->feed) != context->filled) {
-            s_blocked = true;
-            return false;
-        }
-        afe_fetch_result_t *result = s_afe->fetch(context->data);
-        if (result != NULL && result->wakeup_state == WAKENET_DETECTED) {
+    if (context->model == NULL || s_blocked || !wake_ready()) return false;
+    for (unsigned i = 0U; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
+        context->chunk[context->filled++] = samples[i];
+        if (context->filled != context->chunk_samples) continue;
+        /* wn9s_hijason consumes 512 samples per call (32 ms at 16 kHz),
+         * while the Voice HAT capture callback supplies 160-sample blocks.
+         * Accumulate across block boundaries and keep the remainder for the
+         * next chunk instead of assuming the sizes divide evenly. */
+        const wakenet_state_t state = s_iface->detect(context->model, context->chunk);
+        context->filled = 0;
+        if (state == WAKENET_DETECTED || (int)state > 0) {
             context->detected = true;
             return false;
         }
-        context->filled = 0;
     }
     return true;
 }
@@ -75,63 +259,84 @@ static bool wake_block(const int16_t *samples, void *opaque)
 static void wake_task(void *argument)
 {
     (void)argument;
-    wake_context_t *context = calloc(1U, sizeof(*context));
+    wake_context_t *context = (wake_context_t *)calloc(1U, sizeof(*context));
     if (context == NULL) {
         uart_bridge_logf("Wake context allocation failed; setup portal remains available");
         s_blocked = true;
-        s_audio_active = false;
         vTaskDelete(NULL);
         return;
     }
-    context->data = s_data;
-    context->chunk = s_chunk;
-    context->channels = s_channels;
     for (;;) {
-        while (!wake_enabled() || s_blocked || turn_is_busy() || !wifi_mgmt_sta_connected()) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+        while (!wake_ready()) {
+            vTaskDelay(pdMS_TO_TICKS(WAKE_IDLE_POLL_MS));
         }
-        /* Publish ownership interest before the reset and idle semaphore. A
-         * disable between those steps must not return before this task can
-         * enter audio_product_capture_pcm(). */
-        taskENTER_CRITICAL(&s_state_mux);
-        s_audio_active = true;
-        taskEXIT_CRITICAL(&s_state_mux);
-        if (s_afe->reset_buffer(context->data) != 1) {
-            taskENTER_CRITICAL(&s_state_mux);
-            s_audio_active = false;
-            taskEXIT_CRITICAL(&s_state_mux);
-            vTaskDelay(pdMS_TO_TICKS(100));
+        /* Publish ownership before model creation. A concurrent disable that
+         * observes s_enabled=false either prevents this claim or sees
+         * s_audio_active and waits until the model and audio are released. */
+        if (!wake_state_claim()) {
+            vTaskDelay(pdMS_TO_TICKS(WAKE_IDLE_POLL_MS));
             continue;
         }
-        if (!wake_enabled() || turn_is_busy()) {
-            taskENTER_CRITICAL(&s_state_mux);
-            s_audio_active = false;
-            taskEXIT_CRITICAL(&s_state_mux);
+        if (!wake_ready()) {
+            wake_state_release();
             continue;
         }
-        if (s_idle == NULL || xSemaphoreTake(s_idle, portMAX_DELAY) != pdTRUE) {
-            taskENTER_CRITICAL(&s_state_mux);
-            s_audio_active = false;
-            taskEXIT_CRITICAL(&s_state_mux);
-            s_blocked = true;
-            continue;
-        }
+        /* Reset per-attempt detection state before creation so a failed
+         * creation can never reuse a previous session's detection. */
+        context->model = NULL;
         context->filled = 0;
         context->detected = false;
-        size_t discarded = 0U;
-        const esp_err_t result = audio_product_capture_pcm(
-            (uint8_t *)context->feed, &discarded, sizeof(context->feed),
-            3600000U, 0U, NULL, wake_block, NULL, context);
-        taskENTER_CRITICAL(&s_state_mux);
-        s_audio_active = false;
-        taskEXIT_CRITICAL(&s_state_mux);
-        /* A simultaneous HTTP request has already claimed TURN_CAPTURE. The
-         * detected wake must not replace its error state with TURN_CAPTURE. */
-        if (context->detected && result == ESP_OK && wake_enabled() &&
-            wifi_mgmt_sta_connected() && !turn_is_busy()) (void)turn_request();
-        xSemaphoreGive(s_idle); /* Audio mutex/arena are released before here. */
-        while (!wake_enabled() || s_blocked || turn_is_busy() || !wifi_mgmt_sta_connected()) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+        esp_err_t create_error = ESP_OK;
+        model_iface_data_t *model = wake_create_model(context, &create_error);
+        if (model != NULL) {
+            context->model = model;
+            context->filled = 0;
+            if (wake_ready()) {
+                size_t discarded = 0U;
+                /* The callback mode ignores destination apart from validating
+                 * its non-NULL pointer and minimum capacity; the chunk buffer
+                 * meets both without a second PCM arena. */
+                const esp_err_t result = audio_product_capture_pcm(
+                    (uint8_t *)context->chunk, &discarded, sizeof(context->chunk),
+                    WAKE_CAPTURE_DURATION_MS, 0U, NULL, wake_capture_block, NULL,
+                    context);
+                if (context->detected && result != ESP_OK) {
+                    uart_bridge_logf("WakeNet detection capture ended with error=%ld",
+                                     (long)result);
+                }
+            }
+            /* Release the model synchronously before clearing audio ownership
+             * and before starting the STT recording chain. The vendor clean
+             * routine is intentionally never called. */
+            wake_destroy_model(model, context->detected ? "detected" : "disable/idle");
+            context->model = NULL;
+        } else {
+            uart_bridge_logf("WakeNet model creation failed error=%ld; listening retry",
+                             (long)create_error);
+            if (create_error == ESP_ERR_NOT_SUPPORTED) s_blocked = true;
+        }
+        const bool detected = context->detected;
+        wake_state_release();
+        if (detected && !s_blocked) {
+            /* On detection start the same portal Voice HAT STT recording flow
+             * as the STT panel button. The portal start is atomic and
+             * re-checks every busy/exclusive/configuration gate, so a lost
+             * race is simply ignored and the listener can resume. */
+            if (wake_ready()) {
+                uart_bridge_logf("WakeNet Hi, Jason detected; heap free=%lu largest=%lu",
+                                 (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                                 (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                if (!portal_wake_record_start()) {
+                    uart_bridge_logf("WakeNet recording start refused; heap free=%lu largest=%lu",
+                                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                }
+            } else {
+                uart_bridge_logf("WakeNet detection discarded: state became busy before start");
+            }
+        }
+        if (create_error == ESP_ERR_NO_MEM) {
+            vTaskDelay(pdMS_TO_TICKS(WAKE_RETRY_DELAY_MS));
         }
     }
 }
@@ -140,51 +345,24 @@ esp_err_t wake_init(void)
 {
     if (s_task != NULL) return ESP_OK;
     srmodel_list_t *models = esp_srmodel_init("model");
-    if (models == NULL) return ESP_FAIL;
-    afe_config_t *configuration = afe_config_init("M", models, AFE_TYPE_SR, AFE_MODE_LOW_COST);
-    if (configuration == NULL) return ESP_FAIL;
-    configuration->wakenet_init = true;
-    if (configuration->wakenet_model_name == NULL ||
-        strcmp(configuration->wakenet_model_name, "wn9s_hiesp") != 0) {
-        /* Never treat another selected/default wake word as Hi ESP. */
-        afe_config_free(configuration);
+    if (models == NULL) return ESP_ERR_NOT_FOUND;
+    const esp_err_t validation = wake_validate_model(models);
+    if (validation != ESP_OK) return validation;
+    const esp_wn_iface_t *iface = esp_wn_handle_from_name(WAKE_MODEL_NAME);
+    if (iface == NULL || iface->create == NULL || iface->destroy == NULL ||
+        iface->detect == NULL || iface->get_samp_chunksize == NULL ||
+        iface->get_channel_num == NULL || iface->get_samp_rate == NULL ||
+        iface->get_word_num == NULL || iface->get_word_name == NULL) {
         return ESP_ERR_NOT_FOUND;
     }
-    configuration->aec_init = false;
-    configuration->se_init = false;
-    configuration->vad_init = false;
-    configuration->ns_init = false;
-    configuration->agc_init = false;
-    configuration->afe_linear_gain = 1.0f;
-    configuration->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_INTERNAL;
-    s_afe = esp_afe_handle_from_config(configuration);
-    if (s_afe == NULL) {
-        afe_config_free(configuration);
-        return ESP_FAIL;
-    }
-    s_data = s_afe->create_from_config(configuration);
-    afe_config_free(configuration);
-    if (s_data == NULL) return ESP_FAIL;
-    s_chunk = s_afe->get_feed_chunksize(s_data);
-    s_channels = s_afe->get_feed_channel_num(s_data);
-    if (s_channels != 1 || s_chunk <= 0 || s_chunk > WAKE_MAX_FEED_SAMPLES / s_channels) {
-        s_afe->destroy(s_data);
-        s_data = NULL;
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    uart_bridge_logf("WakeNet Hi ESP ready; runtime mono feed chunk=%ld samples", (long)s_chunk);
-    s_idle = xSemaphoreCreateBinary();
-    if (s_idle == NULL) {
-        s_afe->destroy(s_data);
-        s_data = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    xSemaphoreGive(s_idle);
+    s_iface = iface;
+    uart_bridge_logf("WakeNet Hi, Jason model validated in mapped srmodels (direct WakeNet, "
+                     "no AFE); heap free=%lu largest=%lu",
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     if (xTaskCreate(wake_task, "wake", 8192, NULL, 5, &s_task) != pdPASS) {
-        vSemaphoreDelete(s_idle);
-        s_idle = NULL;
-        s_afe->destroy(s_data);
-        s_data = NULL;
+        s_iface = NULL;
+        s_task = NULL;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -197,8 +375,9 @@ void wake_set_enabled(bool enabled)
     const TaskHandle_t wake = s_task;
     taskEXIT_CRITICAL(&s_state_mux);
     if (enabled || xTaskGetCurrentTaskHandle() == wake) return;
-    /* Disable is a synchronization operation, not just a request flag. It does
-     * not return while WakeNet or a pre-existing capture still owns I2S. */
+    /* Disable is a synchronization operation, not just a request flag. It
+     * does not return while the wake task still owns the model or a
+     * pre-existing capture still owns I2S. */
     for (;;) {
         taskENTER_CRITICAL(&s_state_mux);
         const bool active = s_audio_active;

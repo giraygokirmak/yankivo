@@ -34,6 +34,15 @@ static ykv_app_config_t *s_config;
 static portal_callbacks_t s_callbacks;
 static SemaphoreHandle_t s_lock;
 static uint32_t s_generation;
+static volatile bool s_allow_insecure;
+
+/* Portal-owned exclusive state is declared here because the backup/restore
+ * handlers appear before the STT record state. Definitions live beside the
+ * record state later in this file. */
+static bool portal_exclusive_begin(void);
+static void portal_exclusive_release(void);
+static volatile bool s_restart_pending_published;
+static void stt_test_ready_refresh(bool allow_insecure_http);
 
 static const char CONTENT_SECURITY_POLICY[] =
     "default-src 'none'; style-src 'unsafe-inline'; "
@@ -203,6 +212,8 @@ static esp_err_t publish_candidate(httpd_req_t *request, const ykv_app_config_t 
          * snapshot until deferred restart; main does not mutate candidate. */
         memcpy(s_config, candidate, sizeof(*s_config));
         s_generation = generation;
+        s_allow_insecure = s_config->network.allow_insecure_http;
+        s_restart_pending_published = true;
     }
     if (saved == ESP_ERR_INVALID_STATE) {
         return send_json(request, "409 Conflict", "{\"error\":\"turn_busy\"}");
@@ -262,11 +273,21 @@ static esp_err_t config_post_impl(httpd_req_t *request)
 }
 
 /* Serialize the entire validation/persistence/publication/response operation,
- * not just the public snapshot: two HTTP writers cannot reuse a generation. */
+ * not just the public snapshot: two HTTP writers cannot reuse a generation.
+ * The portal exclusive claim also stops wake-triggered recording before the
+ * deferred restart applies the saved configuration. */
 static esp_err_t config_post(httpd_req_t *request)
 {
     (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!portal_exclusive_begin()) {
+        const bool pipeline = portal_pipeline_busy();
+        (void)xSemaphoreGive(s_lock);
+        return send_json(request, "409 Conflict",
+                         pipeline ? "{\"error\":\"busy\"}"
+                                  : "{\"error\":\"turn_busy\"}");
+    }
     const esp_err_t result = config_post_impl(request);
+    portal_exclusive_release();
     (void)xSemaphoreGive(s_lock);
     return result;
 }
@@ -311,7 +332,15 @@ static esp_err_t wifi_post_impl(httpd_req_t *request)
 static esp_err_t wifi_post(httpd_req_t *request)
 {
     (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!portal_exclusive_begin()) {
+        const bool pipeline = portal_pipeline_busy();
+        (void)xSemaphoreGive(s_lock);
+        return send_json(request, "409 Conflict",
+                         pipeline ? "{\"error\":\"busy\"}"
+                                  : "{\"error\":\"turn_busy\"}");
+    }
     const esp_err_t result = wifi_post_impl(request);
+    portal_exclusive_release();
     (void)xSemaphoreGive(s_lock);
     return result;
 }
@@ -322,15 +351,6 @@ static const char *const kTestStoreKeys[3] = {
 static const char *const kBackupTestLabels[3] = {
     "llmtest", "ttstest", "stttest",
 };
-
-/* Serialized by the caller holding s_lock. Claims the turn exclusion state so
- * wake/manual turns cannot start while a backup/restore or manual playback
- * owns audio/config state. Rejects an active turn, capture, chain or reader. */
-static bool portal_exclusive_begin(void)
-{
-    if (portal_pipeline_busy()) return false;
-    return turn_exclusive_acquire();
-}
 
 static bool backup_validate_test_slice(int index, const char *json,
                                        size_t length,
@@ -478,7 +498,7 @@ static esp_err_t backup_get(httpd_req_t *request)
     }
     ykv_app_config_t *copy = (ykv_app_config_t *)malloc(sizeof(*copy));
     if (copy == NULL) {
-        turn_exclusive_release();
+        portal_exclusive_release();
         (void)xSemaphoreGive(s_lock);
         return send_json(request, "503 Service Unavailable",
                          "{\"error\":\"memory\"}");
@@ -526,7 +546,7 @@ static esp_err_t backup_get(httpd_req_t *request)
             secure_zero(appcfg, appcfg_size);
             free(appcfg);
         }
-        turn_exclusive_release();
+        portal_exclusive_release();
         (void)xSemaphoreGive(s_lock);
         if (strcmp(failed_reason, "not_configured") == 0) {
             return request_error(request, "409 Conflict", failed_reason,
@@ -609,7 +629,7 @@ static esp_err_t backup_get(httpd_req_t *request)
         sent = backup_stream_chunk(request, "}", 1U);
     }
     if (sent == ESP_OK) sent = backup_stream_end(request);
-    turn_exclusive_release();
+    portal_exclusive_release();
     (void)xSemaphoreGive(s_lock);
     return sent;
 }
@@ -654,7 +674,7 @@ static esp_err_t backup_restore_post(httpd_req_t *request)
     backup_snapshot_t snapshots[3];
     memset(snapshots, 0, sizeof(snapshots));
     if (candidate == NULL) {
-        turn_exclusive_release();
+        portal_exclusive_release();
         (void)xSemaphoreGive(s_lock);
         secure_zero(body, used + 1U);
         free(body);
@@ -755,6 +775,8 @@ static esp_err_t backup_restore_post(httpd_req_t *request)
         }
         memcpy(s_config, candidate, sizeof(*s_config));
         s_generation = generation;
+        s_allow_insecure = s_config->network.allow_insecure_http;
+        s_restart_pending_published = true;
         char response[160];
         (void)snprintf(response, sizeof(response),
                        "{\"restored\":true,\"generation\":%lu,"
@@ -775,7 +797,7 @@ static esp_err_t backup_restore_post(httpd_req_t *request)
         free(body);
         /* A successful publish consumes the turn claim; the deferred restart
          * ends this process, so the release is a no-op here. */
-        turn_exclusive_release();
+        portal_exclusive_release();
         (void)xSemaphoreGive(s_lock);
         return send_json(request, "200 OK", response);
     }
@@ -810,7 +832,7 @@ failed:
         }
         secure_zero(body, used + 1U);
         free(body);
-        turn_exclusive_release();
+        portal_exclusive_release();
         (void)xSemaphoreGive(s_lock);
         return result;
     }
@@ -924,8 +946,8 @@ static esp_err_t test_config_get(httpd_req_t *request, const char *key)
     return result;
 }
 
-static esp_err_t test_config_post(httpd_req_t *request, const char *key,
-                                  bool require_voice)
+static esp_err_t test_config_post_impl(httpd_req_t *request, const char *key,
+                                       bool require_voice)
 {
     char *body = NULL;
     size_t used = 0U;
@@ -979,10 +1001,14 @@ static esp_err_t test_config_post(httpd_req_t *request, const char *key,
                        store_error != NULL ? store_error : "store_write");
         return send_json(request, "503 Service Unavailable", error_json);
     }
+    if (strcmp(key, YKV_STT_TEST_STORE_KEY) == 0) {
+        stt_test_ready_refresh(s_allow_insecure);
+    }
     return send_json(request, "200 OK", "{\"saved\":true}");
 }
 
-static esp_err_t test_config_delete(httpd_req_t *request, const char *key)
+static esp_err_t test_config_delete_impl(httpd_req_t *request,
+                                          const char *key)
 {
     if (request->content_len != 0U) {
         return request_error(request, "400 Bad Request", "body_not_accepted", "body");
@@ -994,7 +1020,34 @@ static esp_err_t test_config_delete(httpd_req_t *request, const char *key)
                        store_error != NULL ? store_error : "store_erase");
         return send_json(request, "503 Service Unavailable", error_json);
     }
+    if (strcmp(key, YKV_STT_TEST_STORE_KEY) == 0) {
+        stt_test_ready_refresh(s_allow_insecure);
+    }
     return send_json(request, "200 OK", "{\"cleared\":true}");
+}
+
+static esp_err_t test_config_post(httpd_req_t *request, const char *key,
+                                  bool require_voice)
+{
+    /* Saving or clearing a stored service record owns the NVS write and its
+     * transient JSON/config allocations, so wake must not hold the model in
+     * parallel. This also prevents concurrent panel/backup writers. */
+    if (!portal_exclusive_begin()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
+    const esp_err_t result = test_config_post_impl(request, key, require_voice);
+    portal_exclusive_release();
+    return result;
+}
+
+static esp_err_t test_config_delete(httpd_req_t *request, const char *key)
+{
+    if (!portal_exclusive_begin()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
+    const esp_err_t result = test_config_delete_impl(request, key);
+    portal_exclusive_release();
+    return result;
 }
 
 static esp_err_t llm_test_config_get(httpd_req_t *request)
@@ -1060,7 +1113,7 @@ static esp_err_t send_upstream_error(httpd_req_t *request, int upstream_status)
                      "{\"ok\":false,\"error\":\"request_failed\"}");
 }
 
-static esp_err_t llm_test_request_post(httpd_req_t *request)
+static esp_err_t llm_test_request_post_impl(httpd_req_t *request)
 {
     char *body = NULL;
     size_t used = 0U;
@@ -1244,7 +1297,7 @@ static esp_err_t tts_stream_write(void *opaque, const uint8_t *data, size_t leng
                                  (ssize_t)length);
 }
 
-static esp_err_t tts_test_request_post(httpd_req_t *request)
+static esp_err_t tts_test_request_post_impl(httpd_req_t *request)
 {
     char *body = NULL;
     size_t used = 0U;
@@ -1370,7 +1423,7 @@ static bool stt_request_read(void *opaque, uint8_t *buffer, size_t capacity,
     }
 }
 
-static esp_err_t stt_test_request_post(httpd_req_t *request)
+static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
 {
     if (request->content_len <= 0) {
         return request_error(request, "411 Length Required", "body_required", "body");
@@ -1456,6 +1509,40 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
     free(escaped);
     free(response);
     return sent;
+}
+
+/* Panel upstream test requests and browser WAV uploads allocate large JSON/TLS
+ * buffers and can stay active for many seconds. Keep WakeNet off for the full
+ * request and serialize them with recording, turns, backup/restore and manual
+ * playback, exactly like the device pipeline. */
+static esp_err_t llm_test_request_post(httpd_req_t *request)
+{
+    if (!portal_exclusive_begin()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
+    const esp_err_t result = llm_test_request_post_impl(request);
+    portal_exclusive_release();
+    return result;
+}
+
+static esp_err_t tts_test_request_post(httpd_req_t *request)
+{
+    if (!portal_exclusive_begin()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
+    const esp_err_t result = tts_test_request_post_impl(request);
+    portal_exclusive_release();
+    return result;
+}
+
+static esp_err_t stt_test_request_post(httpd_req_t *request)
+{
+    if (!portal_exclusive_begin()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
+    const esp_err_t result = stt_test_request_post_impl(request);
+    portal_exclusive_release();
+    return result;
 }
 
 /* Voice HAT STT capture: slot 0 only, 16 kHz PCM16 mono. The capture writes
@@ -1618,6 +1705,7 @@ static size_t stt_ring_pop(stt_ring_t *ring, uint8_t *destination,
 typedef struct {
     ykv_llm_test_config_t *config;
     bool allow_insecure;
+    bool from_wake;
     stt_ring_t ring;
     SemaphoreHandle_t capture_done;
     volatile bool done;
@@ -1648,6 +1736,14 @@ static bool s_record_worker_busy;
  * were resolved under s_record_lock. Start refuses a new record while any is
  * in flight so those heap buffers cannot be released mid-response. */
 static unsigned s_status_readers;
+/* Portal-owned exclusive operation (backup/restore, manual playback, config
+ * write) that must block wake-triggered and HTTP recording even when the
+ * product turn state is absent (complete=false). */
+static bool s_portal_exclusive;
+/* Cached validity of the stttest record, refreshed after every store/config
+ * change so WakeNet only listens while a recording can actually start. */
+static bool s_stt_ready;
+static bool s_stt_ready_known;
 
 /* Device-side chain that runs right after a device STT transcript: the
  * unchanged transcript goes to the saved LLM test settings, the answer to the
@@ -1674,6 +1770,46 @@ typedef struct {
 } pipeline_status_t;
 
 static pipeline_status_t s_pipeline;
+
+/* Claims both the portal exclusive guard and, when a product turn exists, the
+ * turn exclusion state. s_portal_exclusive is serialized by s_record_lock;
+ * config/wifi/backup paths also hold s_lock, while manual playback calls this
+ * without s_lock. It stops wake-triggered and HTTP recording during those
+ * operations even when complete=false has no turn state. */
+static bool portal_exclusive_begin(void)
+{
+    if (s_record_lock == NULL) return false;
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const bool busy = s_portal_exclusive || s_record_worker_busy ||
+                      s_status_readers != 0U ||
+                      s_record.state == STT_RECORD_CAPTURING ||
+                      s_record.state == STT_RECORD_TRANSCRIBING ||
+                      s_pipeline.state == PIPELINE_LLM ||
+                      s_pipeline.state == PIPELINE_TTS;
+    if (!busy) s_portal_exclusive = true;
+    (void)xSemaphoreGive(s_record_lock);
+    if (busy) return false;
+    if (!turn_exclusive_acquire()) {
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        s_portal_exclusive = false;
+        (void)xSemaphoreGive(s_record_lock);
+        return false;
+    }
+    wake_set_enabled(false);
+    return true;
+}
+
+static void portal_exclusive_release(void)
+{
+    turn_exclusive_release();
+    if (s_record_lock != NULL) {
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        /* A successful publish/restore arms the deferred restart; keep wake
+         * and new recordings blocked until main resets the device. */
+        if (!s_restart_pending_published) s_portal_exclusive = false;
+        (void)xSemaphoreGive(s_record_lock);
+    }
+}
 
 static const char *pipeline_state_name(pipeline_state_t state)
 {
@@ -1955,6 +2091,18 @@ static void stt_record_worker(void *argument)
         vTaskDelete(NULL);
         return;
     }
+    /* Answer a wake-word start with a short chime before opening the
+     * microphone, but only after all recording resources exist. The accepted
+     * start already owns the portal/audio state, and audio_play_wake_tone()
+     * finishes the playback session before capture takes the audio lock, so
+     * the chime cannot overlap another playback or be recorded by this turn.
+     * The panel record button passes from_wake=false and stays silent. */
+    if (ctx->from_wake) {
+        const esp_err_t tone = audio_play_wake_tone();
+        if (tone != ESP_OK) {
+            uart_bridge_logf("WAKE-TONE: answer failed result=%d", (int)tone);
+        }
+    }
     uint8_t destination[AUDIO_PRODUCT_PCM_BYTES];
     size_t length = 0U;
     const esp_err_t capture = audio_product_capture_pcm(
@@ -2010,48 +2158,98 @@ static void stt_record_worker(void *argument)
     vTaskDelete(NULL);
 }
 
-static esp_err_t stt_test_record_start_post(httpd_req_t *request)
+typedef enum {
+    STT_START_OK = 0,
+    STT_START_STA_DOWN,
+    STT_START_BUSY,
+    STT_START_NOT_CONFIGURED,
+    STT_START_MEMORY,
+} stt_start_result_t;
+
+static void stt_test_ready_refresh(bool allow_insecure_http)
 {
-    if (!wifi_mgmt_sta_connected()) {
-        return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    bool ready = false;
+    if (config != NULL) {
+        ykv_llm_test_defaults(config);
+        ready = ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, config,
+                                            NULL) == YKV_LLM_TEST_STORE_OK &&
+                ykv_stt_test_config_valid(config, allow_insecure_http);
+        ykv_llm_test_wipe(config);
+        free(config);
     }
+    if (s_record_lock != NULL) {
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        s_stt_ready = ready;
+        s_stt_ready_known = config != NULL;
+        (void)xSemaphoreGive(s_record_lock);
+    }
+}
+
+/* Shared entry point for the STT panel device-record button and WakeNet.
+ * Reserves the recording atomically under s_record_lock before loading stttest
+ * so a second HTTP request, wake detection, backup/restore or manual playback
+ * cannot overlap the configuration load or task creation. */
+static stt_start_result_t stt_record_start_common(bool from_wake)
+{
+    if (!wifi_mgmt_sta_connected()) return STT_START_STA_DOWN;
+    if (s_record_lock == NULL) return STT_START_MEMORY;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    const stt_record_state_t state = s_record.state;
-    const bool chain_busy = s_pipeline.state == PIPELINE_LLM ||
-                            s_pipeline.state == PIPELINE_TTS;
-    const bool worker_busy = s_record_worker_busy;
-    const bool status_reading = s_status_readers != 0U;
-    (void)xSemaphoreGive(s_record_lock);
-    if (worker_busy || status_reading || state == STT_RECORD_CAPTURING ||
-        state == STT_RECORD_TRANSCRIBING || chain_busy || turn_is_busy()) {
-        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    /* Cached under s_record_lock; reading s_config would take s_lock while
+     * portal_exclusive_begin holds s_lock and then s_record_lock. */
+    const bool allow = s_allow_insecure;
+    const bool busy = s_record_worker_busy || s_status_readers != 0U ||
+                      s_record.state == STT_RECORD_CAPTURING ||
+                      s_record.state == STT_RECORD_TRANSCRIBING ||
+                      s_pipeline.state == PIPELINE_LLM ||
+                      s_pipeline.state == PIPELINE_TTS ||
+                      s_portal_exclusive;
+    const bool turn_busy = turn_is_busy();
+    if (busy || turn_busy) {
+        (void)xSemaphoreGive(s_record_lock);
+        return STT_START_BUSY;
     }
+    if (from_wake && (!s_stt_ready || !s_stt_ready_known)) {
+        (void)xSemaphoreGive(s_record_lock);
+        return STT_START_NOT_CONFIGURED;
+    }
+    /* Keep s_record_lock across the NVS read and worker creation. The load
+     * takes ~2 KiB transient heap; holding the lock prevents a concurrent
+     * record start, exclusive operation or wake path from interleaving there. */
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     if (config == NULL) {
-        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+        (void)xSemaphoreGive(s_record_lock);
+        return STT_START_MEMORY;
     }
     ykv_llm_test_defaults(config);
     const ykv_llm_test_store_status_t loaded =
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, config, NULL);
-    const bool allow = current_legacy_insecure_http();
     if (loaded != YKV_LLM_TEST_STORE_OK ||
         !ykv_stt_test_config_valid(config, allow)) {
         ykv_llm_test_wipe(config);
         free(config);
-        return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
+        s_stt_ready = false;
+        s_stt_ready_known = true;
+        (void)xSemaphoreGive(s_record_lock);
+        return STT_START_NOT_CONFIGURED;
     }
     stt_capture_t *ctx = (stt_capture_t *)calloc(1U, sizeof(*ctx));
     if (ctx == NULL) {
         ykv_llm_test_wipe(config);
         free(config);
-        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+        (void)xSemaphoreGive(s_record_lock);
+        return STT_START_MEMORY;
     }
     ctx->config = config;
     ctx->allow_insecure = allow;
+    ctx->from_wake = from_wake;
     ctx->noise = STT_RECORD_NOISE_START;
     ctx->silence_limit_ms = ykv_llm_test_silence_ms(config);
-    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    s_stt_ready = true;
+    s_stt_ready_known = true;
+    s_record_worker_busy = true;
     s_record.state = STT_RECORD_CAPTURING;
     s_record.captured = 0U;
     s_record.elapsed_ms = 0U;
@@ -2070,21 +2268,60 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     s_pipeline.bytes = 0U;
     s_pipeline.samples = 0U;
     text_release(&s_pipeline.answer);
-    s_record_worker_busy = true;
-    (void)xSemaphoreGive(s_record_lock);
-    /* The capture and the chain that follows must own the I2S device. */
-    wake_set_enabled(false);
-    if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, ctx, 5,
-                    NULL) != pdPASS) {
+    const bool created = xTaskCreate(stt_record_worker, "stt_rec",
+                                     STT_RECORD_TASK_STACK, ctx, 5, NULL) == pdPASS;
+    if (!created) {
         ykv_llm_test_wipe(config);
         free(config);
         free(ctx);
-        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         s_record.state = STT_RECORD_IDLE;
         s_pipeline.state = PIPELINE_IDLE;
         s_record_worker_busy = false;
         text_release(&s_pipeline.answer);
-        (void)xSemaphoreGive(s_record_lock);
+    }
+    (void)xSemaphoreGive(s_record_lock);
+    if (!created) return STT_START_MEMORY;
+    /* The capture and the chain that follows must own the I2S device. When
+     * called from the wake task this returns immediately (wake_set_enabled
+     * excludes the wake task itself from waiting); the task has already
+     * released its audio session before starting the recording. */
+    wake_set_enabled(false);
+    return STT_START_OK;
+}
+
+bool portal_wake_record_start(void)
+{
+    return stt_record_start_common(true) == STT_START_OK;
+}
+
+bool portal_wake_allowed(void)
+{
+    if (s_record_lock == NULL) return false;
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const bool allowed = s_stt_ready && s_stt_ready_known &&
+                         !s_record_worker_busy && s_status_readers == 0U &&
+                         s_record.state != STT_RECORD_CAPTURING &&
+                         s_record.state != STT_RECORD_TRANSCRIBING &&
+                         s_pipeline.state != PIPELINE_LLM &&
+                         s_pipeline.state != PIPELINE_TTS &&
+                         !s_portal_exclusive;
+    (void)xSemaphoreGive(s_record_lock);
+    return allowed;
+}
+
+static esp_err_t stt_test_record_start_post(httpd_req_t *request)
+{
+    switch (stt_record_start_common(false)) {
+    case STT_START_OK:
+        break;
+    case STT_START_STA_DOWN:
+        return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
+    case STT_START_BUSY:
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    case STT_START_NOT_CONFIGURED:
+        return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
+    case STT_START_MEMORY:
+    default:
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     char json[96];
@@ -2110,7 +2347,8 @@ bool portal_pipeline_busy(void)
 {
     if (s_record_lock == NULL) return false;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    const bool busy = s_record_worker_busy ||
+    const bool busy = s_portal_exclusive || s_record_worker_busy ||
+                      s_status_readers != 0U ||
                       s_record.state == STT_RECORD_CAPTURING ||
                       s_record.state == STT_RECORD_TRANSCRIBING ||
                       s_pipeline.state == PIPELINE_LLM ||
@@ -2305,11 +2543,11 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
 
 #define TTS_PLAY_MAX_BYTES (8U * 1024U * 1024U)
 #define TTS_PLAY_RX_CHUNK 4096U
-#define TTS_PLAY_RAW_RING_BYTES 98304U
-/* Start playback only once the ring is effectively full (~1.0 s of 48 kHz mono
- * S16 source audio), so client start-up/slow start and a later retransmit
- * stall are both absorbed before the DMA is enabled. */
-#define TTS_PLAY_PRIME_BYTES (TTS_PLAY_RAW_RING_BYTES - TTS_PLAY_RX_CHUNK)
+#define TTS_PLAY_PREFERRED_RING_BYTES 98304U
+#define TTS_PLAY_MIN_RING_BYTES 32768U
+/* Leave room for the 4 KiB RX chunk, 5 KiB decode stack and allocator/HTTP
+ * overhead when choosing a ring that fits the current largest free block. */
+#define TTS_PLAY_HEAP_RESERVE_BYTES 8192U
 #define TTS_PLAY_TASK_STACK 5120U
 
 typedef struct {
@@ -2321,6 +2559,7 @@ typedef struct {
     ykv_wav_stream_t stream;
     uint8_t *decode;
     uint32_t total;
+    size_t ring_capacity;
     hw_playback_t playback;
     StreamBufferHandle_t ring;
     SemaphoreHandle_t done;
@@ -2356,8 +2595,14 @@ static void tts_play_decode_task(void *argument)
     tts_play_ctx_t *ctx = (tts_play_ctx_t *)argument;
     uint8_t raw[2048];
     uint32_t consumed = 0U;
-    const size_t prime = ctx->total < TTS_PLAY_PRIME_BYTES
-                             ? (size_t)ctx->total : TTS_PLAY_PRIME_BYTES;
+    /* Start playback only once the ring is effectively full, so client
+     * start-up/slow start and a later retransmit stall are both absorbed
+     * before the DMA is enabled. The ring falls back to a smaller bound when
+     * earlier TLS/pipeline work has fragmented the largest free block. */
+    const size_t prime_limit = ctx->ring_capacity > TTS_PLAY_RX_CHUNK
+        ? ctx->ring_capacity - TTS_PLAY_RX_CHUNK : ctx->ring_capacity;
+    const size_t prime = (size_t)ctx->total < prime_limit
+                             ? (size_t)ctx->total : prime_limit;
     while (!ctx->stop && xStreamBufferBytesAvailable(ctx->ring) < prime) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -2656,7 +2901,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     }
     /* Manual playback owns audio and excludes turns, WakeNet and concurrent
      * portal backup/restore for the whole transfer/playback. */
-    if (!turn_exclusive_acquire()) {
+    if (!portal_exclusive_begin()) {
         return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
     }
     uint8_t *rx = (uint8_t *)malloc(TTS_PLAY_RX_CHUNK);
@@ -2666,7 +2911,23 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     ctx.total = (uint32_t)request->content_len;
     ctx.playback.error = ESP_OK;
     ctx.stream_ok = true;
-    ctx.ring = xStreamBufferCreate(TTS_PLAY_RAW_RING_BYTES, 1U);
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
+                                                            MALLOC_CAP_8BIT);
+    size_t ring_target = largest > TTS_PLAY_HEAP_RESERVE_BYTES
+        ? largest - TTS_PLAY_HEAP_RESERVE_BYTES : 0U;
+    if (ring_target > TTS_PLAY_PREFERRED_RING_BYTES) {
+        ring_target = TTS_PLAY_PREFERRED_RING_BYTES;
+    }
+    static const size_t ring_sizes[] = { 98304U, 65536U, 49152U, 32768U };
+    ctx.ring_capacity = 0U;
+    for (size_t i = 0U; i < sizeof(ring_sizes) / sizeof(ring_sizes[0]); ++i) {
+        if (ring_sizes[i] <= ring_target && ring_sizes[i] >= TTS_PLAY_MIN_RING_BYTES) {
+            ctx.ring_capacity = ring_sizes[i];
+            break;
+        }
+    }
+    ctx.ring = ctx.ring_capacity >= TTS_PLAY_MIN_RING_BYTES
+        ? xStreamBufferCreate(ctx.ring_capacity, 1U) : NULL;
     ctx.done = xSemaphoreCreateBinary();
     if (rx == NULL || ctx.decode == NULL || ctx.ring == NULL || ctx.done == NULL ||
         !ykv_wav_stream_init(&ctx.stream, ctx.total, ctx.decode,
@@ -2674,7 +2935,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         free(rx); free(ctx.decode);
         if (ctx.ring != NULL) vStreamBufferDelete(ctx.ring);
         if (ctx.done != NULL) vSemaphoreDelete(ctx.done);
-        turn_exclusive_release();
+        portal_exclusive_release();
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     /* Real-time pacer: preempts the HTTP worker while PCM is ready, then blocks
@@ -2684,7 +2945,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         free(rx); free(ctx.decode);
         vStreamBufferDelete(ctx.ring);
         vSemaphoreDelete(ctx.done);
-        turn_exclusive_release();
+        portal_exclusive_release();
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     wake_set_enabled(false);
@@ -2727,7 +2988,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     vSemaphoreDelete(ctx.done);
     free(rx);
     free(ctx.decode);
-    turn_exclusive_release();
+    portal_exclusive_release();
     if (ctx.playback.error != ESP_OK) {
         return send_json(request, "500 Internal Server Error", "{\"error\":\"audio_failed\"}");
     }
@@ -2796,8 +3057,10 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         return ESP_ERR_NO_MEM;
     }
     memcpy(s_config, initial, sizeof(*s_config));
+    s_allow_insecure = s_config->network.allow_insecure_http;
     s_callbacks = *callbacks;
     s_generation = initial_generation;
+    stt_test_ready_refresh(s_allow_insecure);
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
     configuration.max_uri_handlers = 30U;
     /* Reserve lwIP sockets for the LLM/TTS outbound HTTP clients; the default

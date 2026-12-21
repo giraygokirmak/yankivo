@@ -1,6 +1,6 @@
 # Product Phase1 runtime: Wi-Fi (STA + fallback AP), NVS, mDNS, plain-HTTP portal,
 # direct OpenAI-compatible STT/LLM/TTS over HTTP on a trusted LAN, WakeNet9s
-# "Hi, ESP" wake word, and bounded play of a WAV response on the MAX98357A.
+# "Hi, Jason" wake word, and bounded play of a WAV response on the MAX98357A.
 # HTTPS upstream verifies server certificates with the ESP x509 CA bundle.
 # Plain HTTP is opt-in per installation; the portal itself is trusted-LAN HTTP.
 CONFIG_IDF_TARGET="esp32"
@@ -76,9 +76,10 @@ CONFIG_MDNS_MULTIPLE_INSTANCE=n
 CONFIG_MDNS_PREDEF_NETIF_STA=y
 CONFIG_MDNS_PREDEF_NETIF_AP=n
 
-# WakeNet model selection: wn9s_hiesp is the only "Hi, ESP" variant available
-# on plain ESP32 (full WakeNet9 is gated to S3/P4/S31 upstream).
-CONFIG_SR_WN_WN9S_HIESP=y
+# WakeNet model selection: wn9s_hijason is the ESP-SR WakeNet9s "Hi, Jason"
+# variant available on plain ESP32 without PSRAM (full WakeNet9 is gated to
+# S3/P4/S31 upstream). It fits the same 128 KiB model partition as wn9s_hiesp.
+CONFIG_SR_WN_WN9S_HIJASON=y
 
 # Fit the fixed 1 MiB factory partition: the common Mozilla CA subset keeps
 # ~99% coverage (same esp_crt_bundle_attach path, still mandatory validation)

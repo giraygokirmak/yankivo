@@ -69,7 +69,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
 <fieldset id="stt-test" hidden disabled><legend>STT test paneli (OpenAI uyumlu /v1)</legend>
-<p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonu 16 kHz mono olarak kaydedilir ve kayıt cihazda biriktirilmeden, alınırken sağlayıcıya akıtılır. Konuşma başladıktan sonra ayarlanan süre kadar sessizlik (varsayılan 0,6 saniye) kaydı kendiliğinden bitirir; konuşma hiç başlamazsa 6 saniye sonra vazgeçilir, üst sınır 30 saniyedir. Düğmeye tekrar basmak kaydı hemen durdurup gönderir.</p>
+<p class="muted">Tarayıcı mikrofonundan alınan kayıt 16 kHz mono 16-bit WAV’a çevrilip cihaz üzerinden <code>/audio/transcriptions</code> adresine gönderilir. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz. Tarayıcı mikrofonu yalnızca HTTPS veya localhost bağlamında açılabilir. Cihaz düğmesi HTTPS gerektirmez: Voice HAT’in 0 numaralı mikrofonu 16 kHz mono olarak kaydedilir ve kayıt cihazda biriktirilmeden, alınırken sağlayıcıya akıtılır. Wi-Fi bağlantısı ve saat eşitlemesi hazır olduğunda “Hi, Jason” uyanma ifadesi de aynı cihaz kaydını başlatır. Konuşma başladıktan sonra ayarlanan süre kadar sessizlik (varsayılan 0,6 saniye) kaydı kendiliğinden bitirir; konuşma hiç başlamazsa 6 saniye sonra vazgeçilir, üst sınır 30 saniyedir. Düğmeye tekrar basmak kaydı hemen durdurup gönderir.</p>
 <label for="surl">Temel URL</label><input form="settings" id="surl" placeholder="https://sağlayıcı.example/v1">
 <label for="smodel">Model</label><input form="settings" id="smodel" autocomplete="off">
 <label for="sauth">Tam Authorization başlık satırı</label><input form="settings" id="sauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
@@ -112,7 +112,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 </dl>
 </fieldset>
 <p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası normal ayar görünümlerinden geri okunmaz; yalnızca bu sayfadaki açık “Yedeği indir” düğmesi düz metin yedek dosyası üretir. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
-<p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. DSP/FIR, VAD, AEC ve session/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, ESP” kabulü anlamına gelmez.</p>
+<p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. DSP/FIR, VAD, AEC ve session/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli (“Hi, Jason”) ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, Jason” kabulü anlamına gelmez.</p>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -803,6 +803,7 @@ $('stt-record').addEventListener('click',async()=>{
 });
 load().then(()=>{loadLlmTest();loadTtsTest();loadSttTest();});
 sttDevPoll();
+setInterval(()=>{if(sttDevState==='idle'&&!sttDevTimer&&!document.hidden)sttDevPoll();},2000);
 setInterval(()=>loadDiagnostics(true),2000);
 </script>
 </html>

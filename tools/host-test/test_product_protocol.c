@@ -1,5 +1,6 @@
 #include "json_protocol.h"
 #include "thinking_loop.h"
+#include "wake_tone.h"
 #include "wav.h"
 
 #include <stdio.h>
@@ -847,6 +848,84 @@ static void test_wav_stream_unknown_size(void)
     CHECK(!ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
 }
 
+static void test_wake_tone_render(void)
+{
+    /* The wake cue is a fixed 120 ms flash-resident 48 kHz mono S16 chime,
+     * emitted as twelve 10 ms stereo 32-bit I2S blocks. */
+    CHECK(YKV_WAKE_TONE_RATE == 48000U);
+    CHECK(YKV_WAKE_TONE_BLOCK_FRAMES == 480U);
+    CHECK(YKV_WAKE_TONE_BLOCKS == 12U);
+    CHECK(YKV_WAKE_TONE_BLOCK_OUTPUT_BYTES == 3840U);
+    CHECK(ykv_wake_tone_pcm_frames ==
+          (size_t)YKV_WAKE_TONE_BLOCKS * YKV_WAKE_TONE_BLOCK_FRAMES);
+    CHECK(ykv_wake_tone_pcm[0] == 0);
+    CHECK(ykv_wake_tone_pcm[ykv_wake_tone_pcm_frames - 1U] == 0);
+    int peak = 0;
+    bool non_silent = false;
+    for (size_t i = 0U; i < ykv_wake_tone_pcm_frames; ++i) {
+        const int value = ykv_wake_tone_pcm[i];
+        const int magnitude = value < 0 ? -value : value;
+        if (magnitude > peak) peak = magnitude;
+        if (value != 0) non_silent = true;
+    }
+    CHECK(non_silent);
+    CHECK(peak > 8000 && peak < 12000);
+
+    /* Each S16 sample is placed in the two most-significant bytes of both
+     * 32-bit lanes, matching the Voice HAT playback format. */
+    const int16_t source[YKV_WAKE_TONE_BLOCK_FRAMES] = {
+        [0] = (int16_t)0x1234, [1] = (int16_t)0x8001,
+        [YKV_WAKE_TONE_BLOCK_FRAMES - 1U] = (int16_t)-2,
+    };
+    uint8_t block[YKV_WAKE_TONE_BLOCK_OUTPUT_BYTES];
+    CHECK(ykv_wake_tone_render_block(source, YKV_WAKE_TONE_BLOCK_FRAMES, 0U,
+                                     block, sizeof(block)) == sizeof(block));
+    for (size_t i = 0U; i < YKV_WAKE_TONE_BLOCK_FRAMES; ++i) {
+        const uint16_t bits = (uint16_t)source[i];
+        for (unsigned channel = 0U; channel < 2U; ++channel) {
+            const size_t offset = (i * 2U + channel) * 4U;
+            if (block[offset] != 0U || block[offset + 1U] != 0U ||
+                block[offset + 2U] != (uint8_t)bits ||
+                block[offset + 3U] != (uint8_t)(bits >> 8)) {
+                CHECK(false);
+            }
+        }
+    }
+
+    /* Real data renders all twelve full blocks consecutively, with the last
+     * source frame landing in the final block. */
+    size_t rendered_total = 0U;
+    for (size_t frame = 0U; frame < ykv_wake_tone_pcm_frames;
+         frame += YKV_WAKE_TONE_BLOCK_FRAMES) {
+        const size_t rendered = ykv_wake_tone_render_block(
+            ykv_wake_tone_pcm, ykv_wake_tone_pcm_frames, frame, block,
+            sizeof(block));
+        CHECK(rendered == sizeof(block));
+        rendered_total += rendered;
+        const int16_t last = (int16_t)((uint16_t)block[sizeof(block) - 6U] |
+                                       ((uint16_t)block[sizeof(block) - 5U] << 8));
+        CHECK(last == ykv_wake_tone_pcm[frame + YKV_WAKE_TONE_BLOCK_FRAMES - 1U]);
+    }
+    CHECK(rendered_total ==
+          (size_t)YKV_WAKE_TONE_BLOCKS * YKV_WAKE_TONE_BLOCK_OUTPUT_BYTES);
+
+    /* Invalid pointers, short buffers, a partial final block and out-of-range
+     * starts fail without producing an I2S block. */
+    CHECK(ykv_wake_tone_render_block(NULL, YKV_WAKE_TONE_BLOCK_FRAMES, 0U,
+                                     block, sizeof(block)) == 0U);
+    CHECK(ykv_wake_tone_render_block(source, YKV_WAKE_TONE_BLOCK_FRAMES, 0U,
+                                     NULL, sizeof(block)) == 0U);
+    CHECK(ykv_wake_tone_render_block(source, YKV_WAKE_TONE_BLOCK_FRAMES, 0U,
+                                     block, sizeof(block) - 1U) == 0U);
+    CHECK(ykv_wake_tone_render_block(source, YKV_WAKE_TONE_BLOCK_FRAMES - 1U,
+                                     0U, block, sizeof(block)) == 0U);
+    CHECK(ykv_wake_tone_render_block(source, YKV_WAKE_TONE_BLOCK_FRAMES,
+                                     1U, block, sizeof(block)) == 0U);
+    CHECK(ykv_wake_tone_render_block(source, YKV_WAKE_TONE_BLOCK_FRAMES,
+                                     YKV_WAKE_TONE_BLOCK_FRAMES, block,
+                                     sizeof(block)) == 0U);
+}
+
 static void test_thinking_loop_render(void)
 {
     /* Gain ramp is silent at frame 0 and reaches unity at the fade length. */
@@ -975,6 +1054,7 @@ static void test_thinking_loop_render(void)
 
 int main(void)
 {
+    test_wake_tone_render();
     test_thinking_loop_render();
     test_wav_round_trip();
     test_wav_rejection();

@@ -98,6 +98,10 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
 esp_err_t audio_playback_start(void);
 esp_err_t audio_playback_write(const uint8_t *data, size_t length);
 esp_err_t audio_playback_finish(void);
+/* Short Voice HAT acknowledgement tone played after a wake-word detection
+ * before the STT capture starts. Uses the normal playback path so the
+ * amplifier is enabled only while the tone is actually being emitted. */
+esp_err_t audio_play_wake_tone(void);
 
 bool audio_is_ready(void);
 bool audio_is_tx_enabled(void);

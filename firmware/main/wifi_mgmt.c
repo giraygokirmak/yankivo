@@ -21,6 +21,10 @@
 
 static volatile bool s_sta_connected;
 static volatile bool s_ap_active;
+/* sntp_get_sync_status() is one-shot: reading COMPLETED resets it. Latch the
+ * first completed SNTP sync so repeated prerequisite checks in the main loop,
+ * wake task and turn path do not consume the status and then see "not synced". */
+static volatile bool s_time_synchronized;
 static bool s_mdns_started;
 static bool s_has_target;
 static char s_sta_ip_text[16];
@@ -269,8 +273,12 @@ bool wifi_mgmt_sta_connected(void)
 
 bool wifi_mgmt_time_synchronized(void)
 {
-    return s_sta_connected && time(NULL) >= (time_t)1767225600 &&
-           sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
+    if (!s_sta_connected) return false;
+    if (!s_time_synchronized &&
+        sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
+        s_time_synchronized = true;
+    }
+    return s_time_synchronized && time(NULL) >= (time_t)1767225600;
 }
 
 bool wifi_mgmt_ap_active(void)

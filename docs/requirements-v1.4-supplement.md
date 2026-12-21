@@ -68,11 +68,31 @@ Historical test requirements and evidence are not rewritten into passes.
 
 ## Wake word and acceptance state
 
-- Plain ESP32 uses ready ESP-SR WakeNet9s **`wn9s_hiesp`, phrase “Hi, ESP”**, not S3/P4-gated
-  `wn9_hiesp`. AEC/NS/VAD/AGC are off, wake detection only and mono interleaved PCM.
-- 48 kHz/10 ms RX blocks provide PCM for a tiny queue feeding AFE with its actual
-  `get_feed_chunksize()`, not an assumed 512. Wake fetch runs in its own bounded task. Requests
-  cannot start during upstream processing, playback or STA loss.
+- Plain ESP32 uses ready ESP-SR WakeNet9s **`wn9s_hijason`, phrase “Hi, Jason”**, not S3/P4-gated
+  WakeNet9 models. AEC/NS/VAD/AGC are off, wake detection only and mono interleaved PCM.
+- **Implementation update (2026-12-21):** WakeNet9s “Hi, Jason” detection starts the same device
+  recording flow as the STT panel Voice HAT record button (`/api/stt-test/record/start`) when
+  `wifi_ready` and audio are available even if the product `appcfg` is incomplete (`complete:false`).
+  The existing STT → LLM → TTS → Voice HAT chain then runs unchanged. Continuous listening runs
+  only while the STA is connected, SNTP time is synchronized, no turn/wake recording/chain/manual
+  playback/backup-restore is active, and a valid `stttest` record is stored; it is disabled during
+  those operations and re-enabled when idle. Host/build evidence does not establish acoustic
+  wake-word or microphone acceptance; physical detection remains a device test.
+- **Wake acknowledgement cue (2026-12-21):** an accepted wake-triggered (`from_wake=true`)
+  recording plays a fixed 120 ms, 48 kHz mono S16 chime (flash-resident 5,760-frame PCM rendered
+  in integer-only 10 ms stereo S32 blocks) through the regular playback session after recording
+  resources exist and before STT capture opens the microphone. The cue is serialized with capture
+  and stays silent for panel record starts (`from_wake=false`), rejected/busy starts and manual
+  playback. Host unit tests cover the renderer/block layout; device UART/HTTP runs verified the
+  ordering (`TTS-PLAY` → `WAKE-TONE: blocks=12 ... result=0` → `STT-REC` → `THINK` → `PIPE: done`)
+  and absence of the cue on panel starts.
+- 48 kHz/10 ms RX blocks provide 16 kHz mono PCM. Because this plain ESP32 has no PSRAM and the
+  ESP-SR AFE path allocates a PSRAM-only ring buffer, the wake task drives WakeNet9s directly
+  from the Voice HAT capture callback: it accumulates 160-sample blocks into the model's runtime
+  512-sample chunk and keeps the remainder across chunks. The model is created only while
+  listening is eligible and destroyed synchronously on disable or detection before the shared
+  portal STT recording starts. Requests cannot start during upstream processing, playback,
+  backup/restore, configuration writes or STA loss.
 - Host GCC/CTest and compiler builds validate software structure and mocked parsing only. Firmware
   `idf.py build` proves compilation/link/partition feasibility, not a provider, NVS power cut,
   Wi-Fi, speaker acoustic, microphone intelligibility or wake-detection acceptance test.

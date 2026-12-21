@@ -143,11 +143,30 @@ void app_main(void)
         .trigger_turn = turn_request,
         .scan = wifi_mgmt_scan,
     };
-    result = portal_server_start(g_config, g_generation, &callbacks);
-    if (result == ESP_OK && complete && audio_result == ESP_OK) {
+    const esp_err_t portal_result = portal_server_start(g_config, g_generation, &callbacks);
+    result = portal_result;
+    if (portal_result == ESP_OK && complete && audio_result == ESP_OK) {
         result = turn_init(g_config);
     }
-    if (result == ESP_OK && complete && audio_result == ESP_OK) result = wake_init();
+    /* WakeNet only needs portal, Wi-Fi readiness, audio and a valid stttest
+     * record; the product turn remains gated on complete appcfg. A product
+     * turn init failure must not take down the shared portal STT wake path. */
+    bool wake_started = false;
+    if (portal_result == ESP_OK && wifi_ready && audio_result == ESP_OK) {
+        uart_bridge_logf("Wake init heap before: free=%lu largest=%lu",
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        const esp_err_t wake_result = wake_init();
+        uart_bridge_logf("Wake init heap after: free=%lu largest=%lu result=%ld",
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                         (long)wake_result);
+        if (wake_result == ESP_OK) {
+            wake_started = true;
+        } else if (result == ESP_OK) {
+            result = wake_result;
+        }
+    }
     if (result != ESP_OK) {
         uart_bridge_logf("Product startup failed: %ld", (long)result);
         (void)board_set_amplifier(false);
@@ -184,10 +203,15 @@ void app_main(void)
                                  attempt_error != NULL ? attempt_error : "store");
             }
         }
-        if (complete && result == ESP_OK && audio_result == ESP_OK) {
-            /* This resumes an idle listener after Wi-Fi/time acquisition. Idle
-             * is idempotent, so it does not reset AFE or mutate its buffers. */
+        if (wake_started && wifi_ready && audio_result == ESP_OK) {
+            /* This resumes an idle listener after Wi-Fi/time acquisition and
+             * keeps it off while a recording, chain, playback, backup/restore
+             * or configuration write owns the portal/audio state. Idle is
+             * idempotent; the wake task creates/destroys its direct WakeNet
+             * model only across an eligible listening session. */
             wake_set_enabled(!turn_is_busy() && !portal_pipeline_busy() &&
+                             portal_wake_allowed() &&
+                             wifi_mgmt_sta_connected() &&
                              wifi_mgmt_time_synchronized());
         }
         const int64_t now = esp_timer_get_time();
