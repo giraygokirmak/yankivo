@@ -121,13 +121,17 @@ historical increment, not the final device status.
   partition is erased by factory reset; GET returns header names only, never values; an empty
   header value on POST retains the stored secret). The
   shared test-panel record also carries `language` (default `tr`), `silence_ms` (600 ms default,
-  300–2000 ms), and `followup_ms` (new records default 8000 ms; stored/backup legacy records
-  without that field default to 0, disabled). After successful completion and physical teardown of
-  TTS playback, the microphone opens immediately for a follow-up turn without another wake phrase
-  or chime. `followup_ms` is the total speech-observation window **after TTS completion**, not a
-  delayed-start offset; microphone warm-up is included in this duration. If the user speaks, the
-  recording goes through STT/LLM/TTS and each successful playback opens the same next-turn window
-  again. A silent timeout closes the session locally without an STT request.
+  300–2000 ms). There is no separate follow-up timeout parameter, panel field or disabled mode.
+  Immediately after successful physical Voice HAT TTS teardown, the microphone opens for a
+  follow-up without another wake phrase or chime. Initial and recurring no-speech turns share
+  `STT_RECORD_NO_SPEECH_MS=6000`, inclusive of warm-up. If the user speaks, the recording goes
+  through STT/LLM/TTS and every successful playback opens the same next-turn window again;
+  no speech for those 6 s closes the session locally without an STT request. While a follow-up
+  waits for speech, the upload worker keeps a bounded 1152 ms pre-roll of leading PCM plus any
+  unconfirmed active speech blocks, discarding older leading silence from the 40 KiB ring; after
+  speech is accepted nothing is trimmed and the provider receives the complete recording. The
+  removed old timeout, if present in one previous NVS/backup import, is discarded without changing
+  any other stored setting or the outer appcfg schema. New panel POST rejects that field.
   Speech then ends after the separate `silence_ms` window and retains the original maximum capture
   duration. The tested physical acceptance is recorded below; host tests alone cannot prove this
   multi-turn device behavior.
@@ -357,7 +361,7 @@ implemented and no direct LED observation is claimed.
   full-layout flashed over COM7. Limits: host 1 kHz WAV stimulus, no acoustic/listening result
   (ACOUSTIC **NOT EXECUTED**), STT plain HTTP, no soak.
 
-- Configured multi-turn physical acceptance (2026-12-25): after successful Voice HAT TTS
+- Superseded separate-timeout increment (2026-12-25): after successful Voice HAT TTS
   teardown, playback/task handoff took 5 ms and the first captured PCM arrived after 36 ms.
   The API-stimulated first question was followed by two automatic firmware handoffs, producing
   three physical-speaker questions and three completed STT -> LLM -> TTS answers. All captures
@@ -373,11 +377,62 @@ implemented and no direct LED observation is claimed.
   `yankivo.bin` is 976208 bytes (`0xee550`, 40% app slot free), SHA-256
   `C6CD6CE90CEFAB0DB55236BE52E576D8039E246C95A5F8608D6CFEFCCB7E8ED0`.
   It was app-only flashed at `0x10000` with `Hash of data verified`; **NVS was not erased**.
-  Live settings remained `followup_ms=600`, `silence_ms=1000`. Acceptance used the
+  Live end-silence was 1000 ms; the former optional follow-up window was 600 ms. Acceptance used
   configured real providers while the laptop speakers/microphone supplied/witnessed physical
   audio; upstream transcripts are intentionally not copied here. This proves the recurring
   configured sequence and close/restart paths, not an arbitrary-length soak or a new end-user
-  product acceptance. The earlier operator product acceptance and plaintext-NVS risk boundary
-  remain unchanged.
+  product acceptance. That result is withdrawn as broad human-use acceptance: playback teardown
+  correctly consumed 5 ms and first audio arrived at 36 ms, but the 600 ms observation window
+  expired before a human-scale reply. A controlled 1000 ms post-playback delay was measured at
+  `ms=600 speech=0 peak=22 level_max=14 noise=3 ended=2`, no second answer, local close. That
+  separate-timeout image is superseded by the shared-6000 ms acceptance below. Earlier operator
+  product acceptance and plaintext-NVS risk boundary remain unchanged.
+
+- Shared 6000 ms follow-up acceptance (2026-12-25): after app-only flash of the rewritten
+  shared-timeout image, API config still reported `configured=true`, `silence_ms=1000`, no
+  `followup_ms` output property, and `idle` with NVS preserved (the old stored field was tolerated
+  only during stored import). With configured real providers and laptop speaker/microphone
+  physical audio, a first API-stimulated utterance and three automatic follow-ups were each
+  delivered **1000 ms after the successful `PIPE: done` playback-completion log**; all four
+  captures had `speech=1`, HTTP 200 STT, `dropped=0`, and exact captured/uploaded PCM equality:
+  91200, 110144, 134720 and 109760 bytes. Handoffs consumed 5 ms and first captured PCM arrived
+  at 36 ms. A fifth silent follow-up closed locally at exactly `ms=6000 speech=0 dropped=0
+  ended=2` with no fifth STT upload (`captures=5 uploads=4`), then `FOLLOWUP: closed without
+  speech` restored WakeNet. The bounded pre-roll retained 37184 bytes of leading silent PCM while
+  preserving the full 6000 ms observation window (`captured` reports retained PCM, `ms` reports
+  elapsed capture). Separate controls: silent 6000 ms close accepted a fresh
+  `POST /api/stt-test/record/start` (202) after returning to `idle`; Stop during a live delayed
+  follow-up upload (202) closed locally with `FOLLOWUP: closed without speech`, produced no second
+  LLM/TTS answer (`playback_count=1`), restored WakeNet, and accepted a fresh start (202).
+  Earlier physical iterations of this new image were rejected, not counted as acceptance: the
+  first exposed a full-ring `dropped=472` silent-window overflow, and the next exposed leading-PCM
+  trimming before speech confirmation. The bounded pre-roll plus pending-active-block guard and
+  retained-PCM `captured` accounting fixed both; the final passing run is the one recorded above.
+  Host suite is **12/12 PASS** (host-only, unsanitized; includes narrow legacy
+  `followup_ms` import/rollback and bounded pre-roll trim checks); embedded portal JavaScript
+  passed syntax checking. `yankivo.bin` is 976192 bytes (`0xee540`, 40% app slot free), SHA-256
+  `E6FFC214C18B86CDCD043E81F8D0DD2047564E2C09F96E76554D35CC283C265E`, app-only flashed at
+  `0x10000` with `Hash of data verified`; **NVS was not erased**. This is a controlled physical
+  regression, not a claim of arbitrary-length soak or broad end-user product acceptance. Earlier
+  operator product acceptance and plaintext-NVS risk boundary remain unchanged.
+
+- **12-turn physical follow-up regression (2026-12-25, same `E6FFC214...283C265E` image):**
+  one API-stimulated first turn plus 11 automatic follow-ups completed **12/12 answers**, each
+  delivered 1000 ms after the successful `PIPE: done` log while alternating continuous-speech
+  WAV stimuli (1650 ms and 2340 ms; no internal pause). All 12 captures had `speech=1`, `ended=1`,
+  `dropped=0`, HTTP 200 STT, and exact `captured == uploaded pcm` (108480–142464 bytes; total
+  1468224 bytes). **No turn ended early:** capture close occurred 610–1140 ms after the speaker
+  write finished in every turn (short-WAV captures 3390–3740 ms, mean 3515 ms; long-WAV captures
+  3950–4510 ms, mean 4165 ms). Each handoff logged 5 ms / first PCM 36 ms; next stimulus started
+  1000–1032 ms after `PIPE: done`; all 24 playback-finish lines (including thinking audio) had
+  `dma_ovf=0 result=0` (answer playback 1.24–9.28 s; one 98.7 s `THINK` interval affected answer
+  latency only). The final silent
+  follow-up window closed locally at exactly `ms=6000 speech=0 dropped=0 ended=2` with no 13th
+  STT upload (`captures=13 uploads=12`). Device returned to `idle`; config remained
+  `configured=true`, `silence_ms=1000`, with no `followup_ms` field. Full detail and the
+  rejected-iteration record are in
+  [the shared 6000 ms report](../docs/shared-followup-6000ms-report.md). Scope limit: the first
+  turn was API-triggered rather than wake-word-triggered; wake/chime source was unchanged and its
+  original operator acceptance remains, but wake/chime detection was not re-tested here.
 
 Network credentials and secrets must not be written into source files or Git history.

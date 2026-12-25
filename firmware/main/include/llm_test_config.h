@@ -45,21 +45,6 @@ extern "C" {
 #define YKV_LLM_TEST_SILENCE_MIN_MS 300U
 #define YKV_LLM_TEST_SILENCE_MAX_MS 2000U
 #define YKV_LLM_TEST_SILENCE_DEFAULT_MS 600U
-/* Immediately after successful Voice HAT TTS teardown, listen for a new speech
- * turn without another wake word. followup_ms is the total observation window
- * including microphone warm-up, not a delayed-start offset nor a delay after
- * VAD settles. Zero disables multi-turn. Once speech starts, capture closes
- * after the separate silence_ms period, with the existing max capture bound.
- * New records default to 8 s (the established Continued Conversation baseline).
- * Older stored/backup records without this field retain legacy single-turn
- * behavior. Google documents approximately 8 s on one Continued Conversation
- * surface and up to 15 s on another.
- * https://support.google.com/assistant/answer/9249169?hl=en
- * https://support.google.com/googlenest/answer/7553572 */
-#define YKV_LLM_TEST_FOLLOWUP_MIN_MS 0U
-#define YKV_LLM_TEST_FOLLOWUP_MAX_MS 15000U
-#define YKV_LLM_TEST_FOLLOWUP_DEFAULT_MS 8000U
-#define YKV_LLM_TEST_FOLLOWUP_LEGACY_MS 0U
 /* NVS storage budget. partitions.csv gives the dedicated `nvs_test`
  * partition 0x40000 = 256 KiB = sixty-four 4 KiB pages. `llmtest`, `ttstest`
  * and `stttest` share that partition; NVS writes a replacement blob version
@@ -112,7 +97,6 @@ typedef struct {
     size_t system_prompt_length;
     uint16_t timeout_s;
     uint16_t silence_ms;
-    uint16_t followup_ms;
     size_t header_count;
     ykv_llm_test_header_t headers[YKV_LLM_TEST_MAX_HEADERS];
     size_t extra_count;
@@ -150,9 +134,6 @@ bool ykv_llm_test_set_system_prompt(ykv_llm_test_config_t *config,
  * is inside the accepted range, otherwise the default. */
 uint16_t ykv_llm_test_silence_ms(const ykv_llm_test_config_t *config);
 
-/* Effective post-playback beginning-of-speech window; invalid stored values
- * fail-safe to the new default, while JSON input strictly enforces 0..15000. */
-uint16_t ykv_llm_test_followup_ms(const ykv_llm_test_config_t *config);
 
 /* allow_insecure_http is a legacy compatibility parameter and is ignored:
  * the validator accepts both http:// and https:// for exact /v1 base URLs. */

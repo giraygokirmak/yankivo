@@ -153,10 +153,26 @@ endif()
 target_link_libraries(test_llm_test_config PRIVATE app_config_host)
 add_test(NAME llm_test_config COMMAND test_llm_test_config)
 
-# Follow-up timing configuration, legacy/partial-save semantics and backup
-# round-trip. This target does not execute device capture or audio playback.
+# Extract the production speech callback verbatim. The tiny host ring and timer
+# stubs exercise both initial/follow-up modes at the actual 6 s boundary; the
+# extractor also enforces real playback-finish-before-DONE source sequencing.
+set(FOLLOWUP_EXTRACTOR "${TEST_SOURCE_DIR}/extract_followup_timing.py")
+set(FOLLOWUP_PORTAL_SOURCE "${FROZEN_FIRMWARE_DIR}/portal_server.c")
+set(FOLLOWUP_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/followup_timing.inc")
+if(NOT EXISTS "${FOLLOWUP_EXTRACTOR}")
+    message(FATAL_ERROR "Follow-up production extractor is missing")
+endif()
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_custom_command(
+    OUTPUT "${FOLLOWUP_GENERATED}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${FOLLOWUP_EXTRACTOR}"
+            "${FOLLOWUP_PORTAL_SOURCE}" "${FOLLOWUP_GENERATED}"
+    DEPENDS "${FOLLOWUP_PORTAL_SOURCE}" "${FOLLOWUP_EXTRACTOR}"
+    VERBATIM
+)
 add_executable(test_llm_test_followup
     "${TEST_SOURCE_DIR}/test_llm_test_followup.c"
+    "${FOLLOWUP_GENERATED}"
     "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
     "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
     "${FROZEN_FIRMWARE_DIR}/text_speech.c"
@@ -165,12 +181,29 @@ add_executable(test_llm_test_followup
     "${UNITY_DIR}/unity.c"
 )
 target_include_directories(test_llm_test_followup PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}"
     "${FROZEN_FIRMWARE_DIR}/include"
     "${IDF_PATH}/components/json/cJSON"
     "${UNITY_DIR}"
 )
+
 ykv_test_options(test_llm_test_followup)
 add_test(NAME llm_test_followup COMMAND test_llm_test_followup)
+
+add_executable(test_llm_test_followup_extra
+    "${TEST_SOURCE_DIR}/test_llm_test_followup_extra.c"
+    "${FROZEN_FIRMWARE_DIR}/llm_test_config.c"
+    "${FROZEN_FIRMWARE_DIR}/json_protocol.c"
+    "${FROZEN_FIRMWARE_DIR}/text_speech.c"
+    "${FROZEN_FIRMWARE_DIR}/app_config.c"
+    "${CJSON_SOURCE}"
+)
+target_include_directories(test_llm_test_followup_extra PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${IDF_PATH}/components/json/cJSON"
+)
+ykv_test_options(test_llm_test_followup_extra)
+add_test(NAME llm_test_followup_extra COMMAND test_llm_test_followup_extra)
 
 add_executable(test_llm_client_bounds
     "${TEST_SOURCE_DIR}/test_llm_client_bounds.c"

@@ -78,8 +78,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="stimeout">Zaman aşımı (s)</label><input form="settings" id="stimeout" class="small" type="number" value="30">
 <label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input form="settings" id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
-<label for="stt-followup">Yanıt sonrası takip dinleme süresi (0…15000 ms; 0 kapalı)</label><input id="stt-followup" class="small" type="number" min="0" max="15000" step="500" value="8000">
-<span class="muted">Başarılı sesli yanıt tamamlandıktan sonra yeni konuşmanın başlaması beklenir; uyanma sözü ve chime tekrarlanmaz. Konuşma başladıktan sonraki kayıt bitişini yukarıdaki sessizlik süresi belirler. Her yeni yanıtta pencere yenilenir.</span>
+<span class="muted">Sesli yanıtın hoparlörden çalınması tamamen bitince mikrofon hemen açılır; uyanma sözü ve chime tekrarlanmaz. Konuşma hiç başlamazsa ilk kayıtla aynı 6 saniyelik sürede oturum yerel olarak kapanır. Konuşma başladıktan sonraki kayıt bitişini yukarıdaki sessizlik süresi belirler; konuşma algılanan her yanıtın ardından dinleme yenilenir.</span>
 <div><strong>Özel başlıklar</strong> <button type="button" id="stt-add-header">Başlık ekle</button></div>
 <div id="stt-headers"></div>
 <span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar ve Authorization reddedilir; Authorization yalnızca yukarıdaki alandan girilir.</span>
@@ -550,7 +549,6 @@ async function loadSttTest(){
   if(stored||!$('slang').value)$('slang').value=text((stored&&c.language)||'tr');
   if(stored||!$('stimeout').value)$('stimeout').value=Number((stored&&c.timeout_s)||30);
   $('stt-silence').value=Number(c.silence_ms||600);
-  $('stt-followup').value=Number(c.followup_ms===undefined||c.followup_ms===null?8000:c.followup_ms);
   sttTestAuth=applyPanelAuth('sconfigured','stt-headers',c.headers);
   fillExtraRows('stt-extras',c.extras);
  }catch(e){$('stt-save-status').textContent='STT ayarları okunamadı: '+e.message;}
@@ -571,7 +569,7 @@ $('stt-save').addEventListener('click',async()=>{
   const r=await fetch('/api/stt-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    base_url:$('surl').value.trim(),model_id:$('smodel').value.trim(),
    language:$('slang').value.trim(),timeout_s:Number($('stimeout').value),headers,
-   silence_ms:Number($('stt-silence').value),followup_ms:Number($('stt-followup').value),extras
+   silence_ms:Number($('stt-silence').value),extras
   })});
   const v=await r.json();
   if(!r.ok)throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);

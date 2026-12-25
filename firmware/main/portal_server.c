@@ -1556,10 +1556,17 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 #define STT_RECORD_MIN_SEND_BYTES 3200U
 #define STT_RECORD_RING_BYTES 40960U
 #define STT_RECORD_RING_WAIT_MS 20U
-/* Talk detection: a block is active above a fixed floor or twice the measured
- * noise floor; speech ends after a silence window configured from the panel
- * (default 600 ms, accepted range 300-2000 ms) and the capture is abandoned
- * after 6 s without any speech. */
+/* While a follow-up waits for speech, keep a bounded pre-roll. The ring can
+ * hold only 1280 ms, so a 6000 ms silent window must trim older leading
+ * silence instead of overflowing (which would count PCM drops). 1152 ms leaves
+ * 128 ms headroom for capture while the upload task is being scheduled and
+ * still retains the usual one-second human pause plus speech onset. */
+#define STT_RECORD_FOLLOWUP_PREROLL_BYTES (STT_RECORD_RING_BYTES - 4096U)
+/* Shared talk-start rule for an initial panel/wake capture and every automatic
+ * follow-up: speech ends after the configurable silence_ms, but a turn with no
+ * speech closes after the same 6 s observation window. It is not a playback
+ * request timeout or a delayed start; audio playback teardown gates each
+ * follow-up. Once accepted speech starts, this timer no longer bounds speech. */
 #define STT_RECORD_LEVEL_FLOOR 130
 #define STT_RECORD_PEAK_LEVEL 1500
 #define STT_RECORD_END_LEVEL 90
@@ -1718,6 +1725,23 @@ static size_t stt_ring_pop(stt_ring_t *ring, uint8_t *destination,
     return take;
 }
 
+/* Discard the oldest bytes above the bounded follow-up pre-roll. Only the
+ * upload task (the ring's sole reader) calls this while capture is waiting
+ * for accepted speech; the capture callback's producer side is unchanged and
+ * never waits. Initial/wake captures and accepted speech are never trimmed. */
+static size_t stt_ring_trim(stt_ring_t *ring, size_t keep)
+{
+    (void)xSemaphoreTake(ring->lock, portMAX_DELAY);
+    size_t discard = 0U;
+    if (ring->used > keep) {
+        discard = ring->used - keep;
+        ring->tail = (ring->tail + discard) % ring->capacity;
+        ring->used = keep;
+    }
+    (void)xSemaphoreGive(ring->lock);
+    return discard;
+}
+
 typedef struct {
     ykv_llm_test_config_t *config;
     bool allow_insecure;
@@ -1731,6 +1755,7 @@ typedef struct {
     volatile bool capture_failed;
     volatile bool local_close;
     volatile unsigned captured;
+    volatile unsigned trimmed;
     volatile unsigned dropped;
     int64_t capture_call_us;
     int64_t first_block_us;
@@ -1738,7 +1763,7 @@ typedef struct {
     unsigned silence_ms;
     unsigned silence_limit_ms;
     unsigned no_speech_limit_ms;
-    unsigned active_blocks;
+    volatile unsigned active_blocks;
     int noise;
     int max_level;
     int peak;
@@ -1931,7 +1956,7 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
     }
     ctx->captured += AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t);
     const unsigned elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
-    s_record.captured = ctx->captured;
+    s_record.captured = ctx->captured - ctx->trimmed;
     s_record.elapsed_ms = elapsed_ms;
     s_record.dropped = ctx->dropped;
     s_record.speech = ctx->speech;
@@ -1968,9 +1993,9 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
             ctx->active_blocks = 0U;
         }
         if (!ctx->speech && elapsed_ms >= ctx->no_speech_limit_ms) {
-            /* followup_ms is the total observation window immediately after
-             * playback, inclusive of microphone warm-up. It is not a startup
-             * delay, an extra post-warmup budget, or a one-turn extension. */
+            /* Both capture modes use STT_RECORD_NO_SPEECH_MS. In a follow-up
+             * this window starts only at actual successful playback teardown;
+             * it is not measured from the TTS request or final HTTP packet. */
             ctx->ended = STT_RECORD_END_NO_SPEECH;
             return false;
         }
@@ -2022,10 +2047,23 @@ static void stt_record_net(void *argument)
      * after that gate is released, so it must not consume a second token.
      * The initial path retains early streaming at 100 ms. A follow-up starts
      * draining as soon as speech is accepted, never merely because PCM exists:
-     * a silent 600 ms observation window makes no provider request. */
+     * a silent 6000 ms observation window makes no provider request. While
+     * waiting, trim only older leading silence beyond the bounded pre-roll so
+     * the ring cannot overflow before speech arrives. */
     while (!ctx->done &&
            (ctx->followup ? !ctx->speech
                           : ctx->captured < STT_RECORD_MIN_SEND_BYTES)) {
+        if (ctx->followup && !ctx->speech) {
+            /* Keep the bounded pre-roll plus every block in the current
+             * unconfirmed active run. Thus 5 active blocks can complete the
+             * unchanged speech gate without losing their onset to trimming. */
+            const unsigned pending = ctx->active_blocks;
+            const size_t keep = STT_RECORD_FOLLOWUP_PREROLL_BYTES +
+                (size_t)(pending > 5U ? 5U : pending) *
+                    AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t);
+            const size_t trimmed = stt_ring_trim(&ctx->ring, keep);
+            if (trimmed != 0U) ctx->trimmed += (unsigned)trimmed;
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     /* A local no-speech/stop close has no provider result. Otherwise keep
@@ -2277,11 +2315,11 @@ static void stt_record_worker(void *argument)
         "STT-REC: ms=%u captured=%u peak=%d level_max=%d noise=%d speech=%u "
         "dropped=%u ended=%d result=%d silence=%u",
         (unsigned)(ctx->captured / STT_RECORD_BYTES_PER_MS),
-        (unsigned)ctx->captured, ctx->peak, ctx->max_level, ctx->noise,
+        (unsigned)(ctx->captured - ctx->trimmed), ctx->peak, ctx->max_level, ctx->noise,
         ctx->speech ? 1U : 0U, (unsigned)ctx->dropped, (int)ctx->ended,
         (int)capture, ctx->silence_limit_ms);
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    s_record.captured = ctx->captured;
+    s_record.captured = ctx->captured - ctx->trimmed;
     s_record.elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
     s_record.dropped = ctx->dropped;
     s_record.speech = ctx->speech;
@@ -2406,18 +2444,12 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
     ctx->followup = followup;
     ctx->noise = STT_RECORD_NOISE_START;
     ctx->silence_limit_ms = ykv_llm_test_silence_ms(config);
-    ctx->no_speech_limit_ms = followup ? ykv_llm_test_followup_ms(config)
-                                      : STT_RECORD_NO_SPEECH_MS;
-    if (followup && ctx->no_speech_limit_ms == 0U) {
-        ykv_llm_test_wipe(config);
-        free(config);
-        vSemaphoreDelete(ctx->start_gate);
-        free(ctx);
-        return STT_START_NOT_CONFIGURED;
-    }
+    /* Initial and recurring turns share one no-speech timeout. No setting from
+     * a previous configuration can disable or shorten the next-turn listener. */
+    ctx->no_speech_limit_ms = STT_RECORD_NO_SPEECH_MS;
     if (followup) {
-        uart_bridge_logf("FOLLOWUP: settings silence=%u window=%u",
-                         ctx->silence_limit_ms, ctx->no_speech_limit_ms);
+        uart_bridge_logf("FOLLOWUP: settings silence=%u window=%u shared_initial=%u",
+                         ctx->silence_limit_ms, ctx->no_speech_limit_ms, 1U);
     }
     /* Reset before task creation, but do not let either new task run until the
      * whole new-turn publication below is complete and start_gate is given. */

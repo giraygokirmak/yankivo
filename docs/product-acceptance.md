@@ -89,6 +89,17 @@ The locked wake model is ESP-SR 2.6.2 `wn9s_hijason`; its source and upstream no
 in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). This record does not claim third-party
 ownership or endorsement by a wake-word brand owner.
 
+## Shared 6000 ms follow-up physical regression
+
+A later controlled physical regression on 2026-12-25 validated the shared 6000 ms
+no-speech follow-up behavior and a 12-turn automatic continuation on the flashed image
+`E6FFC214C18B86CDCD043E81F8D0DD2047564E2C09F96E76554D35CC283C265E`. All 12 answers were
+lossless, no capture ended early, and the following silent window closed locally at 6000 ms
+without an STT request. Full measurements, the host suite result and the rejected-iteration
+record are in [the shared 6000 ms report](shared-followup-6000ms-report.md). That report is a
+separate regression record; it does not alter the end-user acceptance, the plaintext-NVS risk
+boundary or the fact that its first turn was API-triggered rather than wake-word-triggered.
+
 ## One tracked follow-up
 
 **Credentials in NVS remain unencrypted plaintext.** Wi-Fi and service credentials recoverable by
@@ -105,4 +116,5 @@ end-user acceptance.
 This revision records and reconciles the end user's declaration and existing repository/device
 records. It did not rerun the physical tests, flash the device, change firmware, expose credentials
 or generate replacement numeric measurements. Committing this record is not represented as a new
-device test.
+device test. The separate 12-turn follow-up regression linked above was run on the shared-6000 ms
+image and is recorded in its own report; it is not a new end-user acceptance.

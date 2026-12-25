@@ -29,15 +29,16 @@
 > for an accepted wake start, before microphone capture; panel starts, rejected starts and manual
 > playback do not produce it. Capture uses Voice HAT I2S slot 0 and ends on configured silence
 > (`silence_ms`, default 600 ms) or an explicit stop. Completed TTS playback opens a new
-> microphone observation window without another wake phrase or chime: `followup_ms` is its
-> **total** beginning-of-speech timeout (0-15000 ms; 0 disables it; new records default 8000 ms;
-> older stored/backup records without it stay disabled). It is not a delay before listening or
-> added microphone warm-up. Speech then runs the same STT/LLM/TTS chain, and each successful
-> answer renews that window; silence closes locally without an STT request. The STT panel shares
+> microphone observation window without another wake phrase or chime, only after successful
+> physical playback teardown. The first-turn 6000 ms no-speech rule is shared by every
+> subsequent turn; there is no separate adjustable follow-up timeout or disabled legacy mode,
+> and microphone warm-up is included. Speech then runs the same STT/LLM/TTS chain, and each
+> successful answer renews that loop; no speech during those 6 s closes locally without an STT request. The STT panel shares
 > the downstream chain. HTTP is supported for configured service development/LAN use; HTTPS uses
 > certificate validation. No host Python process or custom Yankivo backend is required.
 >
-> See [final physical acceptance](docs/product-acceptance.md) and
+> See [final physical acceptance](docs/product-acceptance.md),
+> [the shared 6000 ms follow-up report](docs/shared-followup-6000ms-report.md) and
 > [the implementation supplement](docs/requirements-v1.4-supplement.md). Detailed older H1 records
 > remain preserved as history.
 
@@ -58,9 +59,9 @@ The name combines the Turkish word "yankı" (echo) with the idea of voice.
 3. Say **“Hi, Jason”**. A short cue confirms an accepted wake; speak the request. Recording ends
    after silence (or with the panel's stop button), then STT → LLM → TTS runs automatically. A
    heartbeat prompt can play while the request is processed. The microphone and wake listener stay
-   disabled throughout response playback. After successful playback, the next capture opens
-   immediately for the configured total `followup_ms` window. Speaking during that window repeats
-   the same chain without another wake/chime; no speech closes the conversation locally. Stop ends
+   disabled throughout response playback. After successful physical playback teardown, the next
+   capture opens immediately. Speaking during the shared 6000 ms no-speech window repeats the
+   same chain without another wake/chime; no speech closes the conversation locally. Stop ends
    the follow-up session; speech capture closes after the separate `silence_ms` when appropriate.
 4. The STT panel's device-record button exercises the same capture and downstream chain without
    speaking the wake phrase. `POST /api/turn` is an additional development trigger for a complete

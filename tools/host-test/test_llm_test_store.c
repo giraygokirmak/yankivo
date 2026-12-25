@@ -69,7 +69,6 @@ static void test_keyed_save_load_and_clear(void)
     make_test_config(&tts, "tts-1", "alloy", NULL);
     make_test_config(&stt, "whisper-1", NULL, "en");
     stt.silence_ms = 450U;
-    stt.followup_ms = 8000U;
     TEST_ASSERT_TRUE(ykv_llm_test_config_valid(&llm, true));
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts, true));
     TEST_ASSERT_TRUE(ykv_stt_test_config_valid(&stt, true));
@@ -107,7 +106,6 @@ static void test_keyed_save_load_and_clear(void)
                                                   &loaded, &error));
     TEST_ASSERT_EQUAL_STRING("en", loaded.language);
     TEST_ASSERT_EQUAL_UINT16(450U, loaded.silence_ms);
-    TEST_ASSERT_EQUAL_UINT16(8000U, loaded.followup_ms);
     ykv_llm_test_wipe(&loaded);
 
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
@@ -385,7 +383,7 @@ static void test_raw_snapshot_restore_never_erases(void)
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, &tts_loaded, NULL));
     TEST_ASSERT_EQUAL_STRING("restored-stt", tts_loaded.model_id);
     TEST_ASSERT_EQUAL_STRING("en", tts_loaded.language);
-    /* Replace the real NVS blob, not a second in-memory JSON variable. */
+    /* An older record without the removed extra timeout remains restorable. */
     const char *legacy_json =
         "{\"schema\":1,\"base_url\":\"https://stt.invalid/v1\","
         "\"model_id\":\"restored-stt\",\"language\":\"en\",\"silence_ms\":450,"
@@ -395,18 +393,14 @@ static void test_raw_snapshot_restore_never_erases(void)
                                       strlen(legacy_json), NULL));
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, &tts_loaded, NULL));
-    TEST_ASSERT_EQUAL_UINT16(YKV_LLM_TEST_FOLLOWUP_LEGACY_MS,
-                             tts_loaded.followup_ms);
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
         ykv_llm_test_store_save_key(YKV_STT_TEST_STORE_KEY, &tts_loaded, NULL));
     char restored_raw[YKV_LLM_TEST_JSON_MAX];
     TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&tts_loaded, restored_raw,
                                               sizeof(restored_raw)));
-    TEST_ASSERT_NOT_NULL(strstr(restored_raw, "\"followup_ms\":0"));
+    TEST_ASSERT_NULL(strstr(restored_raw, "\"followup_ms\""));
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, &tts_loaded, NULL));
-    TEST_ASSERT_EQUAL_UINT16(YKV_LLM_TEST_FOLLOWUP_LEGACY_MS,
-                             tts_loaded.followup_ms);
     ykv_llm_test_wipe(&tts_loaded);
     /* appcfg is untouched by test-key writes/clears. */
     memset(&app_loaded, 0, sizeof(app_loaded));
