@@ -1,18 +1,30 @@
 # Firmware
 
-This directory contains a bounded **H1 diagnostic** image for ESP32-WROOM / NodeMCU-32S,
-plus product modules that are not yet a device-verified runtime. It uses the pinned ESP-IDF
-v5.4.1 toolchain and the pin definitions in [hardware/README.md](../hardware/README.md).
-The diagnostic commands remain passive `STATUS`, 100 ms stop-capture-then-transfer USB
-diagnostic capture, and bounded `TONE 3` / `TONEOFF 3` operations. One audio operation at a
-time is allowed; captured PCM is never physical proof.
+## Current product status
 
-The product-side sources (`app_config.c`, `config_store*.c`, `portal_server.c`, `wifi_mgmt.c`,
-`captive_portal.c`, `provisioning.c`, `turn.c`, `wake.c`, `llm_client.c`, `audio_product.c`,
-`audio_dsp.c`, `json_protocol.c`, `wav.c`) compile and are exercised by host-only tests where
-available. They have not been validated on device; TLS, live portal provisioning, real turn
-orchestration, wake-word detection and real upstream integrations remain **not verified /
-blocked**.
+**Physically accepted end-to-end product (2026-12-25), source baseline `da5d51d`.** The end user
+confirms successful real-device STT → turn → real LLM → TTS acceptance, OpenClaw
+`/v1/chat/completions` channel operation, physical ESP-SR WakeNet9s “Hi, Jason” detection,
+listening/capture and upstream forwarding. Product runtime, credential/config persistence and
+plaintext configuration/test-record backup/restore are also tested, active and accepted. **There is
+no remaining implementation or acceptance task in these scopes.** See
+[final physical acceptance](../docs/product-acceptance.md).
+
+This directory contains the working product firmware for ESP32-WROOM / NodeMCU-32S plus retained
+bounded H1 diagnostics. It uses ESP-IDF v5.4.1 and the pin definitions in
+[hardware/README.md](../hardware/README.md). The product sources
+(`app_config.c`, `config_store*.c`, `portal_server.c`, `wifi_mgmt.c`, `captive_portal.c`,
+`provisioning.c`, `turn.c`, `wake.c`, `llm_client.c`, `audio_product.c`, `json_protocol.c`,
+`wav.c` and related modules) are not merely unexecuted scaffolding: they implement the accepted
+device flow. `audio_dsp.c` FIR/VAD/ring helpers have separate host-only coverage and are not the
+production conversion path.
+
+The retained diagnostic commands are passive `STATUS`, 100 ms stop-capture-then-transfer USB
+capture, and bounded `TONE 3` / `TONEOFF 3`. One audio operation at a time is allowed; captured
+PCM alone is not physical acoustic proof. **The sole open product-risk follow-up is unencrypted
+plaintext credentials in NVS.** The rest of this file is the dated implementation/evidence log;
+its `NOT EXECUTED`, `not verified`, `blocked`, staged and “no OpenClaw” clauses describe their
+historical increment, not the final device status.
 
 ## First-setup provisioning (implementation, 2026-12-16)
 
@@ -60,7 +72,8 @@ blocked**.
   Live LAN check through the device: a deliberate fake token surfaced HTTP 401, and a configured
   authorized endpoint returned a real model completion (`{"ok":true,"status":200,
   "response":"..."}`). This is command-level LLM test-panel evidence; full STT/turn/TTS
-  provider acceptance is not claimed. Panel saves update only `llmtest`/`ttstest`/`stttest`;
+  provider acceptance was not yet claimed. The later full product/physical acceptance is complete.
+  Panel saves update only `llmtest`/`ttstest`/`stttest`;
   the main `#save` updates the schema-4 `appcfg` product configuration.
 - TTS test panel: a sibling `TTS test paneli` fieldset provides an OpenAI-compatible `/v1`
   endpoint (base URL, model, voice id, timeout, dedicated full `Authorization: <value>` line, and
@@ -291,11 +304,13 @@ blocked**.
   requirements describe a strict `headers_json` public grammar on `appcfg` while the implemented
   public `appcfg` contract uses per-service `authorization_header` line strings and `headers_configured`
   booleans; this implementation/canonical difference is recorded, not silently resolved.
-- Not yet device-verified: Android/iOS/Windows captive prompts, full-service save to
-  `complete:true` and reboot persistence of services, real scan/join/recovery timing, BOOT30
-  reset and LED indication, mDNS collision suffix, physical power-loss generation wrap. The
-  device `appcfg` remains staged Wi-Fi-only (`complete:false`, service endpoints empty) and the
-  pipeline was not re-recorded on this image; ACOUSTIC remains **NOT EXECUTED**. Host-unit tests
+- **Historical limitations at that image/date:** Android/iOS/Windows captive prompts, full-service
+  save to `complete:true` and reboot persistence, join/recovery timing, BOOT30, mDNS collision
+  suffix and power-loss wrap had not yet been verified. `appcfg` was staged Wi-Fi-only and the
+  chain had not yet been re-recorded on that image. These are no longer pending feature work: the
+  end user subsequently completed physical product, runtime, store and backup/restore acceptance.
+  Precise unpreserved formal metrics remain documentary fields only, not an implementation backlog.
+  Host-unit tests
   for provisioning helpers and portal asset hygiene are not NETWORK-HIL or full device acceptance
   evidence.
 

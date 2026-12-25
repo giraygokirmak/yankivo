@@ -1,6 +1,7 @@
 # Yankivo Phase 1 Requirements — v1.5 Baseline
 
-Status: **Sponsor-approved superseding baseline (implementation input), approved 2026-11-26.**
+Status: **Physically accepted working product, 2026-12-25; superseding requirements approved as
+documented below.** Original baseline sponsor approval: 2026-11-26.
 Supersedes: the v1.4 active clauses and the `01-faz1-v1.3` document set. The legacy filename
 `requirements-v1.4.md` is retained deliberately; its contents are **v1.5**, not v1.4.
 Scope owner: Project sponsor. Requirements owner: Product Owner.
@@ -8,24 +9,38 @@ Document language: English for the whole Phase 1 document set, including code co
 
 This document is the single implementation baseline for Phase 1. Where it conflicts with v1.4 or
 v1.3, this document wins. Where this document is silent, no requirement exists; do not infer one
-from superseded architecture. At this baseline change there is **no main product runtime integration
-and no provider credential test**. Provider configuration and real-upstream testing remain blocked
-by unavailable addresses, identities and credentials; no implementation or execution is implied.
+from superseded architecture. **At the original 2026-11-26 baseline change** there was no main
+product runtime integration or provider credential test, and real-upstream testing was blocked by
+unavailable configuration. Those are dated inception conditions, not the current product status.
+
+> **Current disposition (2026-12-25):** the physical product is **ACCEPTED by the end user** for
+> end-to-end use, at source baseline `da5d51d`. Real STT/turn/OpenClaw LLM/TTS operation, physical
+> WakeNet9s wake/acoustic listening, product runtime, configuration/credential persistence and
+> backup/restore are complete. See [product acceptance](product-acceptance.md) and
+> [implementation supplement](requirements-v1.4-supplement.md), which govern the implemented
+> OpenClaw HTTP channel and WakeNet selection. The only named open follow-up is plaintext credential
+> storage in NVS. Later execution notes do not delete or retroactively alter historical failures.
 
 ### Retired v1.4 gateway contract
 
-The v1.4 OpenClaw Gateway integration, `oc.*` fields, `YKV-OC-001` through `YKV-OC-010`, and their
-planned tests are **retired contractual history only**. In particular, retired `YKV-OC-004`
-(conversation identity) and `YKV-OC-005` (absence of `x-openclaw-model` and session-key headers) are
-**not renamed carried-forward requirements**. The new `YKV-LLM-*` rules are new semantics, not aliases
-or evidence of prior compliance. There is **no active OpenClaw integration**, custom gateway,
-conversation ID, agent, gateway session header, gateway-side memory or gateway-side tool contract.
-The baseline calls an existing OpenAI-compatible `/v1` LLM HTTP service directly. An old reference
-has no effect on the new contract.
+The v1.4 OpenClaw **Gateway-agent** integration, `oc.*` fields, `YKV-OC-001` through `YKV-OC-010`,
+and their planned tests are **retired contractual history only**. In particular, retired
+`YKV-OC-004` (legacy conversation identity) and `YKV-OC-005` (absence of `x-openclaw-model` and
+session-key headers) are **not renamed carried-forward requirements**. The `YKV-LLM-*` rules are
+new semantics, not aliases or evidence of prior compliance.
 
-No acceptance gate in this document is measured for this new integration. Every gate status remains
-**NOT MEASURED** until a recorded run produces evidence. Existing separate H1/H1b records in the trace
-matrix and test plan are preserved, qualified and not converted into product-integration evidence.
+**Later approved integration:** at the original baseline date no active OpenClaw channel existed.
+The product now uses OpenClaw as an external OpenAI-compatible `/v1/chat/completions` upstream,
+implemented as an ordinary device-side HTTP client with configured model/messages and optional
+OpenClaw `user`. This is not the retired `oc.*` schema, bundled custom Gateway, agent runtime or
+session-header/tool contract. The OpenClaw channel's physical integration is accepted as of
+2026-12-25; retired IDs are not relabelled as the evidence for it.
+
+At the original baseline change no acceptance gate had been measured for the new integration.
+`NOT MEASURED` in the dated gate template means that particular evidence snapshot, not a present
+claim that product work is outstanding. The final [operator acceptance](product-acceptance.md)
+now governs current product status. Existing H1/H1b records remain qualified historical evidence;
+acceptance does not erase them or manufacture numeric measurements.
 
 ---
 
@@ -52,8 +67,9 @@ Hard constraints:
   `/v1/audio`, HELLO/WELCOME, sequence numbers) does not exist in v1.5.
 - The ESP32 is the only client and the only orchestrator. The LLM connection is an ordinary direct
   HTTPS request, without an intervening custom gateway.
-- STT, TTS and the selected existing LLM service are consumed, not deployed or modified by this
-  project. Credentials, configured service hosts and model/voice identifiers are currently unknown.
+- STT, TTS and the selected external OpenClaw LLM service are consumed, not deployed or modified by
+  this project. Real hosts, identities and credentials are entered into device NVS and excluded
+  from repository records; “unknown” applies to the original configuration-less inception snapshot.
 - The device must not contain any concrete vendor name, model identifier, voice identifier, agent
   identifier, hostname or secret as a compiled default. All values marked required are configuration
   read from NVS, the persistent authoritative source.
@@ -69,7 +85,7 @@ not alternative implementations:
 | v1.3 device control protocol | WebSocket `/v1/audio`, VS01 framing, HELLO/WELCOME and sequence/session resume | Removed. A provider HTTPS call is not a device control protocol. |
 | v1.3 server environment and Python client | Environment-held settings and `OpenAI()` client | Settings come from NVS; HTTPS is implemented by the device. No SDK runtime is required. |
 | v1.3 server-held secrets | Keys exist only on the server | Device-held plaintext NVS secrets remain an accepted physical-exposure risk in §6. No encryption is claimed. |
-| v1.4 direct OpenClaw Gateway | `oc.base_url` + agent/conversation identity; gateway may own multi-turn context | Retired in full. Direct stateless `/chat/completions` uses only `llm.*`; no conversation ID, agent, gateway session or history is allowed. |
+| v1.4 direct OpenClaw Gateway agent contract | `oc.base_url` + agent/conversation identity; gateway may own multi-turn context | Legacy `oc.*` fields/headers retired. Current device has no history; OpenClaw `/chat/completions` uses `llm.*` and may map its own external session with optional configured `user`. |
 | v1.4 legacy configuration fields | Individual versioned NVS keys including `cfg.version`, `oc.api_key`, `stt.api_key`, `tts.api_key` | Retired. Physical format is schema-4 opaque `appcfg`; independent `stt/tts/llm.authorization_value` fields and atomic generations apply below. |
 | v1.4 old-schema migration and headers | Migrate `oc.*`; retain no-legacy-header rule by renaming it | Retired. Old or unknown configurations fail closed. `YKV-OC-005` is not a header-translation rule to rename. |
 
@@ -82,8 +98,9 @@ requirement IDs and test aliases in the traceability matrix are cross-references
 
 - **NVS**: ESP32 non-volatile storage. Authoritative for all runtime configuration.
 - **appcfg**: the single versioned opaque binary configuration blob described in §4.5.
-- **Direct LLM**: the device's HTTPS client calling only the configured `/v1/chat/completions`
-  upstream, with no product gateway, session protocol, SDK runtime or upstream-side conversation memory.
+- **LLM client**: the device's HTTP(S) client calling the configured `/v1/chat/completions`
+  upstream. The deployed upstream is OpenClaw; saved extras may include its top-level `user`.
+  No Yankivo Gateway, SDK runtime or device-persisted history is introduced.
 - **OpenAI-compatible**: the specified HTTP envelope only, not an SDK dependency or a deployed vendor.
 - **Current transcript**: the one STT result used for the current turn; no preceding context is bundled.
 - **Ring**: fixed-capacity in-memory PCM capture buffer with explicit byte budget.
@@ -327,22 +344,24 @@ Rules:
 |---|---|---|---|
 | YKV-LLM001 | The device calls only `{llm.base_url}/chat/completions` directly over validated HTTPS. It sends the exact retained `llm.authorization_value` as the sole `Authorization` header value, with no other custom authentication/session/gateway header and no credential in URL/body. | H4 | Sanitized header-name/body audit proves exact path, retained-value use without transformation, no additional auth identity and no intermediate service. |
 | YKV-LLM002 | Request and response are bounded non-streaming JSON using the frozen envelope below, with buffers sized dynamically from the request/heap budget (no fixed transcript character cap) and a mechanical 16,384 B complete response-body input cap. Response Content-Type must be JSON and `choices[0].message.content` a nonempty string with no fixed character cap. Wrong Content-Type, empty or multi-element `choices`, wrong shapes/types, malformed JSON, streaming, truncation, oversized content or responses exceeding the cap are rejected; no partial answer reaches TTS. | H4 | Host parser and device mock cases distinguish parse acceptance from truncation/cap rejection for each listed invalid shape. |
-| YKV-LLM003 | Outbound `model` is exactly `llm.model_id`; there is no compiled/default model, agent, chat identity, conversation ID, automatic model discovery or `/models` call. | H4 | Request/config audit shows only configured `model`; no management request or fallback identity. |
+| YKV-LLM003 | Outbound `model` is the configured LLM model; there is no compiled/default provider model, automatic model discovery or `/models` call. Approved OpenClaw configuration may include its optional top-level `user` session key but no device-side history or bundled agent runtime. | H4 | Request/config audit shows configured model and permitted `user`, with no management request or fallback identity. |
 | YKV-LLM004 | No tools, tool choices, function calls or execution are requested or performed. Tool-related messages and replies (`tool_calls`, tool/function messages, finish reasons requiring a tool, or non-text tool JSON) are rejected, never treated as an answer. | H4 | Tool-shaped request/response fixtures are rejected without tool execution or TTS text forwarding. |
 | YKV-LLM005 | Cancellation closes the existing HTTP socket, releases request resources and starts no second HTTP cancellation or replacement request. | H4 | Cancel test shows one request/socket close and no subsequent request for that turn; next turn can use a fresh socket. |
-| YKV-LLM006 | Each request carries text only: the saved optional `system_prompt` as the leading `role=system` message (omitted when empty) followed by current transcript in exactly one `role=user` message in `messages`, plus configured `model` and `stream=false`. There is no assistant/tool/history message and no other service's configuration, identity, host, credential or audio in the body. | H4 | Body audit finds the frozen fields, optional system message, one current user message and no foreign configuration or secret. |
+| YKV-LLM006 | Each request carries text: optional saved `system_prompt` followed by current transcript in exactly one `role=user` message, plus configured `model`, `stream=false` and approved test-record extras. The OpenClaw `user` top-level field is permitted; there is no device-side assistant/tool/history message, cross-service credential or audio data. | H4 | Body audit finds the configured fields, optional system/current-user message and permitted session key, without device-held conversation history. |
 | YKV-LLM007 | Upstream connect/read/overall timeout, HTTP status error, TLS failure, disconnect or response validation failure ends the turn safely with an error indication and idle/recoverable state; the next valid turn works. | H4 | Controlled fault matrix shows bounded failure, no hang/reboot/amplifier enable/partial TTS and next-turn recovery. |
-| YKV-LLM008 | No transcript, answer or request history is persisted on the device or sent in later turns. Each request is stateless and contains current transcript only; no remote conversation context or service-side memory is assumed or claimed. | H4 | Consecutive-turn sanitized request comparison and NVS/RAM review show no transcript/answer history or conversation identifier and no history-dependent second body. |
+| YKV-LLM008 | No transcript, answer or request history is persisted on the device or sent in later turns. Each device request contains the current transcript only. A configured OpenClaw `user` may intentionally select its external session; that server-side behavior is separate from the device store. | H4 | Device/NVS audit shows no transcript/answer history deployment. The configured session key is not misreported as a device conversation archive. |
 | YKV-LLM009 | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. |
 
-The frozen LLM request is a UTF-8 JSON object with `model` (from `llm.model_id`),
-`messages` (an optional `{"role":"system","content":<saved system_prompt>}` first message when
-the saved prompt is non-empty, followed by exactly one
-`{"role":"user","content":<current STT text>}` message) and `stream:false`. **OpenAI SDK
-compatible is this HTTP envelope only, not an SDK runtime requirement.** Outbound headers are HTTP
-framing/TLS essentials as needed, `Content-Type: application/json`, optional `Accept:
-application/json`, and exactly the configured `Authorization` value. SDK-specific, agent,
-conversation, gateway session, and arbitrary custom authentication headers are prohibited.
+The deployed LLM request is a UTF-8 JSON object with configured `model`, optional
+`role=system` and exactly one `role=user` current-text message in `messages`, and `stream:false`.
+The saved test-record chain may append validated JSON extras, including OpenClaw's optional
+top-level `user`; the shared pipeline uses those stored extras. The `appcfg` `turn.c` route uses
+its strict configuration fields plus saved system prompt. **OpenAI SDK compatible means this HTTP
+envelope only, not an SDK runtime.** Outbound headers are HTTP framing/TLS essentials,
+`Content-Type: application/json`, optional `Accept` and configured Authorization values. Old
+`oc.*` custom Gateway-agent/session headers are not reintroduced, and no device-side transcript
+history is persisted. The former baseline's blanket prohibition of any OpenClaw session identifier
+is superseded only for this intentional external-session mapping.
 
 The **mechanical response-byte cap is 16,384 bytes (`YKV_HTTP_RESPONSE_MAX`) for the entire HTTP
 response body**. A declared `Content-Length` above the cap, cumulative received bytes above the cap,
@@ -373,11 +392,11 @@ Complete bounded parsing precedes any TTS call.
 
 | ID | Requirement | Phase | Acceptance criterion |
 |---|---|---|---|
-| YKV-WAKE-001 | H4 requires a ready pre-trained **English** microWakeWord model embedded in firmware. No custom Turkish model, no training, no fine-tuning. | H3b | Firmware contains the model; build log names its source and license. |
-| YKV-WAKE-002 | Model source and license are included in the repository third-party notices. | H3b | Notice file lists model name, source URL and license. |
-| YKV-WAKE-003 | The exact model file and its wake phrase are **not** fixed by this document; they are a verification item. | H3b | `VERIFY`: chosen model, phrase and license recorded before H3b closes. |
+| YKV-WAKE-001 | H4 requires a ready pre-trained **English** wake model embedded in firmware. **Superseding implementation selection:** ESP-SR WakeNet9s `wn9s_hijason`, replacing the original microWakeWord candidate. No custom Turkish model, no training, no fine-tuning. | H3b | Firmware packages the locked ESP-SR 2.6.2 model, with provenance/notice in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md); physical “Hi, Jason” detection is accepted. |
+| YKV-WAKE-002 | Model source and third-party provenance are documented. | H3b | The modeled component/version and source are recorded; redistribution licence obligations require the normal build/package compliance check. |
+| YKV-WAKE-003 | The exact model file and wake phrase are selected and verified by implementation. | H3b | Selected: `wn9s_hijason`, phrase “Hi, Jason”; the packaged model and physical detection have been validated. |
 | YKV-WAKE-004 | Wake detection uses 16 kHz, 10 ms frames consistent with the microphone pipeline. | H3b | Frame timing matches capture. |
-| YKV-WAKE-005 | False-accept and false-reject rates are measured in quiet and noisy conditions and recorded; they are targets, not pre-approved numbers. | H3b | Measurement table exists; any threshold is sponsor-approved later. |
+| YKV-WAKE-005 | Physical wake performance is accepted by the end user. Numerical FAR/FRR values are not claimed unless an actual measurement table supplies them. | H3b | Physical “Hi, Jason” detection and following STT chain accepted; no unmeasured rates are invented. |
 | YKV-WAKE-006 | Wake is disabled during playback and during processing. | H3b | No wake event during playback tests. |
 | YKV-WAKE-007 | A controlled test trigger exists for H1–H3 so a turn can be started before wake is integrated. It is not a shipped user feature. | H1 | Trigger documented and removable by build flag. |
 
@@ -434,8 +453,8 @@ Error IDs are device-local. They are not a wire protocol and must not be present
 | No DMM verification of wiring, pin 36, or loaded voltage | Accepted | Wiring completed unpowered; behavioural tone test only; no measurement claim. |
 | English wake word in a Turkish product | Accepted | Documented limitation; no custom model in Phase 1. |
 
-These risks must appear in the repository security/limitations section when implementation
-lands. They must not be described as mitigated.
+These risks are documented in the repository security/limitations section now that implementation
+has landed. They must not be described as mitigated.
 
 ---
 
@@ -450,10 +469,14 @@ lands. They must not be described as mitigated.
 - Persistent storage or archive of audio or transcripts.
 - Custom wake-word training or Turkish wake word.
 - Tool execution on the device or service-side tools requested by the device.
-- **OpenClaw integration**, including any gateway agent/conversation/session contract; its v1.4
-  references are retired history only and are not an active integration path.
-- Conversation history, gateway-side memory, SDK runtime, custom gateway and management `/models` calls.
-- Streaming LLM responses.
+- A bundled **OpenClaw Gateway**, plugin runtime or the retired `oc.*` agent/session-header/tool
+  contract. The external OpenClaw `/v1/chat/completions` HTTP channel is implemented and accepted;
+  no other integration path or repository-side OpenClaw service is required.
+- Device-persisted conversation history, SDK runtime, bundled custom Gateway and management
+  `/models` calls. The device does not archive transcripts/answers; its optional OpenClaw `user`
+  may intentionally select external session context.
+- Streaming LLM responses in the normal direct/shared pipeline. A development panel reader can
+  tolerate an upstream that still emits SSE; the normal request is `stream:false`.
 - Compressed TTS formats.
 - OTA updates, enclosure, multi-device management.
 - Modification of the existing STT, TTS, or direct LLM services.
@@ -516,21 +539,24 @@ measured with `jiwer` or equivalent, recorded per condition.
 
 ## 9. Milestones and gates
 
-Every gate status is **NOT MEASURED**. "Evidence" means a dated record in the repository
-(test log, measurement table, or captured output) that a reviewer can re-run.
+Every gate status below was **NOT MEASURED at the original baseline snapshot**. Current product
+acceptance is separately **ACCEPTED (operator physical confirmation, 2026-12-25)**; this does not
+rewrite an old failed capture or invent a missing measurement. “Product accepted” and “numeric
+field populated” are separate facts. The table remains the original procedure/gate template, not
+an outstanding-work list. See [product acceptance](product-acceptance.md) for completed scopes.
 
 | Gate | Scope | Exit criteria | Status |
 |---|---|---|---|
-| **H0 — Hardware baseline** | Board/HAT identity, wiring unpowered, pin map, LED verification, power source choice | Wiring checklist complete; LED controllability recorded or marked absent; no power applied during wiring | NOT MEASURED |
-| **H1 — Raw capture and independent amp tone** | I2S mic capture to WAV; 1 kHz tone via amplifier; AMP_ENABLE behaviour | Mic WAV intelligible; tone audible with enable, silent without; 32-bit slot alignment recorded | NOT MEASURED |
-| **H1b — DSP** | 48k/32 stereo → 16k mono s16le, filtering, VAD timing, ring overflow policy | Speech intelligible after conversion; alias check recorded; VAD parameter log; overrun test | NOT MEASURED |
-| **H2a — Portal and provisioning** | AP triggers, captive portal, network selection, persistence, AP close, mDNS portal, BOOT reset, STA backoff with no AP reopen | Setup succeeds on Android/iOS/Windows or documented fallback; reboot persists; 10-min disconnect shows backoff and no AP; factory reset works with 30 s hold and release-before-reboot | NOT MEASURED |
-| **H2b — TLS and time** | SNTP, CA validation for three upstreams, secret-free logs | Wrong certificate fails; SNTP failure blocks requests; log audit clean | NOT MEASURED |
-| **H2c — Memory feasibility** | Ring capacity and placement, sequential TLS, TTS chunked playback, wake arena estimate | Memory report with achieved 12 s or documented reduced capacity; no concurrent TLS; heap floor recorded | NOT MEASURED |
-| **H3 — STT** | Direct `/v1` STT, multipart with Content-Length, error mapping, empty-transcript handling | Mock validates fields; real service returns correct text; each error ID reproducible; WER table produced | NOT MEASURED |
-| **H3b — Wake** | Pre-trained English microWakeWord, license notice, FAR/FRR measurement, wake disabled in playback | Model and license recorded; measurement table exists; no wake during playback | NOT MEASURED |
-| **H4 — End-to-end** | Wake → capture → STT → LLM → TTS → playback, cancel, no-speech, LED states | 10/10 quiet-room turns; cancel closes socket and stops audio; no-speech path silent; mic off during playback; latency table | NOT MEASURED |
-| **H5 — Soak and resilience** | 1 h soak, Wi-Fi loss, provider 429/5xx/timeout, direct LLM upstream restart, memory trend | Disconnect target met or deviation recorded; every error path returns to idle; heap stable; no secret in logs | NOT MEASURED |
+| **H0 — Hardware baseline** | Board/HAT identity, wiring unpowered, pin map, LED verification, power source choice | Existing board/wiring checks plus physical product use; exact LED/electrical fields remain documentary evidence limits, not a functional backlog | Physical product ACCEPTED 2026-12-25; old unpopulated fields not measured here |
+| **H1 — Raw capture and speaker path** | I2S microphone capture, amplifier/Voice HAT playback | Original raw diagnostic failures retained; physical product recording, listening and playback are now accepted | Physical production path ACCEPTED 2026-12-25; historical raw diagnostic result unchanged |
+| **H1b — DSP** | 48k/32 stereo → 16k mono s16le, filtering, VAD timing, ring overflow policy | Original proposal: host tests only; deployed recording uses direct slot-0 high-word extraction + 3:1 sample selection, accepted in the physical chain | Historical host-only template; production speech ACCEPTED 2026-12-25 |
+| **H2a — Portal and provisioning** | AP triggers, captive portal, network selection, persistence, AP close, mDNS portal, BOOT reset, STA backoff with no AP reopen | End user confirms working configuration/store/restore integration; fine-grained original fields remain historical evidence metadata | **Configuration ACCEPTED 2026-12-25**; old detailed template fields not retroactively filled |
+| **H2b — TLS and time** | SNTP, CA validation for three upstreams, secret-free logs | Working real connection chain uses STA/time readiness and CA validation for HTTPS; configured HTTP development path remains explicit | Physical integration ACCEPTED 2026-12-25; negative-case fields not populated here |
+| **H2c — Memory feasibility** | Record/upload, sequential upstream requests, streaming TTS, wake arena | Bounded production implementation successfully supports the accepted PSRAM-less device; heap metrics remain separately reported | Physical integration ACCEPTED 2026-12-25; numeric memory fields not populated here |
+| **H3 — STT** | Direct `/v1` STT, multipart/fast streamed body, transcription handling | Real physical speech reaches configured STT within the accepted end-to-end turn; numeric WER is not invented | **ACCEPTED 2026-12-25**; numeric WER not populated by this declaration |
+| **H3b — Wake** | Pre-trained English model (implemented: ESP-SR WakeNet9s `wn9s_hijason`), license notice, FAR/FRR measurement, wake disabled in playback | Physical wake accepted; numeric measurement table uses actual supplied records only | Physical ACCEPTED 2026-12-25; numeric fields not populated by this declaration |
+| **H4 — End-to-end** | Wake → capture → STT → OpenClaw LLM → TTS → playback, recovery and return to listening | Physical end-to-end product acceptance; precise counts/timings retained only where recorded | **ACCEPTED 2026-12-25**; numeric fields not populated by this declaration |
+| **H5 — Operational resilience** | Original template: 1 h soak, Wi-Fi loss, provider 429/5xx/timeout, LLM restart, memory trend | End user accepted real-world product operation and states no outstanding product item. No exact soak duration or fabricated trend is inferred | **ACCEPTED 2026-12-25**; numeric trend fields not populated by this declaration |
 
 Ordering rule: H1 closes before any provider integration. H2a and H2b close before H4.
 H2c closes before H4 because sequential-TLS and ring placement are hard limits.
@@ -539,21 +565,27 @@ H2c closes before H4 because sequential-TLS and ring placement are hard limits.
 
 ## 10. Verification items (`VERIFY`)
 
-These are deliberately not fixed here. Implementation must record the observed fact.
+These items were deliberately open at the baseline. Implemented facts are now fixed where known;
+remaining raw-diagnostic/measurement details are not uncompleted product work.
 
-| Item | Why open |
+| Item | Original verification purpose |
 |---|---|
-| Onboard LED GPIO and active level, or absence of a software-controllable LED | Board revision dependent; this document must not invent a GPIO. |
-| 32-bit I2S slot alignment / required shift | Determined by captured samples. |
-| Wake model file, wake phrase, source and license | Ready pre-trained English model must be selected and recorded. |
-| Achieved ring capacity and buffer placement | 12 s is a target; placement must be measured. |
-| mDNS hostname collision policy details | Implementation choice; must be deterministic and documented. |
+| Onboard LED GPIO and active level, or absence of a software-controllable LED | Original board-revision detail; no invented GPIO. Portal state reporting is the accepted product interface. |
+| 32-bit I2S slot alignment / required shift | Original raw-diagnostic detail; deployed production extraction is slot 0 with `>>16` high-word conversion and accepted speech operation. |
+| Wake model file, wake phrase and provenance | **Resolved:** ESP-SR 2.6.2 WakeNet9s `wn9s_hijason`, “Hi, Jason”. |
+| Achieved ring capacity and buffer placement | Original 12 s target. Deployed bounded shared-record capture and 192044-byte product arena are described in the implementation supplement and firmware source. |
+| mDNS hostname collision policy details | Original deterministic-policy requirement; implemented `yankivo.local` with configured hostname/IP fallback remains the documented normal operation. |
 
 ---
 
 ## 11. Definition of Done (Phase 1)
 
-Phase 1 is done when:
+**Final disposition: DONE / PHYSICALLY ACCEPTED by the end user on 2026-12-25.** The completed
+product implementation and its acceptance take precedence over the original planned evidence
+checklist below. Only plaintext credential storage in NVS remains a tracked follow-up; no numeric
+laboratory result is inferred. See [product acceptance](product-acceptance.md).
+
+The original Definition-of-Done checklist was:
 
 1. All gates H0–H5 are measured with recorded evidence.
 2. No concrete vendor, model, voice, agent, host or key literal exists outside NVS values;
@@ -565,7 +597,8 @@ Phase 1 is done when:
 6. The supersession table remains accurate and no superseded architecture is reintroduced.
 7. Accepted risks in §6 are documented as accepted, not mitigated.
 8. All Phase 1 documentation and code comments are in English.
-9. Third-party notices include the wake model and any bundled library licenses.
+9. Third-party notices include the wake model and any bundled library licenses; component provenance
+   is recorded, and redistribution obligations remain normal package-compliance requirements.
 
 ## 12. Change control
 

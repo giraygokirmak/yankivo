@@ -14,9 +14,17 @@ The operator assigns the I2S microcontroller input slots as follows for subseque
 
 This is the operator-approved working assignment and supersedes the policy of not choosing a working direction. It does not rewrite archived reports/raw bytes or erase the `blind-slot-probe-01` result: that run's pre-disclosure overall levels were too similar to support an assistant physical identification. The raw finding remains `INDETERMINATE_NO_SLOT_SELECTED` as of that analysis.
 
-The operator states both microphones work and defers more direction experiments. This decision does not independently verify physical microphone origin, I2S wiring, meaningful PCM alignment or intelligible speech. H1 remains **FAIL / OPEN** for its still-unmet independent acceptance evidence; this record is not an H1 acceptance waiver.
+The operator stated both microphones work and deferred more direction experiments. At this original
+diagnostic date the decision did not independently verify origin, wiring, alignment or intelligible
+speech, and H1 retained its FAIL/OPEN historical disposition. **Update (2026-12-25):** actual
+slot-0 physical wake/capture/STT and the complete spoken-response flow are now accepted by the end
+user; see [final product acceptance](../docs/product-acceptance.md). The raw blind-probe and H1
+records remain historical, and no further direction experiment is requested.
 
 **2026-12-16 operator update:** the operator confirmed continuing with this convention
 (slot 0 = right, slot 1 = left) and stated that no further mapping trial is needed.
 
-Current development is authorized as **H1b preparation**: host-testable filtered 16 kHz mono conversion, bounded visible-overrun ring and fixed-parameter energy VAD. Hardware acceptance remains separate: real filtered/alias/intelligibility evidence, sustained converted transport and device-side VAD/overrun timing still need their respective observations. There is no real upstream API use from this document change and no implicit new audio/flashing authorization.
+**Historical H1b note:** the preparation step covered host-testable filtered conversion, bounded
+ring and fixed-parameter VAD. The deployed speaker/microphone/STT chain is now physically accepted;
+unused FIR/VAD helpers have separate host-only coverage. The earlier no-request/no-flash note
+governs that 2026-11-26 documentation change only.

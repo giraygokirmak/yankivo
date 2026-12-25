@@ -3,11 +3,30 @@
 This document supplements [requirements v1.4](requirements-v1.4.md) where it conflicts.
 Historical test requirements and evidence are not rewritten into passes.
 
+## Final physical acceptance — 2026-12-25
+
+**The end user accepted the real device as a working end-to-end product.** The accepted source
+baseline is `da5d51d`. Product runtime, real upstream STT -> turn -> LLM -> TTS, OpenClaw
+`/v1/chat/completions`, physical WakeNet9s “Hi, Jason” detection, capture/acoustic listening,
+credential/config persistence and backup/restore are **COMPLETE / ACCEPTED** by end-user physical
+testing. There is no outstanding implementation task in those scopes. The sole follow-up named by
+the operator is the unencrypted plaintext storage of credentials in NVS.
+
+See [the final acceptance record](product-acceptance.md). Everything below the dated headings is
+the preserved development history of the particular increment, not the current device summary.
+The 2026-12-25 acceptance supersedes obsolete claims of no active OpenClaw integration, absent
+product runtime/credentials, unexecuted real-provider/audio/wake acceptance or an unsettled wake
+model choice. It does not retroactively replace the original evidence in those dated reports or
+invent missing numeric measurements.
+
 ## Scope and architecture
 
-- One firmware chain: wake or development trigger → bounded record → direct STT → stateless direct
-  LLM → direct TTS WAV → I2S playback → idle. No OpenClaw, Yankivo service, backend, agent,
-  gateway identity, tool execution, database or companion application.
+- One firmware chain: wake or development trigger → bounded record → direct STT → non-streaming
+  OpenClaw `/v1/chat/completions` LLM request → direct TTS WAV → I2S playback → idle. OpenClaw is
+  the working external LLM channel, using configured model/message/`user` fields, not a repository
+  backend. There is no Yankivo service, bundled gateway/agent runtime, device tool execution,
+  database or companion application. This supersedes the old blanket exclusion of OpenClaw, not
+  the non-streaming client contract. The prior `oc.*` agent/session-header contract stays retired.
 - No new DSP/FIR/VAD/ring/AEC integration in this simplified Phase 1. Each third 48 kHz I2S frame's
   selected 32-bit slot is right-shifted to PCM16; this is simple sample selection, not anti-alias
   filtering. Fixed duration is bounded; unrecognised or blank speech ends quietly.
@@ -17,9 +36,10 @@ Historical test requirements and evidence are not rewritten into passes.
   accumulator. (The 2026-12-18 revision lifts the earlier 16/24/48 kHz-only limit: the test
   panel's "Voice HAT'ten oynat" button rejected a piper WAV as `transfer_failed`.) No compressed
   formats, streamed LLM event, answer text logging or live microphone-to-speaker loop.
-- The physical acceptance exception is the operator's exact report: **"ses kaydımı doğru ve temiz
-  dinledim"**. This is an operator attestation, not a retroactive PASS for older negative evidence
-  and not proof of output-volume, electrical, WER or wake-word quality.
+- Initial physical listening was the operator's exact report: **"ses kaydımı doğru ve temiz
+  dinledim"**. On 2026-12-25 the end user subsequently confirmed physical wake detection and
+  acceptance of the entire spoken-response chain. This remains attributed acceptance, not a
+  retroactive PASS for older negative diagnostics or an invented numeric quality measurement.
 
 ## Configuration, transport and portal
 
@@ -70,14 +90,17 @@ Historical test requirements and evidence are not rewritten into passes.
 
 - Plain ESP32 uses ready ESP-SR WakeNet9s **`wn9s_hijason`, phrase “Hi, Jason”**, not S3/P4-gated
   WakeNet9 models. AEC/NS/VAD/AGC are off, wake detection only and mono interleaved PCM.
-- **Implementation update (2026-12-21):** WakeNet9s “Hi, Jason” detection starts the same device
-  recording flow as the STT panel Voice HAT record button (`/api/stt-test/record/start`) when
-  `wifi_ready` and audio are available even if the product `appcfg` is incomplete (`complete:false`).
-  The existing STT → LLM → TTS → Voice HAT chain then runs unchanged. Continuous listening runs
-  only while the STA is connected, SNTP time is synchronized, no turn/wake recording/chain/manual
-  playback/backup-restore is active, and a valid `stttest` record is stored; it is disabled during
-  those operations and re-enabled when idle. Host/build evidence does not establish acoustic
-  wake-word or microphone acceptance; physical detection remains a device test.
+  Component/model provenance and upstream notices are in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+- **Implementation update (2026-12-21), now physically accepted:** WakeNet9s “Hi, Jason” detection
+  starts the same device recording flow as the STT panel Voice HAT record button
+  (`/api/stt-test/record/start`) when `wifi_ready` and audio are available. The shared saved-record
+  chain can also operate while the separate product `appcfg` is staged (`complete:false`); this
+  flag never means that wake/panel functionality is absent. The existing STT → OpenClaw LLM → TTS
+  → Voice HAT chain then runs unchanged. Continuous listening runs only while the STA is connected,
+  SNTP time is synchronized, no turn/wake recording/chain/manual playback/backup-restore is active,
+  and a valid `stttest` record is stored; it is disabled during those operations and re-enabled when
+  idle. The end user subsequently completed physical detection, listening and end-to-end acceptance;
+  the former “physical detection remains a device test” limitation is no longer open.
 - **Wake acknowledgement cue (2026-12-21):** an accepted wake-triggered (`from_wake=true`)
   recording plays a fixed 120 ms, 48 kHz mono S16 chime (flash-resident 5,760-frame PCM rendered
   in integer-only 10 ms stereo S32 blocks) through the regular playback session after recording

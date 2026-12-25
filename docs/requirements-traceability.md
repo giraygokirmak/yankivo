@@ -11,13 +11,28 @@ entries are retired (section 2.4), not aliases and not additional active rows. T
 audit must confirm 87 baseline IDs and 87 unique matrix rows with no missing/extra/duplicate IDs.
 The CFG rules have no explicit baseline phase column except the new LLM009 configuration-integrity
 row. The matrix does not collapse historical entries into broader rows or reintroduce server/Protocol-A
-or retired gateway design. **No main product runtime integration or provider credential test exists.**
+or retired gateway design.
+
+> **CURRENT PRODUCT DISPOSITION — PHYSICAL ACCEPTANCE (2026-12-25).** The end user accepted the
+> physical product as working end to end at source baseline `da5d51d`. Real product STT/turn/LLM/TTS,
+> OpenClaw `/v1/chat/completions`, physical WakeNet9s “Hi, Jason” detection/listening, runtime,
+> configuration/credential persistence and backup/restore are **COMPLETE / ACCEPTED**. The sole
+> open product-risk follow-up is plaintext credential storage in NVS. See
+> [product acceptance](product-acceptance.md).
+>
+> **No main runtime or provider credential test existed only at the original matrix snapshot.**
+> All unqualified `BLOCKED`, `NOT EXECUTED`, `NOT MEASURED`, absent-runtime/model/credential and
+> `No OpenClaw` statements below are **dated planning/evidence snapshots**, not a current backlog.
+> They are preserved instead of being rewritten into fabricated test passes. The explicit physical
+> acceptance above supersedes their use as current readiness statements; no numeric metric missing
+> from the operator's report is assigned an invented value.
 
 `requirements-v1.4.md` is the authority for requirement text, phase and gate scope. The
 [test plan](test-plan.md) supplies procedures and evidence classes. Where an older test-plan label
 conflicts with the v1.5 gate scope, the requirement wins and the mapping is recorded in section 2.
-Requirement statements below reproduce the linked v1.5 rows verbatim; its acceptance criteria
-remain authoritative. This document does not modify requirements, hardware or requirement-version
+Requirement statements below preserve the **original** v1.5 rows; where the approved current
+baseline differs (OpenClaw `user`, WakeNet9s or accepted production behavior), the implementation
+baseline and final acceptance govern. The table does not modify hardware or falsify requirement-version
 history. Statuses and linked host instrumentation record the separately authorized firmware A/B
 and its unchanged acceptance tooling; this document itself makes no device or firmware change.
 Statuses describe supplied execution dispositions and documentary records;
@@ -29,12 +44,14 @@ Status vocabulary used below:
 | --- | --- |
 | **PASS** | The requirement's acceptance criterion is met by evidence of the required class. |
 | **FAIL** | A required run produced a failing result, or the acceptance path is currently blocked by such a failure. |
-| **PARTIAL** | A named subcheck passed but the acceptance criterion is not met. Never treated as PASS. |
-| **BLOCKED** | A named prerequisite is unavailable, so the test cannot be executed. |
-| **NOT EXECUTED** | No run exists. |
+| **PARTIAL** | At its historical date, a named subcheck passed but the acceptance criterion was not met. |
+| **BLOCKED** | At its historical date, an unavailable prerequisite prevented execution. |
+| **NOT EXECUTED** | No run existed at the stated historical evidence date. |
 | **ACCEPTED RISK** | A sponsor-approved risk decision is documented. It is not a functional pass. |
 
-No product-wide pass is claimed. Current real-device H1 observations and their artifact identities
+No product-wide pass was claimed in this original matrix. The product-wide **operator physical
+acceptance of 2026-12-25** is now explicitly recorded in section 1 above, not inferred from this
+historical table. Current real-device H1 observations and their artifact identities
 are recorded in section 6 and [h1-evidence-summary.md](h1-evidence-summary.md). Historical image `AEB08F61DE427754E1C4A4682A5A3FC4FDCC24584ECCEFFFA9692DD3820C94A7` supplies
 bounded serial capture, paired tone and acoustic-run evidence with a failing full-write counter. The
 subsequently authorized image `D1B03A99566579A97641D41FC9B20F219CEBEAE21456BEA55022644306CBCBCD`
@@ -57,9 +74,9 @@ The v1.5 gate table is authoritative:
 | H2b | SNTP, CA validation for the three upstreams, secret-free logs | TLS/time/log privacy only. It does **not** own STA, mDNS, portal settings or BOOT30. |
 | H2c | Ring capacity/placement, sequential TLS, chunked TTS playback, wake arena estimate, heap floor | Memory feasibility only. Downstream mocks may support pre-H4 product exercises, but are not real-service or H4 acceptance evidence. |
 | H3 | Direct `/v1` STT, multipart/`Content-Length`, error mapping, empty transcript, WER | STT only. Real TTS/LLM service checks are H4-phase evidence. |
-| H3b | Ready English microWakeWord, licence, FAR/FRR, wake disabled in playback | Unchanged. |
+| H3b | Ready English wake model; implementation selection is ESP-SR WakeNet9s `wn9s_hijason` | Supersedes the old microWakeWord candidate; physical detection, source/notice and end-to-end flow now accepted. |
 | H4 | Wake/trigger through capture, STT, LLM, TTS, playback, cancel, no-speech, LED states | Includes real TTS and LLM service contracts. |
-| H5 | One-hour soak, Wi-Fi loss, provider 429/5xx/timeout, direct LLM upstream restart, memory trend | Cross-cutting resilience gate. No OpenClaw restart is in scope; that retired gateway name is history only. |
+| H5 | One-hour soak, Wi-Fi loss, provider 429/5xx/timeout, upstream restart, memory trend | Original resilience procedure; current external OpenClaw HTTP upstream is distinct from the retired `oc.*` Gateway-agent contract. |
 
 Legacy test IDs are retained where they already exist for continuity, but prefix alone does not
 assign a requirement phase. In particular:
@@ -126,12 +143,15 @@ The old `H2B-*` network IDs, surviving STT/TTS `H2C-*` mock IDs, and H3-prefixed
 aliases for continuity only. The row's v1.5 phase and the test-plan alias table, not its prefix,
 determine ownership. Any stronger gate interpretation requires explicit change control under §12.
 
-### 2.4 Retired v1.4 OpenClaw requirements — no active aliases
+### 2.4 Retired v1.4 OpenClaw requirements — current channel is a different implementation
 
-OpenClaw is **retired contractual history only**; there is no active OpenClaw, gateway agent,
-conversation-identity, gateway session-header or gateway-memory integration in v1.5. These ten IDs
-remain **RETIRED**, are not included in the 87 active IDs and were not executed. Their previous planned
-`BLOCKED`/`NOT EXECUTED` dispositions never prove any new LLM behavior.
+The original v1.5 matrix had no OpenClaw channel. The **old `oc.*` Gateway-agent contract** remains
+retired contractual history only: its conversation identity, session-header and gateway-memory/tool
+requirements were not renamed into new passes. A later approved and physically accepted integration
+uses OpenClaw's ordinary `/v1/chat/completions` API with configured model/messages and optional
+`user`. It is a generic firmware HTTP client, not a bundled Gateway or revived legacy schema.
+These ten IDs remain **RETIRED**, outside the 87 active IDs, and their former planned/blocked states
+are not evidence for the new channel. Current acceptance is in the separate 2026-12-25 record.
 
 | Retired ID | Retired subject | New design relationship — NOT an alias/equality/test pass |
 |---|---|---|
@@ -152,7 +172,12 @@ Legacy planned test names `DEV-GW-MOCK-001`, `H4-GW-REAL-001`, `H2C-GW-MOCK-001`
 remain aliases for indexing only. **None of the old or renamed LLM tests was executed. Renames are
 not test passes and supply no compatibility evidence.**
 
-## 3. Requirement-to-test matrix (87 IDs)
+## 3. Requirement-to-test matrix (87 IDs) — historical planning snapshot
+
+This table preserves the original row-level plan and early observations. It is not the current
+product activity tracker. Later real-device increments and the 2026-12-25 final acceptance supersede
+the initial blocked/unexecuted channel statuses. Original failures and partial observations retain
+their original meaning; they are not relabelled as measured laboratory passes.
 
 | Requirement | Authoritative requirement statement | Phase | Planned test IDs | Required acceptance evidence | Class | Status | Recorded / pending evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -184,7 +209,7 @@ not test passes and supply no compatibility evidence.**
 | **YKV-NET-002** | mDNS hostname is stable and documented; on collision the device uses a deterministic suffix. | H2a | H2A-MDNS-AP-001; H2A-MDNS-001 | Two devices on one LAN are both reachable. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-NET-003** | When Wi-Fi is missing, the device retries STA with exponential backoff. AP is **not** reopened. | H2a | H2A-ROAM-LOSS-001; H2A-NO-FALLBACK-001 | 10-minute disconnect test shows repeated retries and no AP. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — post-setup no-AP rule in section 2.2. |
 | **YKV-NET-004** | mDNS failure has a documented fallback (device IP shown in diagnostics/serial, and status indication). | H2a | H2A-MDNS-001; H2A-LED-001 | Test with mDNS blocked still yields a reachable portal. | NETWORK-HIL; SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
-| **YKV-NET-005** | A conversation turn never starts while the STA link is down. | H4 | H2A-NO-FALLBACK-001; H4-E2E-NEG-003 | Disconnect during idle leaves device idle; no provider request is attempted. | NETWORK-HIL; REAL-UPSTREAM | NOT EXECUTED | NOT MEASURED — no turn engine exists. |
+| **YKV-NET-005** | A conversation turn never starts while the STA link is down. | H4 | H2A-NO-FALLBACK-001; H4-E2E-NEG-003 | Disconnect during idle leaves device idle; no provider request is attempted. | NETWORK-HIL; REAL-UPSTREAM | **ACCEPTED product behavior; original NOT EXECUTED** | Final physical acceptance supersedes the obsolete “no turn engine” snapshot. Modern implementation gates wake/turn requests on STA and synchronized time. |
 | **YKV-CFG-001** | All runtime configuration is decoded from a valid schema-4 `appcfg` active blob at boot. No provider, model, voice, agent, host or key literal exists in source, binary defaults or portal markup. | Gate not stated (rules) | H0-CONTRACT-001; H0-SECRET-SCAN-001; HOST-UNIT-PORTAL-CONFIG-001 | Repository and binary string audit finds approved placeholders only, with no compiled secret/default identity. | DOCUMENT; HOST-UNIT | NOT EXECUTED | NOT MEASURED — schema-4 implementation and host config tests exist (10/10 host ctest PASS), but no repository/binary/portal secret audit or physical H2A closure is recorded; H1 image has no product config. |
 | **YKV-CFG-002** | Missing or invalid required field ⇒ device does not start a conversation loop; it reports the field. | Gate not stated (rules) | H2A-CFG-FIELD-001; H2A-SAVE-NEG; HOST-UNIT-PORTAL-CONFIG-001 | Boot with a required secret absent from an otherwise valid blob shows the field name and stays safe; invalid base URL or missing model/authorization fails closed. | HOST-UNIT; SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | HOST-UNIT parser coverage exists (10/10 host ctest PASS); full serial/network H2A closure is NOT MEASURED and no live secret test is claimed. |
 | **YKV-CFG-003** | Schema-4 configuration uses complete submitted/active blobs with u32 generations and a final commit marker; partial writes never activate a half-valid configuration. | Gate not stated (rules) | H2A-POWERLOSS-001; HOST-UNIT-PORTAL-CONFIG-001 | Fault-injected submit/commit/boot cases preserve the last valid generation or fail closed, never select partial JSON/old secrets. | HOST-UNIT; SERIAL-HIL | NOT EXECUTED | HOST-UNIT config-store mock coverage exists; physical `appcfg` keys are `submitted`, `active`, `meta`. Power-loss generation wraps/commit/recovery remain NOT MEASURED on device. |
@@ -231,7 +256,7 @@ not test passes and supply no compatibility evidence.**
 | **YKV-LLM008** | No transcript, answer or request history is persisted on the device or sent in later turns. Each request is stateless and contains current transcript only; no remote conversation context or service-side memory is assumed or claimed. | H4 | H4-LLM-STATELESS-001; DEV-LLM-MOCK-001 | Consecutive-turn sanitized request comparison and NVS/RAM review show no transcript/answer history or conversation identifier and no history-dependent second body. | SERIAL-HIL; DOCUMENT | **NOT EXECUTED** | This renamed planned test has no execution record and is not legacy acceptance. No product state or history path is claimed. |
 | **YKV-LLM009** | STT, LLM and TTS hostname, port/path and complete Authorization value are independently configured under their own logical fields. No shared auth object, cross-service secret forwarding, custom alternate header or secret alias is allowed; each service obeys the §4.5 strict per-service `headers_json` input grammar. | H4/CFG rules | HOST-UNIT-PORTAL-CONFIG-001; H2A-PORTAL-SEC-001; DEV-LLM-MOCK-001 | Different hosts/credentials per service yield isolated outbound requests; malformed/duplicate/alternate headers are rejected without update, disclosure or use by another service. | HOST-UNIT; NETWORK-HIL; DEV-MOCK-HIL | **NOT EXECUTED** | Planned config-integrity coverage. Host schema-4 parser and test-record duplicate/Authorization checks exist (10/10 host ctest PASS), but no live portal schema-4 runtime or provider credential isolation test is recorded. Review finding: canonical `headers_json` is not implemented; test records retain historical header arrays/extras, and the portal UI restricts Authorization to each panel's dedicated field. |
 | **YKV-WAKE-001** | H4 requires a ready pre-trained **English** microWakeWord model embedded in firmware. No custom Turkish model, no training, no fine-tuning. | H3b | H3B-WAKE-001 | Firmware contains the model; build log names its source and license. | ACOUSTIC; SERIAL-HIL | NOT EXECUTED | NOT MEASURED — no wake model or H3b build. |
-| **YKV-WAKE-002** | Model source and license are included in the repository third-party notices. | H3b | H3B-NOTICE-001 | Notice file lists model name, source URL and license. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
+| **YKV-WAKE-002** | Model source and license are included in the repository third-party notices. | H3b | H3B-NOTICE-001 | Notice file lists model name, source URL and license. | DOCUMENT | **PASS — provenance/notice recorded** | See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md); ESP-SR 2.6.2 upstream license notice retained. Original NOT EXECUTED is superseded only in this documentary respect. |
 | **YKV-WAKE-003** | The exact model file and its wake phrase are **not** fixed by this document; they are a verification item. | H3b | H3B-WAKE-001; H3B-NOTICE-001 | `VERIFY`: chosen model, phrase and license recorded before H3b closes. | DOCUMENT | NOT EXECUTED | NOT MEASURED. |
 | **YKV-WAKE-004** | Wake detection uses 16 kHz, 10 ms frames consistent with the microphone pipeline. | H3b | H3B-WAKE-001 | Frame timing matches capture. | SERIAL-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-WAKE-005** | False-accept and false-reject rates are measured in quiet and noisy conditions and recorded; they are targets, not pre-approved numbers. | H3b | H3B-WAKE-001 | Measurement table exists; any threshold is sponsor-approved later. | ACOUSTIC | NOT EXECUTED | NOT MEASURED — no FAR/FRR. |
@@ -246,8 +271,10 @@ not test passes and supply no compatibility evidence.**
 
 ## 4. Gate coverage index
 
-All gate statuses below are current dispositions, not projections. A later gate cannot waive a
-failed or missing earlier gate.
+All gate statuses below were current dispositions **at their recorded historical snapshot**, not
+projections or current product work. A later gate could not retroactively convert a failed original
+capture into a pass. The separate final end-user acceptance supersedes the blanket blocked/no-runtime
+readiness summary without rewriting the old evidence.
 
 | Gate | Requirement coverage | Authoritative exit criteria | Status | Measurement |
 | --- | --- | --- | --- | --- |
@@ -290,19 +317,22 @@ write counter is **not** physical audio, speaker output, microphone input, or an
 measurement. Conversely, missing acoustic evidence does not convert the valid ten-block serial
 integrity result into a serial transport failure.
 
-No STT, TTS or direct LLM product request was made for this matrix; no OpenClaw product request was
-made either (that integration is retired). No service address, model/voice identity or credential is
-available, no OpenAI-compatible provider credential test exists, and none is invented. No main
-product runtime direct-LLM integration exists. An open local model
+At this matrix's original H1 snapshot, no STT, TTS or direct-LLM product request had been made;
+the then-retired v1.4 Gateway contract had no request either. Service settings and product runtime
+were unavailable **in that dated evidence set**. They are now implemented, configured and accepted
+through the OpenClaw `/v1/chat/completions` channel by the end user; no secret is added here. An
+open local model
 was downloaded explicitly for a standalone offline probe. It processed only 100 ms tone/quiet
 fragments and omitted an explicit rate conversion to the model input; its no-text result is
 **procedure-limited and never quoted as intelligibility**. No service transcript exists.
 Development mocks may later prove labelled client behaviour only; they cannot close a real-upstream
 requirement.
 
-## 7. Required future metric fields
+## 7. Historical unpopulated metric template
 
-These remain **NOT MEASURED** until populated from a real run report:
+These remain unpopulated in the original formal metric template until supplied by an actual run
+report. This is **not an outstanding product-implementation list** after operator acceptance;
+the declaration creates no numerical measurements:
 
 | Area | Required fields |
 | --- | --- |

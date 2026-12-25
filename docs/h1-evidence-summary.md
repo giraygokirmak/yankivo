@@ -4,7 +4,13 @@
 queue-order A/B execution 2026-11-26.  
 **Authoritative requirements:** [requirements v1.4](requirements-v1.4.md).  
 **Procedures:** [test-plan.md](test-plan.md).  
-**Disposition:** **H1 FAIL / gate open**. This summary preserves both historical pre-correction
+**Current product status (2026-12-25):** the end user physically accepted the full working wake →
+capture → STT → OpenClaw → TTS → Voice HAT product. See [final acceptance](product-acceptance.md).
+The report below is a preserved **H1 historical diagnostic disposition: FAIL / gate open at its
+2026-11-25/26 evidence dates**. It does not describe the current product as untested and its H1
+limits are not reopened as product work. The sole tracked follow-up is plaintext NVS credentials.
+
+**Original disposition:** **H1 FAIL / gate open at that snapshot**. This summary preserves both historical pre-correction
 results and the separately identified corrected-assembly results in §8. Section 9 records the
 subsequently authorized image replacement and one executed A/B pair. It is not a substitute for
 preserved primary artifacts or a claim that unexecuted tests passed.

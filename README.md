@@ -8,49 +8,89 @@
   Listen. Think. Echo.
 </div>
 
-> **Status:** Phase 1 H1 is **FAIL/open**. The bounded H1 diagnostic firmware builds and flashes;
-> ten-block raw serial capture integrity passes; the new image passes the explicit-write software
-> counter gate and bounded tone comparison, while H1 remains open. No intelligible
-> device-microphone result has been established. H0 is **closed** by operator confirmation on
-> 2026-12-16. For H1 development the operator working convention **slot 0 = right microphone,
-> slot 1 = left microphone** is accepted without a further mapping trial. DSP, wake-word and
-> end-to-end turn testing remain unverified or blocked. The 192 KiB boot capture arena still does
-> not fit, so the STT panel streams Voice HAT slot 0 to the provider while it records (chunked
-> multipart, no capture buffer bound), ends on ~1 s of silence or on the page button, and the
-> configured real endpoint accepts the stream; that is a command-level device capture, not an
-> accepted acoustic result. No product STT/turn/TTS loop has been executed. The STT panel's
-> silence end is now the configured `silence_ms` (default 600 ms, 300-2000 ms, stored in NVS).
-> See the [current H1 evidence summary](docs/h1-evidence-summary.md).
+> **PRODUCT ACCEPTED — END-TO-END OPERATOR CONFIRMATION (2026-12-25).** The end user tested the
+> physical device and accepted it as a working end-to-end product: **“Hi, Jason” wake →
+> acknowledgement chime → Voice HAT capture → STT → OpenClaw `/v1/chat/completions` → TTS →
+> Voice HAT playback → idle/listening again**. The STT → turn → LLM → TTS real-upstream chain,
+> OpenClaw channel integration, ESP-SR WakeNet physical detection, product runtime, credential/config
+> persistence and plaintext backup/restore are all in active use and their acceptance tests are
+> **COMPLETE / ACCEPTED** by operator declaration.
+>
+> This record supersedes all earlier repository statements that these flows were unimplemented,
+> untested, blocked, missing credentials or awaiting acoustic/product acceptance. Those dated
+> statements remain below only as historical development evidence; they are not outstanding work.
+>
+> **Only tracked follow-up:** Wi-Fi/provider credentials in NVS are stored **unencrypted, as
+> plaintext**. Physical extraction can therefore recover them; this is the sole open product-risk
+> tracking item, and current acceptance does not imply that encryption exists.
+>
+> **Operational scope:** wake is available only while Wi-Fi/time are ready and no capture, upstream
+> processing, playback, configuration or backup operation is active. The 120 ms cue is emitted only
+> for an accepted wake start, before microphone capture; panel starts, rejected starts and manual
+> playback do not produce it. Capture uses Voice HAT I2S slot 0 and ends on configured silence
+> (`silence_ms`, default 600 ms) or an explicit stop. The STT panel shares the same downstream
+> chain. HTTP is supported for configured service development/LAN use; HTTPS uses certificate
+> validation. No host Python process or custom Yankivo backend is required.
+>
+> See [final physical acceptance](docs/product-acceptance.md) and
+> [the implementation supplement](docs/requirements-v1.4-supplement.md). Detailed older H1 records
+> remain preserved as history.
 
-The target is one offline-configured ESP32-WROOM/NodeMCU-32S with a Google AIY Voice HAT V1.
+The product is one locally configured ESP32-WROOM/NodeMCU-32S with a Google AIY Voice HAT V1.
 The name combines the Turkish word "yankı" (echo) with the idea of voice.
 
-## Target product architecture
+## Using the working device
+
+1. Join `yankivo-setup` on an unconfigured device and save Wi-Fi through the portal. A verified
+   configuration subsequently boots in STA mode. The portal is also reachable by its assigned IP
+   or `http://yankivo.local` on the trusted LAN.
+2. In the STT, LLM and TTS test panels, save the service base URL (ending in `/v1`), model,
+   Authorization and other required fields. For wake-driven use, a valid STT record is required;
+   the shared flow subsequently uses saved LLM and TTS test settings. Configure the LLM base URL
+   for OpenClaw; optional JSON extras may include its top-level `user` session key. Saving the full
+   main `#settings` form enables the separate schema-4 `appcfg` product turn path. Panel saves do
+   not fill `appcfg`, so the complete main configuration also needs its own accepted save.
+3. Say **“Hi, Jason”**. A short cue confirms an accepted wake; speak the request. Recording ends
+   after silence (or with the panel's stop button), then STT → LLM → TTS runs automatically. A
+   heartbeat prompt can play while the request is processed. The microphone and wake listener stay
+   disabled throughout response playback.
+4. The STT panel's device-record button exercises the same capture and downstream chain without
+   speaking the wake phrase. `POST /api/turn` is an additional development trigger for a complete
+   schema-4 product configuration. Portal backup/restore is plaintext JSON and contains service
+   secrets; store it only in a trusted location.
+
+Normal use needs no USB serial connection, browser tab, Python bridge or custom companion server.
+Configuration and status are available through the device portal; serial diagnostics are optional.
+
+## Deployed product architecture
 
 ```text
 HAT microphone ──I2S──> ESP32 firmware
-                          ├── HTTPS: existing STT service (/v1)
-                          ├── HTTPS: existing OpenClaw Gateway (/v1/chat/completions, non-streaming)
-                          └── HTTPS: existing TTS service (/v1)
+                          ├── ESP-SR WakeNet9s: “Hi, Jason”
+                          ├── HTTP(S): configured STT (/v1/audio/transcriptions)
+                          ├── HTTP(S): OpenClaw channel (/v1/chat/completions, non-streaming)
+                          └── HTTP(S): configured TTS (/v1/audio/speech, WAV)
 HAT speaker <────I2S──────────────┘
 ```
 
-The firmware orchestrates STT → OpenClaw → TTS directly. The product has **no Python backend,
-bridge, database, intermediate relay, or custom companion service**. OpenAI-SDK-compatible field
-contracts are selected in device NVS; real provider/model/voice/agent identifiers and credentials
-must not be baked into source or published in reports.
+The firmware orchestrates STT → OpenClaw Chat Completions → TTS over the configured LLM base URL.
+OpenClaw is an external service; the integration is an HTTP client, **not a bundled OpenClaw
+Gateway, plugin runtime, Protocol A relay or custom backend**. Its optional configured `user`
+value is available through saved JSON extras when an OpenClaw deployment uses a stable session key.
+Real provider/model/voice/agent identifiers and credentials must not be published in reports.
 
 This repository does not bundle STT/TTS models or OpenClaw itself. Those are existing services.
 Phase 1 isolates microphone and speaker paths first, has no AEC/barge-in, and runs half-duplex on
 one tested route and command. A Python host tool is only an operator-side test/analysis utility,
 not part of the deployed system.
 
-## Current diagnostic scope
+## Current implementation and retained development diagnostics
 
-- `firmware/` contains an ESP-IDF v5.4.1 H1 diagnostic source plus host-tested product modules
-  (configuration store, setup portal, Wi-Fi management, turn control, wake and upstream client
-  scaffolding). These modules compile and pass host unit tests only; they have not been validated
-  on device and are not yet a verified product runtime.
+- `firmware/` contains the working ESP-IDF v5.4.1 product configuration, setup portal, Wi-Fi
+  management, Voice HAT capture/playback, WakeNet9s listener and STT/LLM/TTS orchestration. It also
+  carries host-tested helpers (including FIR/VAD/audio-ring code) that are **not part of the
+  production conversion path**. Host coverage, real-provider runs and the operator's physical
+  acceptance are reported separately so the exact evidence remains reproducible.
 - The product build is RAM-trimmed for this board: Bluetooth, IPv6, WPA3/OWE/Enterprise Wi-Fi and
   mDNS console/browse code are disabled, Wi-Fi/lwIP buffers and task stacks are reduced, and the
   setup AP DNS record is IPv4-only. The TTS test-panel streaming path still needs the larger
@@ -79,8 +119,9 @@ not part of the deployed system.
 
 Physical access to the boards, debugger, flash or reset controls is a **full-compromise boundary**.
 NVS/flash contents, including Wi-Fi and upstream secrets, are treated as extractable and modifiable;
-there is no NVS/flash encryption or secure-element mitigation in Phase 1. Do not provision a device
-that an untrusted person can access.
+there is no NVS/flash encryption or secure-element mitigation in Phase 1. **This plaintext-NVS
+credential exposure is the sole remaining product follow-up.** Do not provision a device that an
+untrusted person can access.
 
 The local portal is open, unauthenticated HTTP, including after setup. Portal authentication and
 CSRF protection are accepted out-of-scope risks, not implemented safeguards. **LAN-only deployment
@@ -95,30 +136,41 @@ provider responses, but this does not mitigate physical extraction or LAN traffi
 
 ## Repository layout
 
-- `firmware/` — H1 ESP-IDF source and target board configuration
+- `firmware/` — ESP-IDF product source, retained H1 diagnostics and target board configuration
 - `hardware/` — NodeMCU/Voice HAT V1 pin mapping, power choices, and BTL constraints
 - `hardware/references/` — operator-supplied generic pinout illustrations, checksums and use limits
-- `openclaw/` — integration notes, not a local backend
+- `openclaw/` — working `/v1/chat/completions` channel integration notes; OpenClaw is external
 - `docs/` — requirements v1.4, architecture, protocol, H1 diagnostics, test plan, and traceability
 - `tools/` — operator-side diagnostic collection and validation only
 - `assets/brand/` — logo and icon source files
 
 ## Start here
 
-Read [requirements v1.4](docs/requirements-v1.4.md) as the implementation baseline and
-[test plan](docs/test-plan.md) for gate/evidence definitions. Read
+Read [final product acceptance](docs/product-acceptance.md) for current status and
+[requirements v1.4](docs/requirements-v1.4.md) plus the [implementation supplement](docs/requirements-v1.4-supplement.md)
+for implementation decisions. See [OpenClaw integration](openclaw/README.md) for the deployed
+channel. The [test plan](docs/test-plan.md) preserves original procedures and evidence definitions.
+Read
 [hardware wiring](hardware/README.md) before powering the board: use only one approved power path
 and never ground the BTL speaker negative terminal. [H1 diagnostic framing](docs/h1-serial-diagnostics.md)
-describes the actual bounded records and their counter limitations. No product provisioning or
-upstream run is available yet.
+describes the actual bounded records and their counter limitations. These diagnostic records are
+historical; the working product flows and their operator-confirmed status are summarized above.
 
 ## License and contributions
 
-MIT, copyright Macit Giray Gökırmak, 2026. See `LICENSE`. Contributions must distinguish target
-architecture from executed measurements and must not submit credentials, real speech recordings, or
-unverified hardware-success claims.
+MIT, copyright Macit Giray Gökırmak, 2026. See `LICENSE`. Third-party components, model provenance
+and notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Contributions must distinguish
+architecture from executed measurements and must not submit credentials, real speech recordings or
+unsubstantiated hardware-success claims.
 
-## Device-side STT -> LLM -> TTS -> Voice HAT chain (2026-12-18)
+## Historical implementation and evidence log
+
+The following dated entries preserve the development sequence. Their `NOT EXECUTED`, `BLOCKED`,
+`incomplete` and `NOT MEASURED` clauses apply only to the named historical increment and test scope;
+they are superseded by the current product status above where those matters have since been
+operator-confirmed. Do not use these entries as the current device-summary page.
+
+### Device-side STT -> LLM -> TTS -> Voice HAT chain (2026-12-18)
 
 - When the STT panel's device recording finishes, the unchanged transcript is sent to the saved LLM
   test settings (model, headers, extra fields) and the answer is sent to the saved TTS test
@@ -135,9 +187,10 @@ unverified hardware-success claims.
   `TTS-PLAY: ms=3874 dma_ovf=0 result=0`, `PIPE: done llm=200 tts=200 bytes=171564 samples=186687`.
   When the real LLM service answered 409, both the chain and the manual LLM test reported
   `upstream_status` 409. The temporary mock endpoint was removed and the stored LLM URL restored.
-- Limits: audio was not listened to (ACOUSTIC **NOT EXECUTED**), and no real spoken end-to-end
-  turn with the real LLM was executed (**NOT EXECUTED**). The chain uses the saved test settings
-  (`llmtest`/`ttstest`), not the incomplete product `appcfg`.
+- 2026-12-18 limits: audio had not been independently listened to, and a real spoken end-to-end
+  turn with the real LLM had not yet run (**historical NOT EXECUTED**). The chain used saved test
+  settings (`llmtest`/`ttstest`), not the then-staged product `appcfg`. The operator later
+  confirmed real end-to-end use; that confirmation supersedes these historical non-execution notes.
 
 - **System prompt on every LLM request (2026-12-18).** The LLM test panel keeps its
   `İstek metni` box as the user message and also has a `Sistem istemi (system rolü; boşsa
@@ -247,7 +300,7 @@ unverified hardware-success claims.
   `#stt-test`, no `id="services"`/`.service-settings` and no combined heading, each service's
   fields inside its own test panel and unique, one timeout/Authorization/URL/model label and
   control per panel, one STT language, one TTS voice, the default silence status text, no old
-  duplicate controls and zero `maxlength`. Limits and review findings: autonomous `appcfg`
+  duplicate controls and zero `maxlength`. **Limits and review findings at that dated increment:** `appcfg`
   remains staged Wi-Fi-only (`complete:false`, service endpoints empty); full-service save,
   captive OS prompts, BOOT30, mDNS collision and power-loss wrap are NOT MEASURED; no pipeline
   was re-recorded on this image; ACOUSTIC remains **NOT EXECUTED**. The test-record backend API
@@ -299,8 +352,8 @@ unverified hardware-success claims.
   stored Authorization. Host results are allocation-budget software evidence only; actual device
   heap headroom/soak remains NOT MEASURED.
 
-- **HTTP 409 from the real LLM (2026-12-18).** The `user` extra (`yankivo/esp32/main`)
-  maps every device request to one OpenClaw session, `agent:main:openai-user:yankivo/esp32/main`.
+- **HTTP 409 from the real OpenClaw channel (2026-12-18).** A device-configured `user` extra
+  maps the shared wake/test-record requests to one external OpenClaw session identifier.
   When that session is archived, `/v1/chat/completions` answers 409 and the chain reports
   `upstream_status` 409 at stage `llm`. Fix: Control UI -> Sessions -> All -> session menu ->
   "Restore session". After restoring, a real device capture ran the full chain: transcript
@@ -336,8 +389,9 @@ unverified hardware-success claims.
   device boot, most likely a brown-out or capture-arena allocation failure on the weak USB/board
   supply — `Audio capture arena unavailable`, 69,440 bytes captured — not reproduced in the two
   runs afterward). Limits: the heartbeat rhythm, the “slightly mechanical” character reported by
-  the operator and the 40% level were not listened to by the agent (ACOUSTIC **NOT EXECUTED**);
-  the operator's listening check is outstanding.
+  the operator and the 40% level were not listened to by the agent (historical ACOUSTIC
+  **NOT EXECUTED** for the assistant-side listening check). The end user's subsequent physical
+  listening and complete-product acceptance are recorded above.
 
 - **HTTPS chain with the saved 18,606-character prompt, heap telemetry and record-path fix
   (2026-12-20).** Two consecutive live device runs with a real HTTPS LLM endpoint (temporary

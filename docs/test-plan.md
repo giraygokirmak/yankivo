@@ -2,14 +2,34 @@
 
 ## 1. Document status
 
-This plan targets the sponsor-approved **v1.5 direct stateless LLM baseline dated 2026-11-26**.
-The baseline file keeps the legacy name `requirements-v1.4.md`. OpenClaw is retired contractual
-history only and there is no active OpenClaw integration. Old `YKV-OC-*` requirements and gateway test
-IDs are not renamed passes. No main product runtime integration or provider credential test exists.
-All new host-unit and mock tests listed below are **PLANNED / NOT EXECUTED**; renaming tests does not
-create evidence. The separate H1/H1b record is unchanged by this contract documentation.
+This plan originated against the sponsor-approved **v1.5 direct LLM baseline dated 2026-11-26**.
+The file preserves the original gate procedures, test vocabulary and dated evidence. At inception,
+no main product runtime/provider credential test existed and the host/mock tests were planned.
+The v1.4 `oc.*` Gateway-agent requirements/test labels are retired; renaming them does not prove
+any new behavior.
 
-This is a test plan; its H1 execution disposition is indexed separately in
+> **CURRENT PRODUCT DISPOSITION — ACCEPTED (2026-12-25).** The end user physically tested and
+> accepted the working end-to-end product at `da5d51d`. Product runtime, real upstream STT -> turn
+> -> LLM -> TTS, the OpenClaw `/v1/chat/completions` channel, physical WakeNet9s “Hi, Jason”
+> detection/listening, configuration/credential persistence and backup/restore are complete.
+> **There is no open product test/implementation backlog; the sole named follow-up is unencrypted
+> plaintext credentials in NVS.** See [final physical acceptance](product-acceptance.md).
+> The original all-H4/H5 `BLOCKED`, `NOT EXECUTED`, `NOT MEASURED`, missing-credential and absent-
+> runtime statements are historical procedure snapshots. They are not current product status and
+> are not relabelled as newly measured numeric passes.
+
+## Historical baseline plan and execution increments
+
+The following numbered sections retain the original plan and development-record context. Use the
+acceptance record above, not those initial dispositions, for current product readiness.
+
+### 1.1 Original baseline execution disposition
+
+**Historical original section:** every initial H1/H2/H3/H4 disposition in this retained section
+belongs to the evidence of its date. It is superseded for current product readiness by the final
+physical acceptance above.
+
+The historical H1 execution disposition is indexed separately in
 [h1-evidence-summary.md](h1-evidence-summary.md) with exact artifact identities. The authorized H1
 image `D1B03A99...CBCBCD` passes only the bounded software/explicit-write and paired acoustic
 subchecks recorded there: 307/307 writes, 0 active-write queue events, measured 2.9 s enabled host
@@ -34,9 +54,11 @@ Yankivo ESP32 firmware
 ```
 
 The OpenAI-compatible SDK-shaped exchange is **only an HTTP envelope**, not an SDK runtime dependency.
-Every request contains the optional saved `system_prompt` as a leading system message (omitted
-when empty) and current transcript text in exactly one user message plus configured model and
-`stream:false`; no history, agent, conversation ID, tools or service-side context is used. The device
+Requests contain the optional saved `system_prompt` and current transcript text in exactly one
+user message, configured model and `stream:false`. The shared wake/panel chain supports saved
+JSON extras; OpenClaw's optional top-level `user` identifies an external session. This does not
+store device-side history or bundle an agent runtime. The full `appcfg` route retains its stricter
+configuration envelope plus the saved system prompt. The device
 must not call `/models`. Response Content-Type must be JSON and `choices[0].message.content` a
 nonempty string. Invalid JSON/shape/type, empty choices, tool replies, truncation and over-cap responses
 are rejected. Text paths have no fixed character cap: request buffers are sized dynamically from the
@@ -52,9 +74,10 @@ this project. Host-side scripts, mocks, serial capture tools, packet analysers, 
 tools are **development-only test instruments**. They are not product dependencies and must not be
 represented as deployed services.
 
-STT, TTS and the selected direct LLM service are existing external upstreams, not services deployed
-by this project. Their real base URLs, account/model/voice identifiers, and credentials remain
-unknown and must be entered on the device in later authorized work. Physical NVS schema 4 stores one
+STT, TTS and the selected OpenClaw LLM channel are existing external upstreams, not services
+deployed by this project. Real base URLs, account/model/voice identifiers and credentials were
+unavailable at inception; they are now configured in device NVS and tested through the accepted
+physical product. Secret values remain outside this repository. Physical NVS schema 4 stores one
 opaque versioned `appcfg` blob in `submitted` and `active` keys plus `meta` with u32 generation and
 commit state. Logical settings include independent `{stt,tts,llm}.base_url`, model IDs and
 `{stt,tts,llm}.authorization_value`; the latter are NVS-only actual complete header values, not public
@@ -168,9 +191,9 @@ The gate order is:
 | H2b | SNTP and CA validation for STT, TTS and LLM; secret-free logs | Wrong/expired certificate fails with no bypass; SNTP blocked case; live-turn log audit clean. Authorized real-provider setup precedes full-turn H4; see section 11 |
 | H2c | Product memory feasibility: ring capacity/placement, sequential TLS, TTS chunks, wake-arena estimate, heap floor | Actual H2C-MEM-001 product memory/connection report. Labelled development mocks may exercise representative upstream stages during that report, but standalone mock traces do not close the gate or provide real-provider acceptance |
 | H3 | Real direct STT contract, error mapping/empty transcript and WER | Real-device STT calls with transient NVS credentials, contract/error evidence, sanitized WER table |
-| H3b | Ready English wake model before E2E | Actual-device wake and non-wake acoustic runs |
-| H4 | Wake/cancel/no-speech/LED plus actual LLM and TTS real-device contracts and speaker path | 10/10 quiet turns, actual audio/stage timings, direct real LLM service/TTS traces, physical speaker capture, error containment and mic-off playback evidence |
-| H5 | Recovery, TLS/resource stability, memory, one-hour soak and configured direct LLM upstream restart | Soak series, fault matrix, leak/reconnect/error trends; no OpenClaw restart is in scope because that integration is retired |
+| H3b | Ready English wake model before E2E; implemented selection is WakeNet9s `wn9s_hijason` | Actual-device wake/non-wake acoustic runs; physical detection/flow is accepted in the final product record |
+| H4 | Wake/capture, real OpenClaw/TTS contracts and speaker path | End-to-end product acceptance; the initially proposed 10/10/timing/LED fields are historical measurement requirements, not claimed new counts |
+| H5 | Recovery, TLS/resource stability, memory and upstream restart | Original soak/fault-matrix procedure; final operator acceptance supersedes its blanket no-product/blocked disposition without inventing a duration or trend |
 
 A later gate cannot waive missing evidence from an earlier gate. A successful unit test, self-test,
 compile, host simulation, or development mock does not satisfy a hardware, acoustic, or real-upstream
@@ -880,12 +903,12 @@ Existing records may use these aliases only for indexing; legacy prefixes do not
 | H3-TTS-SPEAKER-002 | H4-TTS-SPEAKER-002 |
 | H3-CONTRACT-CHAIN | H4-CONTRACT-CHAIN |
 
-No actual STT/TTS/LLM address, identity or credential is available
-for the current H1 test disposition. Real-upstream execution remains BLOCKED. When authorized,
-credentials and real configuration are entered via the portal into NVS by
-the operator. Do not copy them to the host. Do not put real provider IDs, model/voice IDs, endpoint
-hostnames, account names, or Authorization values in artifacts. Use labels `STT`, `TTS`, `DIRECT_LLM`
-and a sanitized configuration fingerprint approved for correlation.
+At the original H1/H3 snapshot no actual STT/TTS/LLM settings were available and real execution was
+blocked. This is no longer the product state: the operator supplied the settings through the portal
+and completed real upstream and physical acceptance. Never copy real values to the host or put
+provider/model/voice IDs, endpoint hostnames, account names or Authorization values in artifacts.
+Use sanitized labels and fingerprints for correlation. The table below remains the retained
+procedure, not an instruction to repeat already accepted product integration.
 
 | Test | Real-device action | Evidence and limits |
 | --- | --- | --- |
@@ -916,18 +939,22 @@ H3-LLM-REAL, H3-TTS-REAL, H3-TTS-SPEAKER and H3-CONTRACT-CHAIN are legacy names 
 evidence retained by traceability aliases, not H3 real-provider closure. All memory observations
 remain attached to their actual run.
 
-## 14. H3b: ready English wake model
+## 14. H3b: ready English wake model (historical procedure; selection now implemented)
 
-A ready English wake model must be selected, licensed for use, packaged reproducibly, and running on
-the actual device before H4. No model training is presumed by this plan.
+The implemented selection is pre-trained **ESP-SR WakeNet9s `wn9s_hijason`, “Hi, Jason”**, not
+microWakeWord. It is packaged from locked `espressif/esp-sr` 2.6.2 in firmware. The end user has
+physically exercised detection, listening, STT forwarding and the full accepted response chain.
+No model training occurred. The original licencing/third-party notice bookkeeping and FAR/FRR
+fields below are not fabricated by the functional acceptance.
 
 ### H3B-NOTICE-001 — selected model and third-party notice
 
 Record the selected model file, exact wake phrase, source URL, licence, artifact hash, reproducible
 build provenance, and 16 kHz / 10 ms framing compatible with capture. Add model name, source URL and
 licence to the repository third-party notices per `YKV-WAKE-001`–`004`; no custom Turkish training
-or fine-tuning is allowed. These are NOT EXECUTED with no selection recorded. Passing this document
-check does not supply a model or close H3b.
+or fine-tuning is allowed. The original unselected/no-notice notes were superseded: current
+selection and [third-party notices](../THIRD_PARTY_NOTICES.md) are recorded. Physical H3b behavior
+is accepted; FAR/FRR numbers are still only actual measured values, never fabricated.
 
 `H3B-WAKE-001` uses the actual host speaker and actual device microphones at recorded positions and
 levels. Run the approved English wake phrase from different voices/renderings, distances and room
@@ -942,14 +969,17 @@ is not a pass. TTS playback must not accidentally retrigger the device.
 
 ## 15. H4: direct LLM, TTS and actual acoustic end-to-end
 
-These are planned tests, all BLOCKED or NOT EXECUTED because there is no main product runtime
-integration, configured provider addresses/model identities/credentials or provider credential test.
+These were initially planned tests, all blocked or unexecuted because runtime and provider settings
+were unavailable at that baseline date. They are now completed in product/physical acceptance as
+declared by the end user on 2026-12-25. The individual original case descriptions below remain
+procedure labels; their absence of a numerical result in this document is not a current product
+backlog or evidence that the accepted flow fails.
 
 ### H4 direct TTS and stateless LLM contracts
 
 | Test | Real-device action | Evidence and limits |
 | --- | --- | --- |
-| H4-LLM-REAL-001 | **BLOCKED / NOT EXECUTED.** With separately authorized operator configuration, send current transcript in exactly one user message plus NVS `llm.model_id` and stream=false directly to `{llm.base_url}/chat/completions`; use retained `llm.authorization_value` verbatim, no tools/history/agent/conversation ID/custom gateway header or management `/models` call | Actual HTTPS route, JSON Content-Type, `choices[0].message.content` nonempty string and timings/length by sanitized labels; strict malformed/truncated/over-cap cases labelled mock only; next-turn recovery and socket-close cancellation/no second request; no secret value recorded. New renamed test, not a legacy pass |
+| H4-LLM-REAL-001 | **Current: ACCEPTED physical OpenClaw channel (2026-12-25); originally BLOCKED at baseline.** Uses configured `/chat/completions`, retained Authorization, model/system/current-user fields and stream=false. Test-record extras support OpenClaw top-level `user`; no Yankivo backend or `/models` call. | Physical working-flow acceptance plus sanitized existing HTTP 200 observations; no secret values. The old blocked label is historical, not a newly attributed `YKV-OC-*` pass. |
 | H4-TTS-REAL-001 | Send deterministic non-personal text directly to real TTS with NVS model/voice, `response_format=wav` and configured speed | Actual bounded WAV/format/timing metadata; long-input policy, non-WAV/malformed/truncated failures validated by labelled DEV mock; model/voice only from NVS |
 | H4-TTS-SPEAKER-002 | Play returned TTS WAV at 16, 24 and 48 kHz through bounded decoding/chunks and physical speaker | Correct pitch/duration, measured peak heap and independent host-microphone capture; start TX, 5–10 ms, enable, PCM, disable, stop TX visible in logs; amplifier low on every failure |
 | H4-CONTRACT-CHAIN | Execute actual device STT -> direct LLM -> TTS in sequence | Every device stage starts from the previous response; no host relay/backend; no portal required; no upstream identity in evidence. Resource/connection trace proves no overlapping external TLS sessions (`YKV-TTS-009` H4 aspect), complementing `H2C-MEM-001` |
@@ -1093,16 +1123,22 @@ A review must reject evidence that:
 - presents an ESP-IDF failure value, artifact hash, GPIO readback, DMA/write/event counter as
   audible/physical audio, or requires an electrical value despite the `YKV-HW-007` waiver.
 
-All measurements other than the explicitly qualified H1 observations remain **NOT MEASURED**. H1 is
-FAIL/open. The sixteen raw captures preserve a ten-block serial-integrity subcheck, not physical
-microphone mapping/alignment/intelligibility. The separately authorized image pair preserves clean
-explicit-write and bounded acoustic software-assisted subchecks (307/307 writes, zero active queue
-events, measured 2.9 s enabled/zero disabled host windows); the historical full-write failures and
-their critical disposition are not deleted or converted into a gate PASS. Electrical measurements
-are sponsor-waived and NOT MEASURED. H1's seven synthetic host-unit DSP tests remain 7/7 host-unit
-only and NOT INTEGRATED into any device product path. Real STT/TTS/direct-LLM upstream tests are
-BLOCKED by absent addresses, identities and credentials. No OpenClaw, direct-LLM product-runtime,
-provider credential, firmware deployment or new hardware test was run for this documentation update.
+### 18.1 Preserved initial-report limitations
+
+At the original report, measurements other than the qualified H1 observations were unmeasured and
+H1 was FAIL/open. The sixteen raw captures preserve a ten-block serial-integrity subcheck, not
+physical microphone mapping/alignment/intelligibility. The separately authorized image pair
+preserves clean explicit-write and bounded acoustic software-assisted subchecks (307/307 writes,
+zero active queue events, measured 2.9 s enabled/zero disabled host windows); the historical
+full-write failures are not deleted or converted into a gate PASS. Electrical measurements were
+sponsor-waived. H1's synthetic FIR/VAD tests remain host-only and not integrated into the deployed
+production conversion path.
+
+Real upstream and product-runtime tests were blocked by absent configuration at that old increment.
+The subsequent [final physical acceptance](product-acceptance.md) supersedes those old status
+statements: STT/turn/OpenClaw/TTS, wake/acoustic listening, product configuration/persistence and
+backup/restore are complete. This documentation update did not rerun those tests or invent
+metric values; the old limits are preserved rather than used as a current product backlog.
 
 ## Live device validation update (2026-12-20)
 
