@@ -33,6 +33,7 @@ void ykv_llm_test_defaults(ykv_llm_test_config_t *config)
     config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
     config->timeout_s = YKV_LLM_TEST_TIMEOUT_DEFAULT;
     config->silence_ms = YKV_LLM_TEST_SILENCE_DEFAULT_MS;
+    config->followup_ms = YKV_LLM_TEST_FOLLOWUP_DEFAULT_MS;
     (void)memcpy(config->language, "tr", 3U);
 }
 
@@ -75,6 +76,14 @@ uint16_t ykv_llm_test_silence_ms(const ykv_llm_test_config_t *config)
         return YKV_LLM_TEST_SILENCE_DEFAULT_MS;
     }
     return config->silence_ms;
+}
+
+uint16_t ykv_llm_test_followup_ms(const ykv_llm_test_config_t *config)
+{
+    if (config == NULL || config->followup_ms > YKV_LLM_TEST_FOLLOWUP_MAX_MS) {
+        return YKV_LLM_TEST_FOLLOWUP_DEFAULT_MS;
+    }
+    return config->followup_ms;
 }
 
 static bool visible_text(const char *text, size_t length)
@@ -314,6 +323,7 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         !visible_text(config->language, strlen(config->language)) ||
         strlen(config->language) > APP_CONFIG_LANGUAGE_MAX ||
         config->timeout_s < 1U ||
+        config->followup_ms > YKV_LLM_TEST_FOLLOWUP_MAX_MS ||
         !ykv_llm_test_system_prompt_valid(config->system_prompt) ||
         (config->system_prompt == NULL && config->system_prompt_length != 0U) ||
         (config->system_prompt != NULL &&
@@ -605,8 +615,8 @@ static void adopt_config(ykv_llm_test_config_t *destination,
 
 static ykv_config_input_status_t apply_json_internal(
     const ykv_llm_test_config_t *current, const char *body, size_t body_length,
-    bool allow_insecure_http, ykv_llm_test_config_t *candidate,
-    ykv_config_input_error_t *error)
+    bool allow_insecure_http, bool stored_record,
+    ykv_llm_test_config_t *candidate, ykv_config_input_error_t *error)
 {
     if (error != NULL) {
         error->status = YKV_CONFIG_INPUT_OK;
@@ -638,6 +648,10 @@ static ykv_config_input_status_t apply_json_internal(
         return YKV_CONFIG_INPUT_MEMORY;
     }
     copy_config_without_prompt(current, scratch);
+    /* A stored/legacy restore has no ambient "current" settings: an omitted
+     * followup_ms deliberately means off, preserving pre-feature behavior.
+     * A partial panel POST still retains its current followup_ms. */
+    if (stored_record) scratch->followup_ms = YKV_LLM_TEST_FOLLOWUP_LEGACY_MS;
     /* Parse the caller's already-bounded buffer in place. cJSON is told the
      * exact length; trailing whitespace is checked below so no second copy of
      * the POST/record body is needed. */
@@ -658,7 +672,7 @@ static ykv_config_input_status_t apply_json_internal(
     bool seen_schema = false;
     bool seen_url = false, seen_model = false, seen_voice = false;
     bool seen_language = false, seen_timeout = false, seen_headers = false;
-    bool seen_silence = false, seen_extras = false;
+    bool seen_silence = false, seen_followup = false, seen_extras = false;
     bool seen_system_prompt = false;
     const cJSON *child = NULL;
     if (result == YKV_CONFIG_INPUT_OK) cJSON_ArrayForEach(child, root) {
@@ -743,6 +757,16 @@ static ykv_config_input_status_t apply_json_internal(
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "silence_ms", &result); break;
             }
             scratch->silence_ms = (uint16_t)child->valuedouble;
+        } else if (strcmp(child->string, "followup_ms") == 0) {
+            if (seen_followup) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "followup_ms", &result); break; }
+            seen_followup = true;
+            if (!cJSON_IsNumber(child) ||
+                child->valuedouble < (double)YKV_LLM_TEST_FOLLOWUP_MIN_MS ||
+                child->valuedouble > (double)YKV_LLM_TEST_FOLLOWUP_MAX_MS ||
+                child->valuedouble != (double)(int)child->valuedouble) {
+                fail(error, YKV_CONFIG_INPUT_NUMBER, "followup_ms", &result); break;
+            }
+            scratch->followup_ms = (uint16_t)child->valuedouble;
         } else if (strcmp(child->string, "headers") == 0) {
             if (seen_headers) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "headers", &result); break; }
             seen_headers = true;
@@ -802,7 +826,9 @@ static ykv_config_input_status_t apply_json_internal(
     /* Omitting system_prompt keeps the previous prompt. When candidate aliases
      * current (stored-record parse) the existing prompt can simply be moved
      * through scratch; otherwise duplicate it only now, after the parse tree
-     * and any transferred new prompt are the only large allocations left. */
+     * and any transferred new prompt are the only large allocations left.
+     * A stored record without followup_ms keeps legacy followup=0 (set before
+     * parsing). */
     if (!seen_system_prompt && current->system_prompt != NULL) {
         if (candidate == current) {
             scratch->system_prompt = current->system_prompt;
@@ -839,7 +865,7 @@ ykv_config_input_status_t ykv_llm_test_apply_json(
     ykv_config_input_error_t *error)
 {
     return apply_json_internal(current, body, body_length, allow_insecure_http,
-                               candidate, error);
+                               false, candidate, error);
 }
 
 ykv_config_input_status_t ykv_llm_test_apply_stored_json(
@@ -848,7 +874,7 @@ ykv_config_input_status_t ykv_llm_test_apply_stored_json(
     ykv_config_input_error_t *error)
 {
     return apply_json_internal(current, body, body_length, allow_insecure_http,
-                               candidate, error);
+                               true, candidate, error);
 }
 
 /* Direct, allocation-free JSON writer for the stored and public config views.
@@ -978,6 +1004,8 @@ static bool write_config_json(const ykv_llm_test_config_t *config,
     config_json_uint(&writer, config->timeout_s);
     config_json_text(&writer, ",\"silence_ms\":");
     config_json_uint(&writer, config->silence_ms);
+    config_json_text(&writer, ",\"followup_ms\":");
+    config_json_uint(&writer, config->followup_ms);
     config_json_text(&writer, ",\"headers\":[");
     for (size_t i = 0U; i < config->header_count && writer.ok; ++i) {
         if (i != 0U) config_json_char(&writer, ',');

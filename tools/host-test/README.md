@@ -31,6 +31,10 @@ not a successful test.
   mapping, audio-read failure handling and an 18,606-character system prompt
   with a 2,048-character user prompt in the mocked LLM request body. No socket,
   TLS session or provider is contacted.
+- `test_llm_test_followup.c`: focused `followup_ms` validation, valid limits,
+  duplicate/type rejection, partial-POST retention, legacy stored-record disable
+  semantics, and `stttest` backup round-trip. No capture/playback lifecycle or
+  provider request is executed.
 - `test_config_store_esp.c`: explicitly mocked NVS sequencing, corruption
   rejection, I/O failure rollback, and opening/clearing, using the shared
   `nvs_mock.c` partition-aware mock. This does not prove physical power-cut
@@ -49,7 +53,11 @@ not a successful test.
   save+load, malformed/escaped/duplicate/embedded-NUL inputs, Authorization retention and TTS speed
   formatting. Without GNU ld wrapping the accounting helpers are no-ops.
 
-Coverage totals 10/10 CTest targets (including `llm_test_store_mock`).
+With the new `llm_test_followup` target the suite has 11 CTest targets in total.
+On 2026-12-25 a **host-only, unsanitized** MinGW GCC 16.2.0 run completed **11/11 PASS**.
+That outcome covers no capture/playback lifecycle, no physical power cut, and no
+multi-turn device acceptance. Measured device multi-turn results are documented
+separately in `firmware/README.md`; these host tests do not prove them.
 Compile warnings are errors (`-Wall -Wextra -Wpedantic -Werror` on GCC/Clang).
 `YKV_HOST_SANITIZERS=ON` requires an instrumented executable that compiles,
 links and runs. MinGW availability alone does not establish ASan/UBSan

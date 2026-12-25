@@ -120,8 +120,18 @@ historical increment, not the final device status.
   plaintext JSON in the dedicated `nvs_test`/`testcfg` store under key `stttest` (the whole
   partition is erased by factory reset; GET returns header names only, never values; an empty
   header value on POST retains the stored secret). The
-  shared test-panel record also carries `language` (default `tr`) and `silence_ms` (600 ms default,
-  300–2000 ms). The browser records from the microphone with `MediaRecorder`, decodes the clip with
+  shared test-panel record also carries `language` (default `tr`), `silence_ms` (600 ms default,
+  300–2000 ms), and `followup_ms` (new records default 8000 ms; stored/backup legacy records
+  without that field default to 0, disabled). After successful completion and physical teardown of
+  TTS playback, the microphone opens immediately for a follow-up turn without another wake phrase
+  or chime. `followup_ms` is the total speech-observation window **after TTS completion**, not a
+  delayed-start offset; microphone warm-up is included in this duration. If the user speaks, the
+  recording goes through STT/LLM/TTS and each successful playback opens the same next-turn window
+  again. A silent timeout closes the session locally without an STT request.
+  Speech then ends after the separate `silence_ms` window and retains the original maximum capture
+  duration. The tested physical acceptance is recorded below; host tests alone cannot prove this
+  multi-turn device behavior.
+  The browser records from the microphone with `MediaRecorder`, decodes the clip with
   Web Audio and converts it to 16 kHz mono 16-bit WAV (max 30 s) in the page, then POSTs the raw
   `audio/wav` body (44 bytes to 1 MiB) to `POST /api/stt-test/request`. The device validates the
   RIFF/WAVE prefix and streams the WAV in 2048-byte chunks into a `multipart/form-data` request
@@ -346,5 +356,28 @@ implemented and no direct LED observation is claimed.
   `B7889ACB191BB90D5BA5ABA32D826C6FB9B6F1369114C49F2628C66DE76749DC`, 38% app-slot free) was
   full-layout flashed over COM7. Limits: host 1 kHz WAV stimulus, no acoustic/listening result
   (ACOUSTIC **NOT EXECUTED**), STT plain HTTP, no soak.
+
+- Configured multi-turn physical acceptance (2026-12-25): after successful Voice HAT TTS
+  teardown, playback/task handoff took 5 ms and the first captured PCM arrived after 36 ms.
+  The API-stimulated first question was followed by two automatic firmware handoffs, producing
+  three physical-speaker questions and three completed STT -> LLM -> TTS answers. All captures
+  had `speech=1`, HTTP 200 STT and `dropped=0`; captured/uploaded PCM matched exactly at
+  56000, 74560 and 94080 bytes. A fourth window configured to 600 ms closed at exactly
+  `ms=600 speech=0` without creating a fourth STT request, followed by
+  `FOLLOWUP: closed without speech` and restored wake listening. Separate physical regressions
+  accepted a new `POST /api/stt-test/record/start` (202) after silent timeout, and after a live
+  follow-up stream was stopped (202; no subsequent LLM/TTS answer). The stopped capture ended
+  at 310 ms and may discard the late tail still inside the capture ring; that intentional abort
+  is distinct from the three lossless normal-turn uploads. The configuration host suite is
+  **11/11 PASS** (host-only, unsanitized); embedded portal JavaScript passed syntax checking.
+  `yankivo.bin` is 976208 bytes (`0xee550`, 40% app slot free), SHA-256
+  `C6CD6CE90CEFAB0DB55236BE52E576D8039E246C95A5F8608D6CFEFCCB7E8ED0`.
+  It was app-only flashed at `0x10000` with `Hash of data verified`; **NVS was not erased**.
+  Live settings remained `followup_ms=600`, `silence_ms=1000`. Acceptance used the
+  configured real providers while the laptop speakers/microphone supplied/witnessed physical
+  audio; upstream transcripts are intentionally not copied here. This proves the recurring
+  configured sequence and close/restart paths, not an arbitrary-length soak or a new end-user
+  product acceptance. The earlier operator product acceptance and plaintext-NVS risk boundary
+  remain unchanged.
 
 Network credentials and secrets must not be written into source files or Git history.

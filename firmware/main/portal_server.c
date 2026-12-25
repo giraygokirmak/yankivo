@@ -1582,10 +1582,25 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 #define STT_RECORD_NET_STACK 12288U
 
 typedef enum {
+    STT_START_INITIAL = 0,
+    STT_START_WAKE,
+    STT_START_FOLLOWUP,
+} stt_start_mode_t;
+
+typedef enum {
+    STT_START_OK = 0,
+    STT_START_STA_DOWN,
+    STT_START_BUSY,
+    STT_START_NOT_CONFIGURED,
+    STT_START_MEMORY,
+} stt_start_result_t;
+
+typedef enum {
     STT_RECORD_IDLE = 0,
     STT_RECORD_CAPTURING,
     STT_RECORD_TRANSCRIBING,
     STT_RECORD_DONE,
+    STT_RECORD_CLOSING,
     STT_RECORD_FAILED,
 } stt_record_state_t;
 
@@ -1630,6 +1645,7 @@ typedef struct {
     volatile unsigned elapsed_ms;
     volatile unsigned dropped;
     volatile bool speech;
+    bool followup;
     int upstream_status;
     const char *error;
     char *text;
@@ -1706,16 +1722,22 @@ typedef struct {
     ykv_llm_test_config_t *config;
     bool allow_insecure;
     bool from_wake;
+    bool followup;
     stt_ring_t ring;
+    SemaphoreHandle_t start_gate;
     SemaphoreHandle_t capture_done;
     volatile bool done;
     volatile bool abort;
     volatile bool capture_failed;
+    volatile bool local_close;
     volatile unsigned captured;
     volatile unsigned dropped;
+    int64_t capture_call_us;
+    int64_t first_block_us;
     unsigned active_ms;
     unsigned silence_ms;
     unsigned silence_limit_ms;
+    unsigned no_speech_limit_ms;
     unsigned active_blocks;
     int noise;
     int max_level;
@@ -1727,6 +1749,20 @@ typedef struct {
 static stt_record_status_t s_record;
 static SemaphoreHandle_t s_record_lock;
 static volatile bool s_record_stop;
+static volatile bool s_record_stop_requested;
+static volatile bool s_handoff_cancel;
+static int64_t s_successful_playback_us;
+static int64_t s_followup_requested_us;
+
+/* Temporary device-side timing evidence: completed playback to the first
+ * captured PCM. This does not gate or extend the configured no-speech window. */
+void portal_note_successful_playback(void)
+{
+    s_successful_playback_us = esp_timer_get_time();
+}
+/* A follow-up reservation is owned by the completed pipeline task until its
+ * successor accepts the worker-busy ownership, or the reservation is ended. */
+static bool s_followup_reserved;
 /* True from accepted record start until the capture worker AND its upload/
  * pipeline worker have fully released their buffers. A capture error such as
  * no_speech is published from the capture task while the upload worker is
@@ -1823,6 +1859,35 @@ static const char *pipeline_state_name(pipeline_state_t state)
 }
 
 static void pipeline_run(char *transcript);
+static stt_start_result_t stt_record_start_common(stt_start_mode_t mode);
+static bool stt_record_try_followup_locked(void);
+
+static void stt_record_end_locked(bool idle)
+{
+    s_followup_reserved = false;
+    s_record_worker_busy = false;
+    if (!idle) return;
+    /* A silent follow-up has no result to display. All status readers have
+     * left before their transcript/answer pointers are released. */
+    s_record.state = STT_RECORD_IDLE;
+    s_record.captured = 0U;
+    s_record.elapsed_ms = 0U;
+    s_record.dropped = 0U;
+    s_record.speech = false;
+    s_record.followup = false;
+    s_record.upstream_status = 0;
+    s_record.error = NULL;
+    text_release(&s_record.text);
+    s_pipeline.state = PIPELINE_IDLE;
+    s_pipeline.failed_at = PIPELINE_IDLE;
+    s_pipeline.error = NULL;
+    s_pipeline.error_status = 0;
+    s_pipeline.llm_status = 0;
+    s_pipeline.tts_status = 0;
+    s_pipeline.bytes = 0U;
+    s_pipeline.samples = 0U;
+    text_release(&s_pipeline.answer);
+}
 
 /* Mirrors send_upstream_error() so the status JSON uses the same names. */
 static const char *stt_upstream_error_name(int upstream_status)
@@ -1852,6 +1917,14 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
         if (absolute > block_peak) block_peak = absolute;
     }
     const int level = (int)(sum / AUDIO_PRODUCT_BLOCK_SAMPLES);
+    if (ctx->followup && ctx->first_block_us == 0) {
+        ctx->first_block_us = esp_timer_get_time();
+        uart_bridge_logf("FOLLOWUP: audio first-block handoff_ms=%u capture_call_ms=%u "
+                         "level=%d peak=%d",
+                         (unsigned)((ctx->first_block_us - s_successful_playback_us) / 1000),
+                         (unsigned)((ctx->capture_call_us - s_successful_playback_us) / 1000),
+                         level, block_peak);
+    }
     if (!stt_ring_push(&ctx->ring, (const uint8_t *)samples,
                        AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t))) {
         ++ctx->dropped;
@@ -1862,6 +1935,8 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
     s_record.elapsed_ms = elapsed_ms;
     s_record.dropped = ctx->dropped;
     s_record.speech = ctx->speech;
+    /* Follow-up uses exactly the same capture/VAD/warmup as a panel or wake
+     * start. Only the no-speech window changes; the early PCM is still kept. */
     if (elapsed_ms < STT_RECORD_WARMUP_MS) {
         if (level > 0 && level < ctx->noise * 2) {
             ctx->noise = (ctx->noise * 7 + level) / 8;
@@ -1892,7 +1967,10 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
         } else {
             ctx->active_blocks = 0U;
         }
-        if (!ctx->speech && elapsed_ms >= STT_RECORD_NO_SPEECH_MS) {
+        if (!ctx->speech && elapsed_ms >= ctx->no_speech_limit_ms) {
+            /* followup_ms is the total observation window immediately after
+             * playback, inclusive of microphone warm-up. It is not a startup
+             * delay, an extra post-warmup budget, or a one-turn extension. */
             ctx->ended = STT_RECORD_END_NO_SPEECH;
             return false;
         }
@@ -1935,20 +2013,37 @@ static bool stt_record_read(void *opaque, uint8_t *buffer, size_t capacity,
 
 /* Upload worker: waits for the first 100 ms (or for an early end), streams the
  * ring to the provider, publishes the transcript and frees the shared state
- * only after the capture task has left the ring. */
+ * only after the capture task has left the ring. A silent follow-up never
+ * reaches the provider merely because its ring contains 100 ms of PCM. */
 static void stt_record_net(void *argument)
 {
     stt_capture_t *ctx = (stt_capture_t *)argument;
-    while (!ctx->done && ctx->captured < STT_RECORD_MIN_SEND_BYTES) {
+    /* Only the capture worker takes start_gate. The network task is created
+     * after that gate is released, so it must not consume a second token.
+     * The initial path retains early streaming at 100 ms. A follow-up starts
+     * draining as soon as speech is accepted, never merely because PCM exists:
+     * a silent 600 ms observation window makes no provider request. */
+    while (!ctx->done &&
+           (ctx->followup ? !ctx->speech
+                          : ctx->captured < STT_RECORD_MIN_SEND_BYTES)) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    /* A local no-speech/stop close has no provider result. Otherwise keep
+     * draining the 40 KiB ring during capture so accepted speech is not
+     * truncated after the first 1.28 s. Capture errors stay visible. */
+    /* Take the token once below, even when upload is deliberately skipped.
+     * Every buffer/state release is serialized at that common point instead
+     * of deleting state on a separate early local-close branch. */
+    bool local_close = ctx->local_close ||
+                       (ctx->followup && s_record_stop_requested);
     char *text = NULL;
     size_t text_capacity = 0U;
     int upstream_status = 0;
     size_t pcm_bytes = 0U;
     esp_err_t result = ESP_ERR_INVALID_STATE;
     const size_t text_size = YKV_STT_RESPONSE_MAX + 1U;
-    if (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES) {
+    if (!local_close &&
+        (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES)) {
         text = (char *)malloc(text_size);
         if (text == NULL) {
             result = ESP_ERR_NO_MEM;
@@ -1982,28 +2077,45 @@ static void stt_record_net(void *argument)
             }
         }
     }
-    const bool failed = result != ESP_OK;
+    const bool failed = !local_close && result != ESP_OK;
+    bool publish_transcript = !local_close && !failed;
     bool run_pipeline = false;
     const char *transcript = NULL;
     if (failed) {
-        /* Stop the capture before publishing: the capture task checks abort
-         * under the same lock, so it cannot overwrite the error state. */
+        /* Serialize stop publication with the capture worker's final state
+         * update. Its following done/semaphore signal releases the buffers. */
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         ctx->abort = true;
         s_record_stop = true;
+        (void)xSemaphoreGive(s_record_lock);
         ykv_thinking_stop();
         uart_bridge_logf("STT-REC: upstream failed err=%d status=%d pcm=%u",
                          (int)result, upstream_status, (unsigned)pcm_bytes);
     }
-    if (text != NULL || result == ESP_ERR_NO_MEM) {
+    if (local_close || text != NULL || result == ESP_ERR_NO_MEM) {
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        /* A Stop can arrive while the socket request is active. Re-evaluate
+         * it under the publication lock so a fast late transcript can not
+         * overwrite CLOSING or start another LLM/TTS response. */
+        local_close = local_close || (ctx->followup && s_record_stop_requested);
         /* Checked under the lock: the capture task sets this flag before it
          * publishes `no_speech`/`too_short`, and that error must win over a
          * transcript the provider produced for a clip we are discarding. */
-        if (!ctx->capture_failed) {
+        if (!local_close && !ctx->capture_failed) {
+            if (publish_transcript && (text == NULL || text[0] == '\0')) {
+                publish_transcript = false;
+                if (ctx->followup) {
+                    /* Empty/decode-free follow-up transcript: make no upstream
+                     * LLM request and manufacture no additional answer. */
+                    local_close = true;
+                    ctx->abort = true;
+                    ctx->speech = false;
+                }
+            }
             s_record.captured = (unsigned)pcm_bytes;
             s_record.elapsed_ms = (unsigned)pcm_bytes / STT_RECORD_BYTES_PER_MS;
             s_record.upstream_status = upstream_status;
-            if (!failed && text != NULL) {
+            if (publish_transcript && text != NULL) {
                 /* Move the transcript buffer to the published slot; the
                  * pipeline below receives the same pointer and attaches the
                  * final answer only once the LLM stage succeeds. */
@@ -2034,6 +2146,8 @@ static void stt_record_net(void *argument)
         }
         (void)xSemaphoreGive(s_record_lock);
     }
+    /* Initial recording may upload early, but teardown still waits for the
+     * capture worker's one and only completion token. */
     (void)xSemaphoreTake(ctx->capture_done, portMAX_DELAY);
     stt_ring_free(&ctx->ring);
     ykv_llm_test_wipe(ctx->config);
@@ -2050,7 +2164,28 @@ static void stt_record_net(void *argument)
      * nothing and moves ownership of the answer back on success. */
     if (run_pipeline && transcript != NULL) pipeline_run((char *)transcript);
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    s_record_worker_busy = false;
+    /* The ring/config/capture semaphore are already gone. PIPELINE_DONE is
+     * published only after a playback was started and successfully finished. */
+    bool handed_off = false;
+    if (run_pipeline && s_pipeline.state == PIPELINE_DONE && !s_handoff_cancel) {
+        /* Ownership stays reserved until the only possible handoff: the final
+         * in-flight status reader, or this completion path when none exists. */
+        s_followup_reserved = true;
+        s_followup_requested_us = esp_timer_get_time();
+        if (s_status_readers == 0U) handed_off = stt_record_try_followup_locked();
+    }
+    const bool awaiting_status_handoff = !local_close && s_followup_reserved &&
+                                         s_status_readers != 0U;
+    uart_bridge_logf("FOLLOWUP: completion run=%u pipeline=%d reserved=%u "
+                     "handoff=%u readers=%u cancel=%u",
+                     run_pipeline ? 1U : 0U, (int)s_pipeline.state,
+                     s_followup_reserved ? 1U : 0U, handed_off ? 1U : 0U,
+                     s_status_readers, s_handoff_cancel ? 1U : 0U);
+    if (!handed_off && !awaiting_status_handoff) {
+        stt_record_end_locked(local_close);
+        if (local_close) uart_bridge_logf("FOLLOWUP: closed without speech");
+    }
+    s_handoff_cancel = false;
     (void)xSemaphoreGive(s_record_lock);
     vTaskDelete(NULL);
 }
@@ -2068,8 +2203,17 @@ static void stt_record_fail(const char *error)
 static void stt_record_worker(void *argument)
 {
     stt_capture_t *ctx = (stt_capture_t *)argument;
+    /* A higher-priority capture worker may run before its creator finishes
+     * publishing the new turn, even though both hold/pass s_record_lock. Wait
+     * here until that publication is complete so it cannot be reset by an
+     * older creator after this worker has already accepted PCM. */
+    (void)xSemaphoreTake(ctx->start_gate, portMAX_DELAY);
     if (!stt_ring_init(&ctx->ring, STT_RECORD_RING_BYTES)) {
+        /* stt_record_fail takes the creator's s_record_lock; open this start
+         * gate before publishing the failure instead of self-deadlocking. */
+        xSemaphoreGive(ctx->start_gate);
         stt_record_fail("memory");
+        vSemaphoreDelete(ctx->start_gate);
         ykv_llm_test_wipe(ctx->config);
         free(ctx->config);
         free(ctx);
@@ -2078,11 +2222,13 @@ static void stt_record_worker(void *argument)
     }
     ctx->capture_done = xSemaphoreCreateBinary();
     if (ctx->capture_done == NULL ||
+        ctx->start_gate == NULL ||
         /* One step below the capture task so a block is always taken before
          * the uploader resumes; the uploader blocks on the socket, not on CPU. */
         xTaskCreate(stt_record_net, "stt_net", STT_RECORD_NET_STACK, ctx, 4,
                     NULL) != pdPASS) {
         if (ctx->capture_done != NULL) vSemaphoreDelete(ctx->capture_done);
+        if (ctx->start_gate != NULL) vSemaphoreDelete(ctx->start_gate);
         stt_ring_free(&ctx->ring);
         stt_record_fail("memory");
         ykv_llm_test_wipe(ctx->config);
@@ -2091,6 +2237,8 @@ static void stt_record_worker(void *argument)
         vTaskDelete(NULL);
         return;
     }
+    vSemaphoreDelete(ctx->start_gate);
+    ctx->start_gate = NULL;
     /* Answer a wake-word start with a short chime before opening the
      * microphone, but only after all recording resources exist. The accepted
      * start already owns the portal/audio state, and audio_play_wake_tone()
@@ -2105,9 +2253,17 @@ static void stt_record_worker(void *argument)
     }
     uint8_t destination[AUDIO_PRODUCT_PCM_BYTES];
     size_t length = 0U;
+    ctx->capture_call_us = esp_timer_get_time();
     const esp_err_t capture = audio_product_capture_pcm(
-        destination, &length, sizeof(destination), STT_RECORD_MAX_MS,
+        destination, &length, sizeof(destination),
+        ctx->followup ? ctx->no_speech_limit_ms + STT_RECORD_MAX_MS
+                      : STT_RECORD_MAX_MS,
         STT_RECORD_SLOT, &s_record_stop, stt_record_block, NULL, ctx);
+    /* A burst that never reached the voiced-span threshold must be treated as
+     * silence even though the transient speech bit may be set. */
+    if (ctx->followup && ctx->ended == STT_RECORD_END_NO_SPEECH && !ctx->abort) {
+        ctx->speech = false;
+    }
     const char *error = NULL;
     if (capture != ESP_OK) {
         error = capture == ESP_ERR_INVALID_STATE ? "audio_unavailable"
@@ -2129,7 +2285,15 @@ static void stt_record_worker(void *argument)
     s_record.elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
     s_record.dropped = ctx->dropped;
     s_record.speech = ctx->speech;
-    if (error != NULL) {
+    ctx->local_close = ctx->followup &&
+                       (!ctx->speech || s_record_stop_requested) &&
+                       capture == ESP_OK && !ctx->capture_failed;
+    if (ctx->local_close) {
+        /* Local timeout/no-speech/stop: no provider call or thinking prompt. */
+        ctx->abort = true;
+        s_record.state = STT_RECORD_CLOSING;
+    } else if (error != NULL) {
+        /* A failed capture must never be downgraded to a silent timeout. */
         ctx->capture_failed = true;
         s_record.error = error;
         text_release(&s_record.text);
@@ -2158,14 +2322,6 @@ static void stt_record_worker(void *argument)
     vTaskDelete(NULL);
 }
 
-typedef enum {
-    STT_START_OK = 0,
-    STT_START_STA_DOWN,
-    STT_START_BUSY,
-    STT_START_NOT_CONFIGURED,
-    STT_START_MEMORY,
-} stt_start_result_t;
-
 static void stt_test_ready_refresh(bool allow_insecure_http)
 {
     ykv_llm_test_config_t *config =
@@ -2187,43 +2343,40 @@ static void stt_test_ready_refresh(bool allow_insecure_http)
     }
 }
 
-/* Shared entry point for the STT panel device-record button and WakeNet.
- * Reserves the recording atomically under s_record_lock before loading stttest
- * so a second HTTP request, wake detection, backup/restore or manual playback
- * cannot overlap the configuration load or task creation. */
-static stt_start_result_t stt_record_start_common(bool from_wake)
+/* The caller holds s_record_lock. A follow-up reuses the predecessor's
+ * worker-busy ownership; only its final status reader / completion path can
+ * transfer that ownership to a new capture worker. */
+static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
 {
-    if (!wifi_mgmt_sta_connected()) return STT_START_STA_DOWN;
-    if (s_record_lock == NULL) return STT_START_MEMORY;
-    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    /* Cached under s_record_lock; reading s_config would take s_lock while
-     * portal_exclusive_begin holds s_lock and then s_record_lock. */
-    const bool allow = s_allow_insecure;
+    const bool followup = mode == STT_START_FOLLOWUP;
+    const bool handoff = followup && s_followup_reserved &&
+        s_record_worker_busy && s_record.state == STT_RECORD_DONE &&
+        s_pipeline.state == PIPELINE_DONE && s_status_readers == 0U &&
+        !s_portal_exclusive;
     const bool busy = s_record_worker_busy || s_status_readers != 0U ||
-                      s_record.state == STT_RECORD_CAPTURING ||
-                      s_record.state == STT_RECORD_TRANSCRIBING ||
-                      s_pipeline.state == PIPELINE_LLM ||
-                      s_pipeline.state == PIPELINE_TTS ||
-                      s_portal_exclusive;
-    const bool turn_busy = turn_is_busy();
-    if (busy || turn_busy) {
-        (void)xSemaphoreGive(s_record_lock);
-        return STT_START_BUSY;
+        s_record.state == STT_RECORD_CAPTURING ||
+        s_record.state == STT_RECORD_TRANSCRIBING ||
+        s_pipeline.state == PIPELINE_LLM ||
+        s_pipeline.state == PIPELINE_TTS || s_portal_exclusive;
+    if (followup) {
+        uart_bridge_logf("FOLLOWUP: entry handoff=%u busy=%u record=%d pipeline=%d "
+                         "reserved=%u worker=%u readers=%u exclusive=%u turnbusy=%u",
+                         handoff ? 1U : 0U, busy ? 1U : 0U,
+                         (int)s_record.state, (int)s_pipeline.state,
+                         s_followup_reserved ? 1U : 0U,
+                         s_record_worker_busy ? 1U : 0U, s_status_readers,
+                         s_portal_exclusive ? 1U : 0U, turn_is_busy() ? 1U : 0U);
     }
-    if (from_wake && (!s_stt_ready || !s_stt_ready_known)) {
-        (void)xSemaphoreGive(s_record_lock);
+    if ((!handoff && (busy || followup)) || turn_is_busy()) return STT_START_BUSY;
+    if (mode == STT_START_WAKE && (!s_stt_ready || !s_stt_ready_known)) {
         return STT_START_NOT_CONFIGURED;
     }
-    /* Keep s_record_lock across the NVS read and worker creation. The load
-     * takes ~2 KiB transient heap; holding the lock prevents a concurrent
-     * record start, exclusive operation or wake path from interleaving there. */
-    ykv_llm_test_config_t *config =
-        (ykv_llm_test_config_t *)malloc(sizeof(*config));
-    if (config == NULL) {
-        (void)xSemaphoreGive(s_record_lock);
-        return STT_START_MEMORY;
-    }
+    /* Cached under s_record_lock; do not take s_lock in the opposite order. */
+    const bool allow = s_allow_insecure;
+    ykv_llm_test_config_t *config = (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    if (config == NULL) return STT_START_MEMORY;
     ykv_llm_test_defaults(config);
+    if (followup) uart_bridge_logf("FOLLOWUP: config-load start");
     const ykv_llm_test_store_status_t loaded =
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, config, NULL);
     if (loaded != YKV_LLM_TEST_STORE_OK ||
@@ -2232,33 +2385,69 @@ static stt_start_result_t stt_record_start_common(bool from_wake)
         free(config);
         s_stt_ready = false;
         s_stt_ready_known = true;
-        (void)xSemaphoreGive(s_record_lock);
         return STT_START_NOT_CONFIGURED;
     }
     stt_capture_t *ctx = (stt_capture_t *)calloc(1U, sizeof(*ctx));
     if (ctx == NULL) {
         ykv_llm_test_wipe(config);
         free(config);
-        (void)xSemaphoreGive(s_record_lock);
         return STT_START_MEMORY;
     }
     ctx->config = config;
     ctx->allow_insecure = allow;
-    ctx->from_wake = from_wake;
+    ctx->start_gate = xSemaphoreCreateBinary();
+    if (ctx->start_gate == NULL) {
+        ykv_llm_test_wipe(config);
+        free(config);
+        free(ctx);
+        return STT_START_MEMORY;
+    }
+    ctx->from_wake = mode == STT_START_WAKE;
+    ctx->followup = followup;
     ctx->noise = STT_RECORD_NOISE_START;
     ctx->silence_limit_ms = ykv_llm_test_silence_ms(config);
+    ctx->no_speech_limit_ms = followup ? ykv_llm_test_followup_ms(config)
+                                      : STT_RECORD_NO_SPEECH_MS;
+    if (followup && ctx->no_speech_limit_ms == 0U) {
+        ykv_llm_test_wipe(config);
+        free(config);
+        vSemaphoreDelete(ctx->start_gate);
+        free(ctx);
+        return STT_START_NOT_CONFIGURED;
+    }
+    if (followup) {
+        uart_bridge_logf("FOLLOWUP: settings silence=%u window=%u",
+                         ctx->silence_limit_ms, ctx->no_speech_limit_ms);
+    }
+    /* Reset before task creation, but do not let either new task run until the
+     * whole new-turn publication below is complete and start_gate is given. */
+    s_record_stop = false;
+    s_record_stop_requested = false;
+    if (followup) uart_bridge_logf("FOLLOWUP: task-create start");
+    if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, ctx,
+                    5, NULL) != pdPASS) {
+        ykv_llm_test_wipe(config);
+        free(config);
+        vSemaphoreDelete(ctx->start_gate);
+        free(ctx);
+        /* A declined handoff preserves the completed transcript and answer. */
+        return STT_START_MEMORY;
+    }
+    /* Publish no new result until task creation has succeeded. The handoff's
+     * busy ownership is inherited, not dropped and reacquired here. */
     s_stt_ready = true;
     s_stt_ready_known = true;
     s_record_worker_busy = true;
+    s_followup_reserved = false;
     s_record.state = STT_RECORD_CAPTURING;
     s_record.captured = 0U;
     s_record.elapsed_ms = 0U;
     s_record.dropped = 0U;
     s_record.speech = false;
+    s_record.followup = followup;
     s_record.upstream_status = 0;
     s_record.error = NULL;
     text_release(&s_record.text);
-    s_record_stop = false;
     s_pipeline.state = PIPELINE_IDLE;
     s_pipeline.failed_at = PIPELINE_IDLE;
     s_pipeline.error = NULL;
@@ -2268,30 +2457,59 @@ static stt_start_result_t stt_record_start_common(bool from_wake)
     s_pipeline.bytes = 0U;
     s_pipeline.samples = 0U;
     text_release(&s_pipeline.answer);
-    const bool created = xTaskCreate(stt_record_worker, "stt_rec",
-                                     STT_RECORD_TASK_STACK, ctx, 5, NULL) == pdPASS;
-    if (!created) {
-        ykv_llm_test_wipe(config);
-        free(config);
-        free(ctx);
-        s_record.state = STT_RECORD_IDLE;
-        s_pipeline.state = PIPELINE_IDLE;
-        s_record_worker_busy = false;
-        text_release(&s_pipeline.answer);
+    xSemaphoreGive(ctx->start_gate);
+    return STT_START_OK;
+}
+
+static stt_start_result_t stt_record_start_common(stt_start_mode_t mode)
+{
+    if (!wifi_mgmt_sta_connected()) return STT_START_STA_DOWN;
+    if (s_record_lock == NULL) return STT_START_MEMORY;
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    const stt_start_result_t result = stt_record_start_locked(mode);
+    if (mode == STT_START_FOLLOWUP && result != STT_START_OK) {
+        stt_record_end_locked(false);
     }
     (void)xSemaphoreGive(s_record_lock);
-    if (!created) return STT_START_MEMORY;
-    /* The capture and the chain that follows must own the I2S device. When
-     * called from the wake task this returns immediately (wake_set_enabled
-     * excludes the wake task itself from waiting); the task has already
-     * released its audio session before starting the recording. */
-    wake_set_enabled(false);
-    return STT_START_OK;
+    if (result == STT_START_OK) wake_set_enabled(false);
+    return result;
+}
+
+static bool stt_record_try_followup_locked(void)
+{
+    /* A final status response commits the reservation to its releasing
+     * handler; cancellation recorded before that point prevents the handoff. */
+    if (s_handoff_cancel) {
+        /* A final status reader may be the only owner left after pipeline
+         * completion. Drop the reservation and chain-busy ownership, while
+         * preserving the last completed transcript and answer for the UI. */
+        stt_record_end_locked(false);
+        s_handoff_cancel = false;
+        return false;
+    }
+    if (!s_followup_reserved || !s_record_worker_busy) return false;
+    /* A delayed status response owns stable result pointers, not a reason to
+     * silently discard the already-earned follow-up window. Its final reader
+     * retries this handoff; until then worker-busy ownership remains held. */
+    if (s_status_readers != 0U) return false;
+    if (!wifi_mgmt_sta_connected()) {
+        stt_record_end_locked(false);
+        return false;
+    }
+    const stt_start_result_t result = stt_record_start_locked(STT_START_FOLLOWUP);
+    if (result != STT_START_OK) {
+        stt_record_end_locked(false);
+        uart_bridge_logf("FOLLOWUP: start declined result=%d", (int)result);
+        return false;
+    }
+    uart_bridge_logf("FOLLOWUP: accepted playback-to-task_ms=%u",
+                     (unsigned)((esp_timer_get_time() - s_followup_requested_us) / 1000));
+    return true;
 }
 
 bool portal_wake_record_start(void)
 {
-    return stt_record_start_common(true) == STT_START_OK;
+    return stt_record_start_common(STT_START_WAKE) == STT_START_OK;
 }
 
 bool portal_wake_allowed(void)
@@ -2311,7 +2529,7 @@ bool portal_wake_allowed(void)
 
 static esp_err_t stt_test_record_start_post(httpd_req_t *request)
 {
-    switch (stt_record_start_common(false)) {
+    switch (stt_record_start_common(STT_START_INITIAL)) {
     case STT_START_OK:
         break;
     case STT_START_STA_DOWN:
@@ -2335,9 +2553,19 @@ static esp_err_t stt_test_record_stop_post(httpd_req_t *request)
 {
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const stt_record_state_t state = s_record.state;
-    if (state == STT_RECORD_CAPTURING) s_record_stop = true;
+    const bool pending = state == STT_RECORD_DONE && s_followup_reserved;
+    if (state == STT_RECORD_CAPTURING) {
+        s_record_stop_requested = true;
+        s_record_stop = true;
+    }
+    if (pending && s_status_readers != 0U) {
+        s_handoff_cancel = true;
+    } else if (pending) {
+        /* No final reader can retire this reservation later. */
+        stt_record_end_locked(false);
+    }
     (void)xSemaphoreGive(s_record_lock);
-    if (state != STT_RECORD_CAPTURING) {
+    if (state != STT_RECORD_CAPTURING && !pending) {
         return send_json(request, "409 Conflict", "{\"error\":\"not_recording\"}");
     }
     return send_json(request, "202 Accepted", "{\"ok\":true,\"state\":\"stopping\"}");
@@ -2365,7 +2593,7 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     size_t answer_length = 0U;
     stt_record_state_t state;
     unsigned captured = 0U, elapsed_ms = 0U, dropped = 0U;
-    bool speech = false, thinking = false;
+    bool speech = false, thinking = false, followup = false;
     unsigned think_level = 0U;
     int upstream_status = 0, error_status = 0, llm_status = 0, tts_status = 0;
     const char *error = NULL, *pipeline_error = NULL;
@@ -2377,6 +2605,7 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     elapsed_ms = s_record.elapsed_ms;
     dropped = s_record.dropped;
     speech = s_record.speech;
+    followup = s_record.followup;
     upstream_status = s_record.upstream_status;
     error = s_record.error;
     pipeline_state = s_pipeline.state;
@@ -2513,6 +2742,12 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
         }
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
         if (s_status_readers > 0U) --s_status_readers;
+        if (s_status_readers == 0U && s_followup_reserved) {
+            (void)stt_record_try_followup_locked();
+        }
+        /* A DONE reader only borrowed result pointers. Every other state,
+         * including a live follow-up capture, did not borrow anything. No
+         * poll may release the chain's worker or reservation ownership. */
         (void)xSemaphoreGive(s_record_lock);
         return failed ? ESP_FAIL : ESP_OK;
     }
@@ -2525,9 +2760,10 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     } else if (state == STT_RECORD_CAPTURING) {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"capturing\",\"ok\":true,\"max_ms\":%u,"
-                       "\"elapsed_ms\":%u,\"speech\":%s,\"dropped\":%u}",
-                       STT_RECORD_MAX_MS, elapsed_ms,
-                       speech ? "true" : "false", dropped);
+                       "\"elapsed_ms\":%u,\"speech\":%s,\"dropped\":%u,"
+                       "\"followup\":%s}", STT_RECORD_MAX_MS, elapsed_ms,
+                       speech ? "true" : "false", dropped,
+                       followup ? "true" : "false");
     } else if (state == STT_RECORD_TRANSCRIBING) {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"transcribing\",\"ok\":true,\"ms\":%u,\"captured\":%u,"
@@ -2801,7 +3037,12 @@ static void pipeline_run(char *transcript)
     pipeline_decode_t decode;
     memset(&decode, 0, sizeof(decode));
     bool tts_ran = false;
-    if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, config, NULL) !=
+    const char *speech_text = answer;
+    if (*speech_text == '\0' || *speech_text == ' ' || *speech_text == '\t' ||
+        *speech_text == '\r' || *speech_text == '\n') {
+        error = "no_audio";
+        failed_stage = PIPELINE_TTS;
+    } else if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, config, NULL) !=
             YKV_LLM_TEST_STORE_OK ||
         !ykv_tts_test_config_valid(config, allow)) {
         error = "not_configured";
@@ -2829,17 +3070,23 @@ static void pipeline_run(char *transcript)
             }
         }
         esp_err_t finish_error = ESP_OK;
-        if (decode.sink.started) finish_error = audio_playback_finish();
-        /* A sink failure means the decoded audio could not reach I2S; it is
-         * reported as audio_failed even though the provider call itself
-         * succeeded (the decoder aborts the HTTP read at the first bad block). */
-        if (decode.failed) {
+        if (decode.sink.started) {
+            finish_error = audio_playback_finish();
+        }
+        /* Audio errors require a real sink/start or finish. A provider/decoder
+         * failure before PCM is not mislabelled as a hardware failure. */
+        if (finish_error != ESP_OK || (decode.failed && decode.sink.started)) {
             error = "audio_failed";
             error_status = 0;
             failed_stage = PIPELINE_TTS;
-        } else if (result == ESP_OK && finish_error != ESP_OK) {
-            error = "audio_failed";
-            error_status = 0;
+        } else if (decode.failed) {
+            error = tts_status >= 200 && tts_status < 300
+                ? "invalid_response" : "request_failed";
+            error_status = tts_status;
+            failed_stage = PIPELINE_TTS;
+        } else if (result == ESP_OK && !decode.sink.started) {
+            error = "no_audio";
+            error_status = tts_status;
             failed_stage = PIPELINE_TTS;
         } else if (result != ESP_OK) {
             error = result == ESP_ERR_NO_MEM ? "memory"
@@ -2869,6 +3116,7 @@ static void pipeline_run(char *transcript)
     s_pipeline.samples = (unsigned)decode.samples;
     s_pipeline.state = PIPELINE_DONE;
     s_pipeline.error = NULL;
+    portal_note_successful_playback();
     (void)xSemaphoreGive(s_record_lock);
     uart_bridge_logf("PIPE: done llm=%d tts=%d bytes=%lu samples=%lu",
                      llm_status, tts_status,
