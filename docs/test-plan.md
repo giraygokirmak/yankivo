@@ -739,7 +739,10 @@ Verify a device-originated transcription request against OpenAI-compatible trans
 - configured model is sourced from NVS, with no hardcoded real ID;
 - `language` (default `tr`), `response_format=json`, `temperature=0`, and timeout/retry behaviour
   match the frozen H0 contract;
-- JSON `text` parsing trims text; tests cover empty, whitespace and punctuation-only results;
+- JSON `text` parsing applies generic transcript hygiene (invalid UTF-8 bytes, controls and
+  invisible format characters dropped; whitespace collapsed and ends trimmed; printable content
+  preserved) without speech-provider rewriting; tests cover empty, control-only, invalid-byte,
+  printable-Unicode and buffer-bound results;
 - a shorter-than-two-character or punctuation-only transcript quietly ends the turn with status
   and causes **zero** LLM/TTS requests;
 - mock `language` rejection produces an explicit configuration/compatibility error; the field is

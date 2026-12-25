@@ -175,7 +175,8 @@ invent missing numeric measurements.
   schema-4 generation 1), answer and
   transcript buffers are heap-owned and bounded only by `YKV_HTTP_RESPONSE_MAX` (16 KiB), and
   JSON/STT/TTS request/response writers no longer enforce character caps. TTS provider input is
-  split at sentence/word boundaries (~180 Unicode scalars) with no piece-count cap.
+  not rewritten on-device; it is split at sentence/word boundaries (~180 Unicode scalars) with no
+  piece-count cap. Provider-specific text guidance belongs in the LLM system prompt.
 - Evidence: host `ctest` 10/10 PASS (HOST-UNIT, unsanitized MinGW GCC 16.2.0), firmware build
   (historically `yankivo.bin` `0xfb6b0` = 1,029,808 bytes at `014097b`) and COM7 flash. Device
   (real LLM): `POST /api/llm-test/config` with a system prompt -> `saved:true`, GET echoed it; a

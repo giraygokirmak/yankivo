@@ -95,12 +95,13 @@ under `tools/` are operator-side test/analysis utilities, not part of the deploy
   mDNS console/browse code are disabled; Wi-Fi/lwIP buffers and task stacks are reduced; the
   setup AP DNS record is IPv4-only. The streaming TTS test path still requires the larger lwIP
   TCP window/send buffers described in [firmware/README.md](firmware/README.md).
-- Text sent to the model is prepared on-device using the VoxCPM2 rules: only punctuation is a
-  prosody cue, a parenthesized prefix is a voice/style instruction and braces select phonemes.
-  Control delimiters, invisible format characters, Markdown markers, symbols, pictographs and
-  emoji are removed; TTS text loses Markdown structure and writes numbers as Turkish words.
-- Long TTS input is spoken in roughly 180-character sentence pieces and concatenated behind one
-  streaming WAV header, with no fixed character-count limit beyond memory/NVS/HTTP budgets.
+- STT transcripts are normalized to one safe UTF-8 line (invalid bytes, controls and invisible
+  format characters are dropped; whitespace is collapsed) without rewriting printable content.
+  Provider-specific speech guidance, including VoxCPM text conventions, belongs in the saved LLM
+  system prompt rather than in firmware text preparation.
+- Long TTS input is sent without speech-provider text rewriting, in roughly 180-character
+  sentence pieces concatenated behind one streaming WAV header, with no fixed character-count
+  limit beyond memory/NVS/HTTP budgets.
 - The Voice HAT decoder accepts PCM16 mono/stereo WAV from 8–96 kHz. 16/24/48 kHz use integer
   repetition; other rates use a Q32 phase accumulator with linear interpolation to 48 kHz. Teardown
   pads the final partial DMA block so the end marker starts on a descriptor boundary.

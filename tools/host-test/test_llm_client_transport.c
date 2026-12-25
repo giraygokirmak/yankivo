@@ -6,7 +6,6 @@
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "json_protocol.h"
-#include "text_speech.h"
 #include "wav.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -739,6 +738,8 @@ static void test_tts_stream_single_piece(void)
     TEST_ASSERT_EQUAL_INT(200, status);
     TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
     TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_NOT_NULL(strstr((const char *)s_client.body,
+                                "\"input\":\"Merhaba Giray.\""));
     TEST_ASSERT_EQUAL_STRING("http://192.168.2.10:5151/v1/audio/speech",
                              s_client.url);
     TEST_ASSERT_EQUAL_STRING("/stt-test-token", find_header("Authorization"));
@@ -747,6 +748,35 @@ static void test_tts_stream_single_piece(void)
     TEST_ASSERT_EQUAL_UINT8(0xFFU, sink.first[4]);
     TEST_ASSERT_EQUAL_UINT8(0xFFU, sink.first[40]);
     TEST_ASSERT_EQUAL_UINT8(0x21U, sink.first[44]);
+}
+
+/* Provider input is sent without speech-model text rewriting: Markdown, a
+ * parenthesized prefix, braces, an emoji, currency and digits reach the TTS
+ * request as written instead of being converted to spoken Turkish. */
+static void test_tts_stream_raw_input_is_not_rewritten(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    const size_t wav_length = make_tts_wav(wav, sizeof(wav), 0x29U);
+    s_client.response = (const char *)wav;
+    s_client.response_length = wav_length;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+    const char *input =
+        "(gen\u00e7 kad\u0131n) **Kal\u0131n** 917 {x} \xf0\x9f\x8e\x89 \xe2\x82\xba";
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, input, &status, sink_start, sink_write, &sink);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_NOT_NULL(strstr(
+        (const char *)s_client.body,
+        "\"input\":\"(gen\u00e7 kad\u0131n) **Kal\u0131n** 917 {x} "
+        "\xf0\x9f\x8e\x89 \xe2\x82\xba\""));
+    ykv_llm_test_wipe(&config);
 }
 
 /* Two sentences are two provider requests. If the second piece fails after the
@@ -976,16 +1006,15 @@ static void test_tts_streamed_request_and_write_failure(void)
     const size_t wav_length = make_tts_wav(wav, sizeof(wav), 0x51U);
     s_client.response = (const char *)wav;
     s_client.response_length = wav_length;
-    char spoken[64];
-    TEST_ASSERT_TRUE(ykv_text_spoken("Merhaba Giray.", spoken, sizeof(spoken)));
+    const char *input = "Merhaba Giray.";
     const size_t request_size = ykv_json_tts_request_size(
-        config.model_id, config.voice_id, spoken, 100U, config.extras,
+        config.model_id, config.voice_id, input, 100U, config.extras,
         config.extra_count);
     TEST_ASSERT_TRUE(request_size > 0U);
     char *expected = (char *)malloc(request_size);
     TEST_ASSERT_NOT_NULL(expected);
     const size_t expected_length = ykv_json_write_tts_request(
-        config.model_id, config.voice_id, spoken, 100U, config.extras,
+        config.model_id, config.voice_id, input, 100U, config.extras,
         config.extra_count, expected, request_size);
     TEST_ASSERT_EQUAL_UINT32((uint32_t)(request_size - 1U),
                              (uint32_t)expected_length);
@@ -993,7 +1022,7 @@ static void test_tts_streamed_request_and_write_failure(void)
     memset(&sink, 0, sizeof(sink));
     int status = 0;
     const esp_err_t result = ykv_tts_test_stream(
-        &config, true, "Merhaba Giray.", &status, sink_start, sink_write, &sink);
+        &config, true, input, &status, sink_start, sink_write, &sink);
     TEST_ASSERT_EQUAL_INT(ESP_OK, result);
     TEST_ASSERT_EQUAL_INT(200, status);
     TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
@@ -1015,7 +1044,7 @@ static void test_tts_streamed_request_and_write_failure(void)
     memset(&sink, 0, sizeof(sink));
     status = 0;
     TEST_ASSERT_NOT_EQUAL(ESP_OK, ykv_tts_test_stream(
-        &config, true, "Merhaba Giray.", &status, sink_start, sink_write, &sink));
+        &config, true, input, &status, sink_start, sink_write, &sink));
     TEST_ASSERT_EQUAL_UINT(0U, sink.starts);
     TEST_ASSERT_EQUAL_UINT(0U, sink.bytes);
     TEST_ASSERT_EQUAL_UINT(2U, s_client.piece_index);
@@ -1037,6 +1066,7 @@ int main(void)
     RUN_TEST(test_tts_streamed_request_and_write_failure);
     RUN_TEST(test_stt_extra_form_field_in_body);
     RUN_TEST(test_tts_stream_single_piece);
+    RUN_TEST(test_tts_stream_raw_input_is_not_rewritten);
     RUN_TEST(test_tts_stream_keeps_started_stream_on_later_failure);
     RUN_TEST(test_tts_stream_first_piece_failure_is_reported);
     RUN_TEST(test_tts_stream_retries_piece_once);

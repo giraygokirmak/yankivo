@@ -231,8 +231,10 @@ test records (`llmtest`/`ttstest`/`stttest`) are bounded by the NVS/JSON budget
 (`YKV_LLM_TEST_JSON_MAX` = 24 KiB in the dedicated 64-page `nvs_test` partition, namespace
 `testcfg`), prompt/config POST bodies by `YKV_LLM_TEST_REQUEST_BODY_MAX` = 24 KiB,
 LLM/TTS/STT responses/requests by
-`YKV_HTTP_RESPONSE_MAX` (16 KiB) or the measured heap budget, and TTS input is spoken in
-sentence/word-boundary ~180-scalar provider pieces with no piece-count cap.
+`YKV_HTTP_RESPONSE_MAX` (16 KiB) or the measured heap budget, and TTS input is not rewritten for a
+speech provider: it is split at sentence/word boundaries into ~180-scalar provider pieces with no
+piece-count cap. Provider-specific text conventions belong in the saved LLM system prompt, not in
+on-device text preparation.
 
 #### Base URL and portal secret-input rules
 
@@ -319,7 +321,7 @@ Rules:
 | YKV-STT-002 | Request is `multipart/form-data` with an explicit filename, content type and `Content-Length`. Body is assembled from the bounded ring; no chunked upload is required. | H3 | Server receives a complete, correctly sized body. |
 | YKV-STT-003 | Streaming upload from the ring is preferred where it can be done without chunked transfer; if not possible, a single bounded body is used. The server is not assumed to support streaming. | H3 | Implementation notes state which mode is used and why. |
 | YKV-STT-004 | Fields sent: `model` from NVS, `language` (default `tr`), `response_format=json`, `temperature=0`. Audio is 16 kHz mono s16le wrapped in a WAV container. | H3 | Mock endpoint validates every field and the WAV header. |
-| YKV-STT-005 | Response text is read from the JSON `text` field and trimmed. | H3 | Parsing test covers empty, whitespace and punctuation-only results. |
+| YKV-STT-005 | Response text is read from the JSON `text` field and normalized to one safe UTF-8 line: invalid UTF-8 bytes, controls and invisible format characters are dropped, whitespace is collapsed and ends are trimmed; printable content is preserved. | H3 | Parsing test covers empty, control-only, invalid-byte, printable-Unicode and buffer-bound results. |
 | YKV-STT-006 | Result shorter than 2 characters or punctuation-only ⇒ no LLM call, no TTS call, turn ends quietly with a status indication. | H3 | Test shows zero downstream requests. |
 | YKV-STT-007 | `language` rejection by the server is a configuration/compatibility error; the device must not silently drop the field. | H3 | Mock returning 400 for `language` produces an explicit error. |
 | YKV-STT-008 | Body size is checked against `stt.max_upload_bytes` before sending; oversized input is rejected locally. | H3 | Oversize test produces no network request. |
@@ -330,7 +332,7 @@ Rules:
 |---|---|---|---|
 | YKV-TTS-001 | TTS is called directly at `{tts.base_url}/audio/speech` over HTTPS. | H4 | Request observed at the configured host; no intermediate service. |
 | YKV-TTS-002 | Request fields: `model`, `voice`, `input`, `response_format=wav`, `speed`. Model and voice come from NVS. | H4 | Mock endpoint validates the JSON body. |
-| YKV-TTS-003 | Input text has no fixed character cap; it is split at sentence/word boundaries into ~180-scalar pieces for the upstream provider with no piece-count cap, and limited only by the request/heap budget. | H4 | Long-text test shows complete concatenated playback with no truncation. |
+| YKV-TTS-003 | Input text has no fixed character cap; it is not rewritten for a speech provider, but split at sentence/word boundaries into ~180-scalar pieces with no piece-count cap and limited only by the request/heap budget. Provider-specific text guidance belongs in the LLM system prompt. | H4 | Long-text test shows complete concatenated playback with no truncation. |
 | YKV-TTS-004 | Only WAV output is accepted. Compressed formats are not supported in Phase 1. | H4 | Non-WAV response is rejected with a clear error. |
 | YKV-TTS-005 | WAV `fmt ` and `data` chunks are validated before playback; malformed or truncated audio is rejected. | H4 | Corrupt-header and truncated-body tests fail cleanly. |
 | YKV-TTS-006 | Playback is streamed: audio is consumed and played in bounded chunks, not buffered as a whole response. | H4 | Peak heap during playback stays within the H2c budget. |

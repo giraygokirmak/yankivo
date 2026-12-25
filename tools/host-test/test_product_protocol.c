@@ -439,6 +439,26 @@ static void test_json(void)
     const char good[] = "{\"text\":\"Ses kayd\u0131\"}";
     CHECK(ykv_json_extract_stt_text(good, sizeof(good) - 1U, output, sizeof(output)));
     CHECK(strcmp(output, "Ses kayd\u0131") == 0);
+    /* Generic transcript hygiene keeps printable text and punctuation intact:
+     * brackets, Markdown, emoji and currency are not speech-provider policy. */
+    const char rich[] =
+        "{\"text\":\"(gen\u00e7 kad\u0131n) [test] {x} **kal\u0131n** \xf0\x9f\x8e\x89 "
+        "\xe2\x82\xba 50% \\n\\t ikinci\u200b sat\u0131r\"}";
+    CHECK(ykv_json_extract_stt_text(rich, sizeof(rich) - 1U, output, sizeof(output)));
+    CHECK(strcmp(output,
+                 "(gen\u00e7 kad\u0131n) [test] {x} **kal\u0131n** \xf0\x9f\x8e\x89 "
+                 "\xe2\x82\xba 50% ikinci sat\u0131r") == 0);
+    const char broken[] = "{\"text\":\"ge\xff\xfe\xc3\xa7\"}";
+    CHECK(ykv_json_extract_stt_text(broken, sizeof(broken) - 1U, output,
+                                    sizeof(output)));
+    CHECK(strcmp(output, "ge\xc3\xa7") == 0);
+    const char control_only[] =
+        "{\"text\":\" \\t\\r\\n\\u0001\\u200b \"}";
+    CHECK(!ykv_json_extract_stt_text(control_only, sizeof(control_only) - 1U,
+                                     output, sizeof(output)));
+    CHECK(output[0] == '\0');
+    CHECK(!ykv_json_extract_stt_text(good, sizeof(good) - 1U, output, 4U));
+    CHECK(output[0] == '\0');
     const char trailing[] = "{\"text\":\"a\"}x";
     CHECK(!ykv_json_extract_stt_text(trailing, sizeof(trailing) - 1U, output, sizeof(output)));
     const char answer[] = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Yan\u0131t\"},\"finish_reason\":\"stop\"}]}";

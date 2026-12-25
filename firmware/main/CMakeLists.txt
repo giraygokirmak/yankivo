@@ -22,7 +22,7 @@ idf_component_register(
          "wifi_mgmt.c" "captive_portal.c" "provisioning.c"
          "portal_server.c" "llm_client.c" "turn.c"
          "llm_test_config.c" "llm_test_store.c"
-         "json_protocol.c" "text_speech.c" "wav.c" "wake.c" "wake_model_info.c"
+         "json_protocol.c" "wav.c" "wake.c" "wake_model_info.c"
          "wake_heap_compat.c"
          "thinking_loop.c" "thinking_loop_data.c" "audio_thinking.c"
          "wake_tone.c" "wake_tone_data.c"

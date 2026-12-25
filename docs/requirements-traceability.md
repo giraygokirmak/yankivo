@@ -233,13 +233,13 @@ their original meaning; they are not relabelled as measured laboratory passes.
 | **YKV-STT-002** | Request is `multipart/form-data` with an explicit filename, content type and `Content-Length`. Body is assembled from the bounded ring; no chunked upload is required. | H3 | DEV-STT-MOCK-001; H3-STT-REAL-001 | Server receives a complete, correctly sized body. | DEV-MOCK-HIL; REAL-UPSTREAM | **BLOCKED** | Real acceptance blocked by missing configuration; mock shape test not executed. |
 | **YKV-STT-003** | Streaming upload from the ring is preferred where it can be done without chunked transfer; if not possible, a single bounded body is used. The server is not assumed to support streaming. | H3 | DEV-STT-MOCK-001; implementation-note review | Implementation notes state which mode is used and why. | DOCUMENT; DEV-MOCK-HIL | NOT EXECUTED | No recorded client/implementation-note review. Real-upstream testing is separately BLOCKED by missing configuration. |
 | **YKV-STT-004** | Fields sent: `model` from NVS, `language` (default `tr`), `response_format=json`, `temperature=0`. Audio is 16 kHz mono s16le wrapped in a WAV container. | H3 | DEV-STT-MOCK-001 | Mock endpoint validates every field and the WAV header. | DEV-MOCK-HIL | NOT EXECUTED | No mock request executed; real-upstream identity/configuration unavailable. |
-| **YKV-STT-005** | Response text is read from the JSON `text` field and trimmed. | H3 | DEV-STT-MOCK-001 | Parsing test covers empty, whitespace and punctuation-only results. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED — no parser test. |
+| **YKV-STT-005** | Response text is read from the JSON `text` field and normalized to one safe UTF-8 line: invalid UTF-8 bytes, controls and invisible format characters are dropped, whitespace is collapsed and ends are trimmed; printable content is preserved. | H3 | DEV-STT-MOCK-001 | Parsing test covers empty, control-only, invalid-byte, printable-Unicode and buffer-bound results. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED — host parser coverage exists; device mock not executed. |
 | **YKV-STT-006** | Result shorter than 2 characters or punctuation-only ⇒ no LLM call, no TTS call, turn ends quietly with a status indication. | H3 | DEV-STT-MOCK-001; H4-E2E-NEG-003 | Test shows zero downstream requests. | DEV-MOCK-HIL; REAL-UPSTREAM | NOT EXECUTED | No recorded mock/turn observation; H3/H4 prerequisites are not met. |
 | **YKV-STT-007** | `language` rejection by the server is a configuration/compatibility error; the device must not silently drop the field. | H3 | DEV-STT-MOCK-001 | Mock returning 400 for `language` produces an explicit error. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-STT-008** | Body size is checked against `stt.max_upload_bytes` before sending; oversized input is rejected locally. | H3 | DEV-STT-MOCK-001 | Oversize test produces no network request. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-TTS-001** | TTS is called directly at `{tts.base_url}/audio/speech` over HTTPS. | H4 | H4-TTS-REAL-001; H4-CONTRACT-CHAIN | Request observed at the configured host; no intermediate service. | REAL-UPSTREAM | **BLOCKED** | No TTS address, identity or credential available; no request made. |
 | **YKV-TTS-002** | Request fields: `model`, `voice`, `input`, `response_format=wav`, `speed`. Model and voice come from NVS. | H4 | DEV-TTS-MOCK-001 | Mock endpoint validates the JSON body. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED — no TTS client. |
-| **YKV-TTS-003** | Input text has no fixed character cap; it is split at sentence/word boundaries into ~180-scalar provider pieces with no piece-count cap and limited only by the request/heap budget. | H4 | DEV-TTS-MOCK-001; H4-E2E-NEG-003 | Long-text test shows complete concatenated playback with no truncation. | DEV-MOCK-HIL | NOT EXECUTED | HOST-UNIT uncapped TTS chunking/no-piece-cap coverage exists; device/acoustic long-text closure is NOT MEASURED. |
+| **YKV-TTS-003** | Input text has no fixed character cap; it is not rewritten for a speech provider, but split at sentence/word boundaries into ~180-scalar pieces with no piece-count cap and limited only by the request/heap budget. Provider-specific text guidance belongs in the LLM system prompt. | H4 | DEV-TTS-MOCK-001; H4-E2E-NEG-003 | Long-text test shows complete concatenated playback with no truncation. | DEV-MOCK-HIL | NOT EXECUTED | HOST-UNIT uncapped TTS chunking/no-piece-cap and raw-input coverage exists; device/acoustic long-text closure is NOT MEASURED. |
 | **YKV-TTS-004** | Only WAV output is accepted. Compressed formats are not supported in Phase 1. | H4 | DEV-TTS-MOCK-001 | Non-WAV response is rejected with a clear error. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-TTS-005** | WAV `fmt ` and `data` chunks are validated before playback; malformed or truncated audio is rejected. | H4 | DEV-TTS-MOCK-001 | Corrupt-header and truncated-body tests fail cleanly. | DEV-MOCK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-TTS-006** | Playback is streamed: audio is consumed and played in bounded chunks, not buffered as a whole response. | H4 | H2C-MEM-001; H4-TTS-SPEAKER-002 | Peak heap during playback stays within the H2c budget. | SERIAL-HIL; ACOUSTIC | NOT EXECUTED | NOT MEASURED. |
@@ -431,7 +431,7 @@ model, voice id, timeout, dedicated full `Authorization: <value>` line, up to 8 
 excluding `Authorization`, request textarea, and a playable `<audio controls>` result. Endpoint
 configuration is stored as plaintext JSON in the dedicated `nvs_test`/`testcfg` store under
 `ttstest`; GET returns header names only and no values.
-`POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 24 KiB request-body/heap budget; TTS input is spoken in ~180-scalar pieces with no piece-count cap), calls
+`POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 24 KiB request-body/heap budget; TTS input is not rewritten on-device and is sent in ~180-scalar pieces with no piece-count cap), calls
 `{base_url}/audio/speech` with the saved custom headers and CA validation, and streams the
 incremental chunked WAV response to the browser via `httpd_resp_send_chunk` (RIFF/WAVE prefix
 verified before headers; the full audio is not buffered on the device). Non-2xx upstream status
@@ -693,7 +693,7 @@ Device evidence (`firmware_version` `b406f21-dirty`, real upstream `http://192.1
   command-level observations only; no acoustic measurement exists and full product STT/turn/TTS
   REAL-UPSTREAM acceptance remains **NOT EXECUTED**.
 
-## Increment 2026-12-17: configurable silence end, extra request fields, text preparation
+## Increment 2026-12-17: configurable silence end, extra request fields, TTS pieces
 
 These notes are **HOST-UNIT** and **NETWORK-HIL** development evidence. They do not close any
 requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/TTS loop remains
@@ -713,20 +713,12 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   `temperature`. Because reserved keys are refused and the public config copy never includes header
   values, no secret reaches the panel, a GET response or a log. Device round-trip: two STT extras
   were stored, returned identically, and cleared again.
-- **Text preparation follows the VoxCPM2 documentation.** The usage guide defines punctuation as the
-  only prosody cue (period/question mark: sentence end, comma: short pause, ellipsis: hesitation),
-  makes a leading parenthesized group a voice/style instruction, treats braces as phoneme input, and
-  expands numbers only with `normalize=True`. The new `text_speech` module therefore strips, from
-  both the STT transcript and the TTS text: invalid UTF-8 bytes, C0/C1 controls, invisible format
-  characters (zero width, bidi, BOM, variation/tag selectors), the control delimiters `( ) [ ] { }
-  < >`, Markdown markers, arrows/technical symbols, box drawing, geometric shapes, dingbats, musical
-  notes, emoji/pictographs and currency signs. A space left by a removed delimiter is folded into a
-  following `, . ; : ! ?`. The TTS text additionally loses Markdown structure (headings, bullets,
-  quotes, code, link targets, HTML tags), maps dashes and ellipses to the documented comma pause and
-  writes numbers as Turkish words (`917` -> "dokuz yüz on yedi", `2.500,75` -> "iki bin beş yüz
-  virgül yetmiş beş", `%50` -> "yüzde elli", `1.000` -> "bin"); identifiers such as `v1.2.3`,
-  `VoxCPM2` and `whisper-large-v3` keep their digits. The transcript keeps digits because it is a
-  transcript, not speech.
+- **Text preparation (retired VoxCPM2 policy).** The increment initially added an on-device
+  VoxCPM2-specific filter that dropped delimiters, Markdown, pictographs, symbols and currency and
+  rewrote Turkish number words. That policy has been retired: provider-specific text guidance now
+  belongs in the saved LLM system prompt. The device applies only generic transcript hygiene
+  (strict UTF-8, one safe line, invisible controls removed, whitespace collapsed) and sends TTS
+  input unchanged.
 - **Long TTS text is spoken in pieces.** Measured against the configured provider on 2026-12-17:
   120-250 characters return complete audio (120 -> 6.1 s, 200 -> 14.1 s, 250 -> 15.2 s), 300 and
   above stall or return only a tail (917 characters -> 4.64 s, 445,484 bytes, i.e. the end of the
@@ -735,13 +727,12 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   6,082,604 bytes; a 159-character text with Markdown, a parenthesized prefix, braces, emoji, `%`,
   `₺`, thousands separators and an ellipsis -> 12.16 s. The panel fills the two placeholder size
   fields once the blob is complete, so the browser element and the device player both accept it.
-- Host suites are **9/9 PASS**; the new `text_speech` suite covers the sanitizer, the Turkish number
-  forms, Markdown, the VoxCPM2 control syntax and the output bound. The firmware image builds and
-  flashes to COM7 without errors.
+- Host suites passed at that time; the then-added speech-policy suite was later removed with the
+  on-device policy. The firmware image builds and flashes to COM7 without errors.
 - Limits: the silence threshold has not been exercised with real speech by this agent, and no audio
-  was listened to, so the character policy is verified as text transformation only. The product TTS
-  path still buffers a single provider answer (192 KiB ~ 2 s of 48 kHz audio) and has not been moved
-  to the piecewise stream yet; that is the next change, not an accepted result.
+  was listened to. The product TTS path still buffers a single provider answer (192 KiB ~ 2 s of
+  48 kHz audio) and has not been moved to the piecewise stream yet; that is the next change, not an
+  accepted result.
 
 ## Increment 2026-12-18: streamed TTS survives drops; "Failed to fetch" explained
 
@@ -964,14 +955,14 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   body budget.
 - **Writers/readers.** `json_protocol` answer/TTS validation/output no longer takes or enforces
   `max_chars` (bounded only by output capacity); LLM/TTS/STT request sizing is exact and dynamic
-  from the heap; TTS is chunked at ~180 Unicode scalars on sentence/word boundaries with no
-  piece-count cap (`TTS_CHUNK_MAX` removed); `text_speech` Markdown/spoken conversion is bounded
-  only by the output buffer. Portal STT transcript and pipeline answers are heap-owned text slots
+  from the heap; TTS input is not rewritten on-device, only split into chunks of ~180 Unicode
+  scalars on sentence/word boundaries with no piece-count cap (`TTS_CHUNK_MAX` removed). Portal
+  STT transcript and pipeline answers are heap-owned text slots
   under the record lock; status/pipeline JSON is dynamically sized and escaped.
 - **Executed evidence.** HOST-UNIT: host `ctest` 10/10 PASS with
   `-Wall -Wextra -Wpedantic -Werror` (`audio_dsp`, `portal_config`, `provisioning`,
   `product_protocol`, `llm_test_config`, `llm_client_bounds`, `llm_client_transport`,
-  `text_speech`, `config_store_esp_mock`, `llm_test_store_mock`), including the config-store mock
+  `config_store_esp_mock`, `llm_test_store_mock`), including the config-store mock
   cases for old-schema rejection, first-setup replacement to generation 1, failed-first-setup
   retry and corrupt schema-4 non-overwrite, the dedicated `nvs_test`/`testcfg` store test with an
   18,606-character system prompt round-trip, oversized-record rejection preserving the committed

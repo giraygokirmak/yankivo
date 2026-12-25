@@ -119,8 +119,10 @@ Configuration rules:
   product `turn.c` path; an empty value sends no system message. `DELETE /api/llm-test/config`
   clears the record without mutating `appcfg`.
 - **TTS panel:** `POST /api/tts-test/request` accepts `{"input":"..."}` up to the 24 KiB body/heap
-  budget, splits long text at sentence/word boundaries into roughly 180-scalar provider pieces with
-  no piece-count cap, calls `{base_url}/audio/speech` with custom headers and CA validation, and
+  budget, sends the input without speech-provider text rewriting, split at sentence/word
+  boundaries into roughly 180-scalar provider pieces with no piece-count cap (provider-specific
+  text guidance belongs in the LLM system prompt), calls `{base_url}/audio/speech` with custom
+  headers and CA validation, and
   streams the chunked WAV response incrementally through `httpd_resp_send_chunk` without retaining
   the full audio in RAM. Non-2xx is `upstream_status`; a 2xx body without a RIFF/WAVE prefix is
   `invalid_response`; errors before streaming are JSON and failures after streaming start abort the
@@ -136,7 +138,9 @@ Configuration rules:
   the RIFF/WAVE prefix and streams the WAV in 2048-byte chunks as multipart `form-data` to
   `{base_url}/audio/transcriptions` (`model`, `language`, `response_format=json`,
   `temperature=0`, file `turn.wav`) without buffering the full recording in RAM; the JSON `text`
-  field returns as `{"ok":true,"status":200,"text":"..."}`. Error mapping matches the other panels
+  field is normalized to one generic safe UTF-8 line (invalid bytes, controls and invisible format
+  characters dropped, whitespace collapsed) and returned as `{"ok":true,"status":200,"text":"..."}`
+  with printable content unchanged. Error mapping matches the other panels
   (`sta_down`, `not_configured`, `upstream_status`, `invalid_response`, `request_failed`, plus
   `invalid_wav`, `too_large`). In the browser, `MediaRecorder` plus Web Audio converts microphone
   audio to 16 kHz mono 16-bit WAV (max 30 s); `getUserMedia` requires a secure context (HTTPS or

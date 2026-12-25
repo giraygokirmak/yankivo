@@ -57,7 +57,7 @@ not a successful test.
   malformed/escaped/duplicate/embedded-NUL inputs, Authorization retention and TTS speed
   formatting. Without GNU ld wrapping the accounting helpers are no-ops.
 
-With `llm_test_followup` and `llm_test_followup_extra` the suite has 12 CTest targets in total.
+With `llm_test_followup` and `llm_test_followup_extra` the suite has 11 CTest targets in total.
 Host tests cover software/config behavior only: they do not prove capture/playback lifecycle,
 physical power-cut safety, or multi-turn device acceptance. Measured device behavior is documented
 separately in `firmware/README.md`; host tests do not prove it.

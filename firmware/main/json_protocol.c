@@ -1,6 +1,5 @@
 #include "app_config.h"
 #include "json_protocol.h"
-#include "text_speech.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -61,6 +60,76 @@ static bool valid_utf8(const char *text, unsigned max_scalars)
         remaining -= size;
     }
     return meaningful && scalars != 0U;
+}
+
+static bool transcript_space(unsigned cp)
+{
+    return cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' ||
+           cp == 0x00a0U || cp == 0x1680U ||
+           (cp >= 0x2000U && cp <= 0x200aU) ||
+           cp == 0x2028U || cp == 0x2029U || cp == 0x202fU ||
+           cp == 0x205fU || cp == 0x3000U;
+}
+
+static bool transcript_invisible(unsigned cp)
+{
+    return cp < 0x20U || cp == 0x7fU || (cp >= 0x80U && cp <= 0x9fU) ||
+           cp == 0x00adU || cp == 0x061cU || cp == 0x180eU ||
+           (cp >= 0x200bU && cp <= 0x200fU) ||
+           (cp >= 0x202aU && cp <= 0x202eU) ||
+           (cp >= 0x2060U && cp <= 0x2064U) ||
+           (cp >= 0x2066U && cp <= 0x206fU) ||
+           cp == 0xfeffU || (cp >= 0xfe00U && cp <= 0xfe0fU) ||
+           (cp >= 0xfff9U && cp <= 0xfffbU) ||
+           (cp >= 0xe0100U && cp <= 0xe01efU);
+}
+
+/* Generic transcript hygiene for panel display and LLM requests: strict UTF-8,
+ * one line and no invisible formatting controls. Printable Unicode text,
+ * punctuation, brackets, Markdown, symbols, emoji and currency are preserved;
+ * model-specific speech shaping belongs in the LLM system prompt. Invalid
+ * UTF-8 bytes and invisible controls are dropped, whitespace collapses to a
+ * single space and both ends are trimmed. */
+static bool transcript_safe(const char *input, char *output, size_t output_size)
+{
+    if (input == NULL || output == NULL || output_size < 2U) return false;
+    output[0] = '\0';
+    const unsigned char *text = (const unsigned char *)input;
+    const size_t length = strlen(input);
+    size_t index = 0U;
+    size_t used = 0U;
+    bool pending_space = false;
+    while (index < length) {
+        unsigned cp = 0U;
+        const size_t size = utf8_scalar(text + index, length - index, &cp);
+        if (size == 0U) {
+            ++index;
+            continue;
+        }
+        if (transcript_space(cp)) {
+            if (used != 0U) pending_space = true;
+            index += size;
+            continue;
+        }
+        if (transcript_invisible(cp)) {
+            index += size;
+            continue;
+        }
+        if (pending_space) {
+            if (used + 1U >= output_size) goto fail;
+            output[used++] = ' ';
+            pending_space = false;
+        }
+        if (size >= output_size - used) goto fail;
+        memcpy(output + used, text + index, size);
+        used += size;
+        index += size;
+    }
+    output[used] = '\0';
+    return used != 0U;
+fail:
+    output[0] = '\0';
+    return false;
 }
 
 /* Allocation-free JSON writer for outgoing LLM/TTS request bodies. The old
@@ -293,11 +362,11 @@ bool ykv_json_extract_stt_text(const char *input, size_t length,
         return false;
     }
     const cJSON *text = cJSON_GetObjectItemCaseSensitive(root, "text");
-    /* The transcript is stored and shown as one JSON-safe line: control
-     * characters, zero-width marks and invalid UTF-8 bytes are removed before
-     * the text can reach the panel or the LLM request. */
+    /* The transcript is stored and shown as one generic JSON-safe line:
+     * invalid UTF-8, controls and invisible format characters are removed
+     * before the text can reach the panel or the LLM request. */
     const bool ok = cJSON_IsString(text) && text->valuestring != NULL &&
-                    ykv_text_json_safe(text->valuestring, output, capacity);
+                    transcript_safe(text->valuestring, output, capacity);
     if (!ok) {
         output[0] = '\0';
     }

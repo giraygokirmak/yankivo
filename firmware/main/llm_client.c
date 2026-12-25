@@ -4,7 +4,6 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "json_protocol.h"
-#include "text_speech.h"
 #include "wav.h"
 
 #include <limits.h>
@@ -19,15 +18,13 @@
 /* Stage-only diagnostics: piece numbers, byte counts and error names. Provider
  * bodies, URLs and header values are never logged. */
 static const char *const TTS_TAG = "ykv-tts";
-/* The speech provider answers in sentences and loses long inputs: measured on
- * 2026-12-17, 200-250 characters return complete audio, while 300 characters
- * already stall and a 917-character text returns only its last 4.6 s. The test
- * panel therefore speaks the prepared text in sentence-sized requests and
- * concatenates their PCM behind one streaming WAV header. */
+/* Speech providers can stall or return only a tail when given long input. The
+ * panel therefore sends the input as sentence-sized requests and concatenates
+ * their PCM behind one streaming WAV header. */
 #define TTS_CHUNK_CHARS 180U
 /* Pieces are cut at a sentence (>=90 chars), a word boundary (>=60) or the
- * provider's measured 180-scalar piece window. There is no piece-count cap:
- * the input itself is bounded by the request/heap budget at call time. */
+ * 180-scalar piece window. There is no piece-count cap: the input itself is
+ * bounded by the request/heap budget at call time. */
 
 /* Never log provider bodies, URLs or authorization values. */
 static esp_err_t init_client(esp_http_client_handle_t *out,
@@ -857,25 +854,6 @@ esp_err_t ykv_stt_test_transcribe_stream(
     return result;
 }
 
-/* Dynamic spoken-form buffer bound for one input text. The text policy can
- * expand digit runs (at most 12 digits per run) into Turkish number words; the
- * resulting text is always bounded by a constant factor of the input bytes plus
- * the fixed separators, never by a character count. */
-static size_t spoken_buffer_size(size_t input_length)
-{
-    if (input_length > (SIZE_MAX - 64U) / 8U) return 0U;
-    return input_length * 8U + 64U;
-}
-
-/* Prepare the whole answer for TTS: Markdown that is never spoken is removed
- * and numbers are written the way Turkish reads them. The output buffer is
- * sized from the input length by the caller. */
-static bool prepare_spoken_text(const char *text, char *output,
-                                size_t output_size)
-{
-    return ykv_text_spoken(text, output, output_size);
-}
-
 static size_t utf8_char_size(const unsigned char *text, size_t remaining)
 {
     if (remaining == 0U) return 0U;
@@ -1054,7 +1032,7 @@ typedef struct {
  * before the first PCM bytes, so failures of the first piece can still be
  * reported as JSON and later pieces are appended to the same stream. */
 static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
-                                  const char *spoken, size_t request_size,
+                                  const char *piece, size_t request_size,
                                   uint8_t *buffer, tts_stream_t *stream,
                                   size_t *piece_forwarded, int *status_out)
 {
@@ -1075,7 +1053,7 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
             writer->client = client;
             writer->ok = true;
             const size_t length = ykv_json_stream_tts_request(
-                config->model_id, config->voice_id, spoken, 100U,
+                config->model_id, config->voice_id, piece, 100U,
                 config->extras, config->extra_count,
                 request_stream_sink, writer);
             const esp_err_t finished = request_stream_finish(writer);
@@ -1152,10 +1130,9 @@ esp_err_t ykv_tts_test_stream(
     }
     uint8_t *buffer = (uint8_t *)malloc(TTS_STREAM_CHUNK);
     if (buffer == NULL) return ESP_ERR_NO_MEM;
-    /* The provider is asked one sentence-sized piece at a time, so the text is
-     * converted piece by piece: a single long request is what makes VoxCPM2
-     * return only the tail of the audio. The whole input is spoken; there is no
-     * character-count cap here. */
+    /* The provider is asked one sentence-sized piece at a time with the raw
+     * text unchanged; a single long request can make a provider return only
+     * the tail of the audio. There is no character-count cap here. */
     const size_t source_length = strlen(input);
     tts_stream_t stream;
     memset(&stream, 0, sizeof(stream));
@@ -1196,27 +1173,8 @@ esp_err_t ykv_tts_test_stream(
         }
         memcpy(piece, input + offset, chunk_length);
         piece[chunk_length] = '\0';
-        const size_t spoken_size = spoken_buffer_size(chunk_length);
-        char *spoken = spoken_size != 0U ? (char *)malloc(spoken_size) : NULL;
-        if (spoken == NULL) {
-            memset(piece, 0, piece_size);
-            free(piece);
-            result = ESP_ERR_NO_MEM;
-            break;
-        }
-        /* Markdown and numbers are prepared per piece; if that cannot fit, the
-         * JSON-safe form is spoken instead of failing the whole request. */
-        if (!ykv_text_spoken(piece, spoken, spoken_size) &&
-            !ykv_text_json_safe(piece, spoken, spoken_size)) {
-            memset(piece, 0, piece_size);
-            memset(spoken, 0, spoken_size);
-            free(piece);
-            free(spoken);
-            result = ESP_ERR_INVALID_ARG;
-            break;
-        }
         const size_t request_size = ykv_json_tts_request_size(
-            config->model_id, config->voice_id, spoken, 100U,
+            config->model_id, config->voice_id, piece, 100U,
             config->extras, config->extra_count);
         /* A piece is retried once when nothing of it has been forwarded yet:
          * Wi-Fi and provider connections on this LAN fail intermittently, and
@@ -1227,7 +1185,7 @@ esp_err_t ykv_tts_test_stream(
                 result = ESP_ERR_INVALID_ARG;
                 break;
             }
-            result = tts_stream_piece(config, spoken, request_size, buffer,
+            result = tts_stream_piece(config, piece, request_size, buffer,
                                       &stream, &piece_forwarded, status_out);
             if (result == ESP_OK) break;
             ESP_LOGW(TTS_TAG,
@@ -1237,9 +1195,7 @@ esp_err_t ykv_tts_test_stream(
             if (piece_forwarded != 0U || stream.failed) break;
         }
         memset(piece, 0, piece_size);
-        memset(spoken, 0, spoken_size);
         free(piece);
-        free(spoken);
         forwarded += piece_forwarded;
         /* The first piece chooses the WAV format and starts the response: if it
          * cannot be forwarded the request has produced neither audio nor a
@@ -1296,39 +1252,26 @@ esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
         write_playback == NULL || finish_playback == NULL) return ESP_ERR_INVALID_ARG;
     char *request = NULL;
     size_t request_size = 0U;
-    const size_t spoken_size = spoken_buffer_size(strlen(answer));
-    char *spoken = spoken_size != 0U ? (char *)malloc(spoken_size) : NULL;
     uint8_t *response = malloc(YKV_TTS_RESPONSE_MAX + 1U);
     uint8_t *decode = malloc(YKV_TTS_DECODE_BUFFER_BYTES);
-    if (spoken == NULL || response == NULL || decode == NULL) {
-        if (spoken != NULL) {
-            memset(spoken, 0, spoken_size);
-            free(spoken);
-        }
+    if (response == NULL || decode == NULL) {
         free(response);
         free(decode);
         (void)finish_playback(ctx);
         return ESP_ERR_NO_MEM;
     }
-    const bool prepared = prepare_spoken_text(answer, spoken, spoken_size) ||
-                          ykv_text_json_safe(answer, spoken, spoken_size);
+    request_size = ykv_json_tts_request_size(
+        config->tts.model_id, config->voice_id, answer, config->tts_speed_x100,
+        NULL, 0U);
     size_t request_length = 0U;
-    if (prepared) {
-        request_size = ykv_json_tts_request_size(
-            config->tts.model_id, config->voice_id, spoken, config->tts_speed_x100,
-            NULL, 0U);
-        if (request_size != 0U && request_size <= (size_t)INT32_MAX) {
-            request = (char *)malloc(request_size);
-            if (request != NULL) {
-                request_length = ykv_json_write_tts_request(
-                    config->tts.model_id, config->voice_id, spoken,
-                    config->tts_speed_x100, NULL, 0U,
-                    request, request_size);
-            }
+    if (request_size != 0U && request_size <= (size_t)INT32_MAX) {
+        request = (char *)malloc(request_size);
+        if (request != NULL) {
+            request_length = ykv_json_write_tts_request(
+                config->tts.model_id, config->voice_id, answer,
+                config->tts_speed_x100, NULL, 0U, request, request_size);
         }
     }
-    memset(spoken, 0, spoken_size);
-    free(spoken);
     esp_http_client_handle_t client = NULL;
     if (request_length == 0U) playback.result = ESP_ERR_INVALID_ARG;
     if (playback.result == ESP_OK) {
