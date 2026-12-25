@@ -1,10 +1,8 @@
 # Yankivo deployed architecture
 
-**Physical product accepted 2026-12-25; firmware baseline `da5d51d`.** The end user has tested and
-accepted the complete end-to-end device. The [acceptance record](product-acceptance.md) is the
-current status authority. Older v1.3 Python/Protocol A architecture and the v1.4 `oc.*`
-Gateway-agent contract are superseded. The working OpenClaw HTTP client integration described here
-is not that retired custom Gateway contract.
+The [acceptance record](product-acceptance.md) is the current product status authority. Older
+v1.3 Python/Protocol A architecture and the v1.4 `oc.*` Gateway-agent contract are superseded. The
+OpenClaw HTTP client integration described here is not that retired custom Gateway contract.
 
 ## Phase 1 topology
 
@@ -80,8 +78,8 @@ Only one approved 5 V/USB source is used; `SPKR_L-` must never be grounded.
 `tools/h1_bridge.py` and the bounded `YKH+0x01` USB records are retained development diagnostics,
 not a product network protocol. Host self-tests may establish parser behavior only. Labels
 `SERIAL-HIL`, `ACOUSTIC`, `NETWORK-HIL` and `REAL-UPSTREAM` preserve the original evidence class;
-a host/build result is not relabelled as a physical test. The end user's 2026-12-25 physical
-acceptance is separately recorded and supersedes older non-execution status for the named flows.
+a host/build result is not relabelled as a physical test. Product acceptance is separately
+recorded in the [acceptance record](product-acceptance.md).
 
 See [final product acceptance](product-acceptance.md), [test plan](test-plan.md), and
 [H1 diagnostic framing](h1-serial-diagnostics.md). No middleware must be installed to deploy the

@@ -26,11 +26,10 @@ not a successful test.
   TLS or provider request is made.
 - `test_llm_client_transport.c`: compiles the production
   `ykv_stt_test_transcribe()` against a mocked `esp_http_client`. It asserts the
-  multipart `Content-Type`/JSON `Accept` header values (the pair that was once
-  swapped), the streamed body length from the WAV reader, upstream status
-  mapping, audio-read failure handling and an 18,606-character system prompt
-  with a 2,048-character user prompt in the mocked LLM request body. No socket,
-  TLS session or provider is contacted.
+  multipart `Content-Type`/JSON `Accept` header values, the streamed body length
+  from the WAV reader, upstream status mapping, audio-read failure handling and a
+  long system prompt with a shorter user prompt in the mocked LLM request body.
+  No socket, TLS session or provider is contacted.
 - `test_llm_test_followup.c`: shared 6000 ms beginning-of-speech timing for
   initial and recurring turns, speech-to-silence behavior, bounded follow-up
   pre-roll trimming while waiting for speech, and removal of the former
@@ -45,25 +44,23 @@ not a successful test.
   `nvs_mock.c` partition-aware mock. This does not prove physical power-cut
   atomicity and never auto-erases NVS.
 - `test_llm_test_store.c` (`llm_test_store_mock`): dedicated `nvs_test`/`testcfg`
-  keyed store coverage for `llmtest`/`ttstest`/`stttest`, 18,606-character
-  system-prompt round-trip, oversized-record rejection preserving the committed
-  record, `erase_all()` failure handling, `appcfg` isolation, BOOT factory-reset
-  clear ordering and post-erase reuse; it links the same `nvs_mock.c`.
+  keyed store coverage for `llmtest`/`ttstest`/`stttest`, long system-prompt
+  round-trip, oversized-record rejection preserving the committed record,
+  `erase_all()` failure handling, `appcfg` isolation, BOOT factory-reset clear
+  ordering and post-erase reuse; it links the same `nvs_mock.c`.
 
 - `alloc_budget.c` / `alloc_budget.h`: host-only allocation accounting linked with GNU ld
   `--wrap=malloc/--wrap=calloc/--wrap=realloc/--wrap=free` for `test_llm_test_config` and
   `test_llm_test_store`. It enforces a configurable live-byte ceiling (110,592 bytes in the
-  long-prompt regressions) to model the board's largest-free-block pressure. The tests cover the
-  18,606-character prompt apply/public JSON/stored JSON/LLM+TTS request writers/prompt parsing/NVS
-  save+load, malformed/escaped/duplicate/embedded-NUL inputs, Authorization retention and TTS speed
+  long-prompt regressions) to model the board's largest-free-block pressure. The tests cover
+  long-prompt apply/public JSON/stored JSON/LLM+TTS request writers/prompt parsing/NVS save+load,
+  malformed/escaped/duplicate/embedded-NUL inputs, Authorization retention and TTS speed
   formatting. Without GNU ld wrapping the accounting helpers are no-ops.
 
-With `llm_test_followup` and `llm_test_followup_extra` the suite has 12 CTest
-targets in total. On 2026-12-25 a **host-only, unsanitized** MinGW GCC 16.2.0
-run completed **12/12 PASS**. That outcome covers no capture/playback lifecycle,
-no physical power cut, and no multi-turn device acceptance. Measured device
-multi-turn results are documented separately in `firmware/README.md`; these
-host tests do not prove them.
+With `llm_test_followup` and `llm_test_followup_extra` the suite has 12 CTest targets in total.
+Host tests cover software/config behavior only: they do not prove capture/playback lifecycle,
+physical power-cut safety, or multi-turn device acceptance. Measured device behavior is documented
+separately in `firmware/README.md`; host tests do not prove it.
 Compile warnings are errors (`-Wall -Wextra -Wpedantic -Werror` on GCC/Clang).
 `YKV_HOST_SANITIZERS=ON` requires an instrumented executable that compiles,
 links and runs. MinGW availability alone does not establish ASan/UBSan

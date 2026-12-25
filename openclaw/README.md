@@ -2,14 +2,12 @@
 
 ## Status
 
-**Implemented and accepted on the physical device (2026-12-25).** Yankivo uses OpenClaw as its
-configured LLM upstream through the OpenAI-compatible `POST /v1/chat/completions` HTTP endpoint.
-The end user has exercised the channel in the complete STT -> OpenClaw -> TTS response flow.
-
-The implementation lives in the ESP32 firmware, principally `firmware/main/llm_client.c` and
-`firmware/main/json_protocol.c`, with settings persisted through the credential/configuration
-stores. There is no OpenClaw server, plugin runtime, Python bridge, adapter service or planned
-connector waiting to be written in this directory.
+Yankivo uses OpenClaw as its configured LLM upstream through the OpenAI-compatible
+`POST /v1/chat/completions` HTTP endpoint. The implementation lives in the ESP32 firmware,
+principally `firmware/main/llm_client.c` and `firmware/main/json_protocol.c`, with settings
+persisted through the credential/configuration stores. There is no OpenClaw server, plugin
+runtime, Python bridge, adapter service or planned connector in this directory. Current product
+acceptance is recorded in [the acceptance record](../docs/product-acceptance.md).
 
 ## Device-side contract
 
@@ -32,4 +30,4 @@ optional `user` value required by an OpenClaw session. Do not commit real endpoi
 `Authorization` values, backup files or other credentials.
 
 See [deployed architecture](../docs/architecture.md) and
-[physical product acceptance](../docs/product-acceptance.md) for the current status.
+[product acceptance](../docs/product-acceptance.md) for the current status.
