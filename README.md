@@ -89,8 +89,10 @@ under `tools/` are operator-side test/analysis utilities, not part of the deploy
 
 ## Implementation decisions and limits
 
-- `firmware/` holds the ESP-IDF v5.4.1 product firmware. `audio_dsp.c` FIR/VAD/ring helpers have
-  separate host-only coverage and are not in the production capture conversion path.
+- `firmware/` holds the ESP-IDF v5.4.1 product firmware. `audio_dsp.c` now provides the shared
+  IN PRODUCTION CAPTURE PATH 36-tap Q15 FIR + 3:1 single-slot converter called by
+  `audio_product.c`; legacy ring/VAD helpers remain separately host-tested. Device and host
+  measurements are recorded in [docs/capture-dsp-measurements.md](docs/capture-dsp-measurements.md).
 - The build is RAM-trimmed for the ESP32-WROOM: Bluetooth, IPv6, WPA3/OWE/Enterprise Wi-Fi and
   mDNS console/browse code are disabled; Wi-Fi/lwIP buffers and task stacks are reduced; the
   setup AP DNS record is IPv4-only. The streaming TTS test path still requires the larger lwIP

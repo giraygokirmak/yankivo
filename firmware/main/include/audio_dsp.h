@@ -1,8 +1,9 @@
 #ifndef YANKIVO_AUDIO_DSP_H
 #define YANKIVO_AUDIO_DSP_H
 
-/* H1b development primitives; not an accepted physical microphone mapping,
- * S32 calibration, VAD-level calibration, or a continuous product capture. */
+/* Production capture primitives plus retained H1b ring/VAD helpers. This does
+ * not claim a physical microphone mapping, external S32 calibration or H1/H1b
+ * acceptance; measured captured-stream evidence lives under docs/. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -16,7 +17,11 @@ extern "C" {
 #define AUDIO_DSP_OUTPUT_RATE 16000U
 #define AUDIO_DSP_DECIMATION 3U
 #define AUDIO_DSP_TAPS 36U
-#define AUDIO_DSP_INPUT_LIMIT ((int32_t)8388607)
+/* Raw Voice HAT S32 input range accepted by the FIR: signed PCM16 placed in
+ * the high word (pcm16 << 16), clipped symmetrically at +32767<<16. This is
+ * the symmetric maximum of the production int16-high-word input; clipping
+ * INT32_MIN to -limit changes only the lowest S16 code. */
+#define AUDIO_DSP_INPUT_LIMIT ((int32_t)2147418112)
 #define AUDIO_DSP_VAD_FRAME_SAMPLES 320U /* exactly 20 ms at 16 kHz */
 #define AUDIO_DSP_VAD_ARMING_FRAMES 75U /* 1500 ms */
 #define AUDIO_DSP_VAD_SPEECH_START_FRAMES 13U /* 260 ms pre-roll/start */
@@ -31,17 +36,26 @@ typedef struct {
     int32_t second[AUDIO_DSP_TAPS];
     uint32_t decimation_phase;
     size_t write_position;
-} audio_dsp_converter_t;
+} audio_dsp_converter_t; /* 288 bytes on the ESP32 target */
 
 void audio_dsp_converter_init(audio_dsp_converter_t *converter);
 /* Returned array has 36 entries. tap_count may be NULL when not needed. */
 const int16_t *audio_dsp_coefficients(size_t *tap_count);
-/* Rate 48000 -> 16000. 36-tap Q15 equiripple FIR: passband 0-4000 Hz,
- * stopband 8000-24000, with an explicit transition band between them.
- * Each slot is symmetrically clipped to +/-AUDIO_DSP_INPUT_LIMIT. Sum its two
- * FIR branches, divide by 65536 (equal-weight /2 after Q15), then /256 into
- * S16; round both half away from zero and saturate. That fixed representation
- * conversion does NOT verify raw I2S meaningful-bit alignment.
+/* IN PRODUCTION CAPTURE PATH (audio_product.c): one initialized converter is
+ * kept for the whole capture session and advanced once per 10 ms block.
+ *
+ * Scale contract (rescale for the production <<16 input alignment):
+ *   input     raw Voice HAT S32 interleaved word, signed PCM16 in bits 31:16
+ *             (pcm16 << 16); low fractional bits are retained;
+ *             each selected slot is clipped to +/-AUDIO_DSP_INPUT_LIMIT;
+ *   filter    36-tap Q15 symmetric FIR, coefficient sum 32768 (unity on raw);
+ *   single    one selected slot only, no L+R sum: rounded /2^15 to raw scale,
+ *             then rounded /2^16 to S16 (combined half-away-from-zero /2^31),
+ *             saturated to int16;
+ *   stereo    legacy host API sums both FIR branches and applies one extra
+ *             rounded /2 (combined /2^32), i.e. equal-weight average to S16.
+ * The low-bit placement is a fixed representation contract for this HAT,
+ * not an external meaningful-bit calibration claim.
  *
  * Calls are serialized, not interrupt-safe. Reset only at acquisition start.
  * Interleaved frames need not contain a multiple of three: retain remainder
@@ -49,7 +63,16 @@ const int16_t *audio_dsp_coefficients(size_t *tap_count);
  * No output is written when count is zero; NULL is permitted only for zero
  * frame_count. Caller needs (phase + frame_count)/3 output samples (from a
  * reset phase zero, floor(frame_count/3) is sufficient). At most that many.
+ * audio_dsp_convert_slot_s32() reads only interleaved[frame*stride + slot];
+ * stride must be >= 1 and slot < stride. A converter carries one continuous
+ * stream; use a fresh/initialized converter when changing the selected slot.
  */
+size_t audio_dsp_convert_slot_s32(audio_dsp_converter_t *conv,
+                                  const int32_t *interleaved, size_t stride,
+                                  size_t slot, size_t frame_count,
+                                  int16_t *mono_s16);
+/* Existing stereo host API; thin wrapper over the same single FIR loop.
+ * See the shared scale contract above: equal-weight average of both slots. */
 size_t audio_dsp_convert_stereo_s32(audio_dsp_converter_t *converter,
                                     const int32_t *interleaved_stereo,
                                     size_t frame_count, int16_t *mono_s16);

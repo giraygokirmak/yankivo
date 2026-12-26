@@ -1,6 +1,7 @@
 /* Product extension compiled in audio.c so the H1 diagnostic globals remain
  * owned by one module and the same session mutex protects all sessions.
  * No secondary s_capture memory is allocated here. */
+#include "audio_dsp.h"
 #include "wake_tone.h"
 
 /* The HTTP receiver fills a WAV ring buffer; the decode task drains it and
@@ -40,6 +41,11 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
     for (unsigned discard = 0; discard < AUDIO_STARTUP_DISCARD_BLOCKS && result == ESP_OK; ++discard) {
         result = read_long_block(s_rx_discard);
     }
+    /* One converter per capture session; its FIR history and decimation phase
+     * must survive every 10 ms block so the selected slot stays continuous. */
+    audio_dsp_converter_t converter;
+    audio_dsp_converter_init(&converter);
+    unsigned max_dsp_us = 0U;
     size_t written = 0U;
     const unsigned total_blocks = duration_ms / 10U;
     for (unsigned block = 0; block < total_blocks && result == ESP_OK; ++block) {
@@ -53,9 +59,21 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
         result = read_long_block(s_rx_discard);
         if (result != ESP_OK) break;
         int16_t out[AUDIO_PRODUCT_BLOCK_SAMPLES];
-        const uint32_t *source = (const uint32_t *)s_rx_discard;
-        for (unsigned i = 0; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
-            out[i] = (int16_t)(source[2U * (3U * i) + slot] >> 16);
+        const int32_t *source = (const int32_t *)s_rx_discard;
+        const int64_t dsp_started_us = esp_timer_get_time();
+        const size_t produced = audio_dsp_convert_slot_s32(
+            &converter, source, 2U, slot, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, out);
+        const int64_t dsp_elapsed_us = esp_timer_get_time() - dsp_started_us;
+        const unsigned dsp_us = dsp_elapsed_us <= 0 ? 0U :
+            ((uint64_t)dsp_elapsed_us > UINT32_MAX ? UINT32_MAX :
+             (unsigned)dsp_elapsed_us);
+        if (dsp_us > max_dsp_us) max_dsp_us = dsp_us;
+        /* Required per-block conversion CPU observation. The elapsed time is
+         * measured around the FIR call only, before this serial line. */
+        uart_bridge_logf("CAP-DSP: us=%u", dsp_us);
+        if (produced != AUDIO_PRODUCT_BLOCK_SAMPLES) {
+            result = ESP_ERR_INVALID_SIZE;
+            break;
         }
         if (callback == NULL) {
             if (written + sizeof(out) > capacity) { result = ESP_ERR_INVALID_SIZE; break; }
@@ -68,6 +86,11 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
     const esp_err_t disable_result = channels_disable(false);
     if (result == ESP_OK) result = disable_result;
     if (result == ESP_OK && s_rx_dma_overflow_count != overflow_start) result = ESP_ERR_INVALID_STATE;
+    uart_bridge_logf("CAP-SES: blocks=%u max_us=%u stack=%u ovf=%u",
+                     (unsigned)(written / sizeof(int16_t) / AUDIO_PRODUCT_BLOCK_SAMPLES),
+                     (unsigned)max_dsp_us,
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                     (unsigned)(s_rx_dma_overflow_count - overflow_start));
     *length = written;
     xSemaphoreGive(s_lock);
     return result;

@@ -1,0 +1,148 @@
+{
+  "scope": "HOST-UNIT design preparation; software evidence only; no physical acceptance",
+  "design": "36-tap type-1 equiripple FIR; [0,4000] pass / [8000,24000] stop; weight [1,5]",
+  "source": "firmware\\main\\audio_dsp.c",
+  "design_matches_source": true,
+  "actual_q15_coefficients": [
+    15,
+    -29,
+    -93,
+    -156,
+    -146,
+    -7,
+    241,
+    471,
+    482,
+    129,
+    -537,
+    -1197,
+    -1356,
+    -568,
+    1278,
+    3813,
+    6267,
+    7777,
+    7777,
+    6267,
+    3813,
+    1278,
+    -568,
+    -1356,
+    -1197,
+    -537,
+    129,
+    482,
+    471,
+    241,
+    -7,
+    -146,
+    -156,
+    -93,
+    -29,
+    15
+  ],
+  "coefficient_sum": 32768,
+  "constant_1000_startup_prefix": [
+    -3,
+    -13,
+    24,
+    -25,
+    -45,
+    500,
+    1045,
+    1025,
+    976,
+    1013,
+    1003,
+    1000
+  ],
+  "scale_contract": "raw Voice HAT S32 = signed PCM16 in bits 31:16 (pcm16 << 16); clip each selected slot symmetrically to +/-2147418112 (32767<<16); single slot uses one FIR branch and combined rounded half-away-from-zero /2^31 to S16; legacy stereo wrapper sums both branches and uses /2^32; saturate to int16. Fixed representation contract, not raw-S32 meaningful-bit calibration.",
+  "taps": 36,
+  "group_delay_samples_at_48k": 17.5,
+  "group_delay_ms_at_48k": 0.36458333333333337,
+  "coefficient_abs_sum": 49124,
+  "max_abs_coefficient": 7777,
+  "passband_peak_to_peak_ripple_db": 0.09153322940680461,
+  "worst_stopband_gain_db": -58.816330102452675,
+  "worst_single_slot_accumulator_abs": 105489767333888,
+  "worst_stereo_accumulator_abs": 210979534667776,
+  "analytic_gain": [
+    {
+      "input_frequency_hz": 0.0,
+      "pre_decimation_gain_db": 0.0
+    },
+    {
+      "input_frequency_hz": 250.0,
+      "pre_decimation_gain_db": 0.007533499089821354
+    },
+    {
+      "input_frequency_hz": 500.0,
+      "pre_decimation_gain_db": 0.02767150305704428
+    },
+    {
+      "input_frequency_hz": 750.0,
+      "pre_decimation_gain_db": 0.053814719012748605
+    },
+    {
+      "input_frequency_hz": 1000.0,
+      "pre_decimation_gain_db": 0.07732573826541526
+    },
+    {
+      "input_frequency_hz": 2000.0,
+      "pre_decimation_gain_db": 0.04399042576215644
+    },
+    {
+      "input_frequency_hz": 3000.0,
+      "pre_decimation_gain_db": 0.0279811730881125
+    },
+    {
+      "input_frequency_hz": 4000.0,
+      "pre_decimation_gain_db": -9.418845233543502e-05
+    },
+    {
+      "input_frequency_hz": 4250.0,
+      "pre_decimation_gain_db": -0.18786717942387143
+    },
+    {
+      "input_frequency_hz": 5000.000000000001,
+      "pre_decimation_gain_db": -1.771958966273453
+    },
+    {
+      "input_frequency_hz": 6000.0,
+      "pre_decimation_gain_db": -7.6008909444264985
+    },
+    {
+      "input_frequency_hz": 7000.0,
+      "pre_decimation_gain_db": -20.549832646094217
+    },
+    {
+      "input_frequency_hz": 8000.0,
+      "pre_decimation_gain_db": -59.51718623871811
+    },
+    {
+      "input_frequency_hz": 9000.0,
+      "pre_decimation_gain_db": -59.58249606891609
+    },
+    {
+      "input_frequency_hz": 10000.000000000002,
+      "pre_decimation_gain_db": -59.836816329218195
+    },
+    {
+      "input_frequency_hz": 12000.0,
+      "pre_decimation_gain_db": -81.27809882927562
+    },
+    {
+      "input_frequency_hz": 16000.0,
+      "pre_decimation_gain_db": -70.30899869919486
+    },
+    {
+      "input_frequency_hz": 20000.000000000004,
+      "pre_decimation_gain_db": -72.06577943243678
+    },
+    {
+      "input_frequency_hz": 22000.0,
+      "pre_decimation_gain_db": -58.84041967564605
+    }
+  ],
+  "candidate_alias_gain_unverified_in_this_report": true
+}

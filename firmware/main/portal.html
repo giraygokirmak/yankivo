@@ -113,7 +113,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 </dl>
 </fieldset>
 <p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası normal ayar görünümlerinden geri okunmaz; yalnızca bu sayfadaki açık “Yedeği indir” düğmesi düz metin yedek dosyası üretir. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
-<p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. DSP/FIR, VAD, AEC ve session/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli (“Hi, Jason”) ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, Jason” kabulü anlamına gelmez.</p>
+<p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. Kayıt yolu 36 katsayılı FIR süzgeç ve 3:1 seyreltme ile 16 kHz mono PCM üretir; VAD, AEC ve oturum/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli (“Hi, Jason”) ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, Jason” kabulü anlamına gelmez.</p>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);

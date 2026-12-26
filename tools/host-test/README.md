@@ -13,10 +13,14 @@ not a successful test.
 
 ## Targets
 
-- `test_audio_dsp.c`: development diagnostics for the earlier DSP/ring path.
-  The product capture path in `audio_product.c` takes one channel every third
-  48 kHz sample and does not use DSP/FIR/VAD/ring/AEC. Consequently this target
-  does not validate Phase 1 audio adequacy or physical microphone alignment.
+- `test_audio_dsp.c`: host tests for the shared 36-tap Q15 FIR + 3:1 decimator
+  now called by the production capture path in `audio_product.c`, plus retained
+  ring/VAD helpers. It covers exact DC/startup prefix, zero output, slot 0/1
+  discrimination without L+R, 480/481-frame continuity, clipping, invalid
+  arguments and independent KISS FFT alias checks. It is still host-only
+  synthetic coverage and does not validate physical microphone alignment or
+  calibrated speech quality; device measurements are in
+  `docs/capture-dsp-measurements.md`.
 - `test_portal_config.c`: JSON/config validation and secret-redacting public
   representation, not a live HTTP portal.
 - `test_product_protocol.c`: bounded/malformed JSON handling and the accepted

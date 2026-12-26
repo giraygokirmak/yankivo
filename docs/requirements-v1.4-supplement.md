@@ -27,9 +27,13 @@ invent missing numeric measurements.
   backend. There is no Yankivo service, bundled gateway/agent runtime, device tool execution,
   database or companion application. This supersedes the old blanket exclusion of OpenClaw, not
   the non-streaming client contract. The prior `oc.*` agent/session-header contract stays retired.
-- No new DSP/FIR/VAD/ring/AEC integration in this simplified Phase 1. Each third 48 kHz I2S frame's
-  selected 32-bit slot is right-shifted to PCM16; this is simple sample selection, not anti-alias
-  filtering. Fixed duration is bounded; unrecognised or blank speech ends quietly.
+- Production capture uses the shared 36-tap Q15 symmetric FIR + 3:1 decimator
+  (`audio_dsp_convert_slot_s32`), called once per 10 ms block with one 288-byte converter per
+  capture session. Only the selected slot is filtered; no L+R sum, input copy, temporary buffer,
+  or allocation is used. Input is signed PCM16 in bits 31:16 (`pcm16 << 16`), clipped to
+  +/-2147418112, with the documented rounded `/2^31` single-slot scale; legacy stereo host API
+  remains a thin wrapper using `/2^32`. Fixed duration is bounded; unrecognised or blank speech
+  ends quietly. VAD/ring helpers and wake/playback behavior are unchanged.
 - TTS accepts PCM16 mono/stereo WAV from 8-96 kHz. RIFF/fmt/data lengths are validated before
   any amplifier request; 16/24/48 kHz use integer repetition to 48 kHz, other rates (for example
   the 22.05 kHz of the configured piper voice) use bounded linear interpolation on a Q32 phase

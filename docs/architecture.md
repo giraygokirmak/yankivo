@@ -11,7 +11,7 @@ Google AIY Voice HAT V1 microphone
                 │ I2S (Philips, 48 kHz, stereo 32-bit slots)
                 ▼
 ESP32-WROOM / NodeMCU-32S firmware
-                │ select slot, high-word PCM conversion / 3:1 sample selection
+                │ select slot, 36-tap FIR + 3:1 decimation (<<16 S16-high-word scale)
                 │ direct WakeNet9s at 16 kHz, half duplex without AEC/barge-in
                 │ “Hi, Jason” wake -> 120 ms acknowledgement -> capture
                 ├── STT: HTTP(S) {base_url}/audio/transcriptions
@@ -57,10 +57,15 @@ HTTPS URL.
 
 ## Audio, wake and control
 
-The Voice HAT format is 48 kHz stereo 32-bit Philips/MSB slots. The deployed wake/record path uses
-slot 0, keeps the high PCM word and selects each third 48 kHz frame for 16 kHz mono PCM. This
-simple sample-selection route is distinct from the host-tested 36-tap FIR + 3:1 decimator in
-`audio_dsp.c`; that helper is not represented as the active production filter.
+The Voice HAT format is 48 kHz stereo 32-bit Philips/MSB slots. The production capture path
+(`audio_product.c` -> `audio_dsp_convert_slot_s32()`) keeps one 288-byte converter per session and
+runs the shared 36-tap Q15 symmetric FIR + 3:1 decimation loop on the selected slot only (slot 0 in
+wake and STT capture). Input is treated as signed PCM16 in bits 31:16 (`pcm16 << 16`), clipped to
++/-2147418112, and converted with the documented rounded `/2^31` single-slot scale contract. The
+~17.5-sample (~0.36 ms) group delay and initial startup attenuation are documented and not
+compensated. The legacy stereo host API remains a thin wrapper over the same loop and uses the
+equal-weight `/2^32` stereo average. Measurements are software evidence only; see
+[audio measurements](capture-dsp-measurements.md).
 
 The pre-trained ESP-SR WakeNet9s `wn9s_hijason` model is packaged with the firmware and confirms
 both model and phrase at runtime. The ESP32 has no PSRAM; the listener drives WakeNet directly

@@ -37,7 +37,10 @@ windows and zero disabled candidates. The historical image retains four failing 
 The authorized pair does not establish exact 3.0 s host-clock duration, electrical levels, physical
 microphone mapping/intelligibility, or PCM alignment. H0 prerequisites, LED states and the removable
 H1–H3 trigger remain unverified. **H1 is FAIL/open**, not an integration pass; host-unit DSP remains
-7/7 as previously recorded, not integrated into any device path.
+historical 7/7; the current production path uses the shared 36-tap FIR + 3:1 single-slot
+converter (`audio_dsp_convert_slot_s32`) and passes 8/8 host Unity tests (`-Werror`). Device
+measurements are software evidence only in `docs/capture-dsp-measurements.md`; the hard <500 us
+maximum is not met.
 All other states remain NOT EXECUTED or BLOCKED as recorded in
 [requirements-traceability.md](requirements-traceability.md). No electrical measurement was
 performed, and no STT/TTS/LLM address, identity or credential is available. Serial logs,
@@ -1134,8 +1137,14 @@ physical microphone mapping/alignment/intelligibility. The separately authorized
 preserves clean explicit-write and bounded acoustic software-assisted subchecks (307/307 writes,
 zero active queue events, measured 2.9 s enabled/zero disabled host windows); the historical
 full-write failures are not deleted or converted into a gate PASS. Electrical measurements were
-sponsor-waived. H1's synthetic FIR/VAD tests remain host-only and not integrated into the deployed
-production conversion path.
+sponsor-waived. H1's synthetic FIR/VAD tests remain host-only development checks; the 36-tap FIR
++ 3:1 single-slot conversion is now integrated in `audio_product.c`, while VAD/ring helpers retain
+their separate host coverage. Device DSP/RMS/STT measurements are software evidence only in
+`docs/capture-dsp-measurements.md` (hard <500 us maximum unmet). A 2026-12-26
+three-repeat 10-turn continuous physical follow-up check completed 30/30 answers and
+30/30 6000 ms silent local closes with capture `CAP-SES ovf=0`; two runs exposed
+STT PCM-ring drops (88, 168/28 blocks) while one run was fully lossless, recorded in
+`docs/capture-dsp-measurements.md` rather than claimed as a universal pass.
 
 Real upstream and product-runtime tests were blocked by absent configuration at that old increment.
 The subsequent [final physical acceptance](product-acceptance.md) supersedes those old status

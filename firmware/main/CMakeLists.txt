@@ -34,3 +34,5 @@ idf_component_register(
              esp_app_format
     PRIV_REQUIRES spi_flash esp_partition
 )
+# Require warnings in the product component to fail the firmware build.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Werror)

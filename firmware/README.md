@@ -5,8 +5,10 @@
 This directory contains the ESP-IDF v5.4.1 product firmware for an ESP32-WROOM / NodeMCU-32S with
 a Google AIY Voice HAT V1, plus retained bounded H1 diagnostics. Pin definitions and wiring limits
 are in [hardware/README.md](../hardware/README.md). Product sources implement the accepted
-device flow (see [product acceptance](../docs/product-acceptance.md)); `audio_dsp.c` FIR/VAD/ring
-helpers have separate host-only coverage and are not the production conversion path.
+device flow (see [product acceptance](../docs/product-acceptance.md)); `audio_dsp.c` provides the shared
+IN PRODUCTION CAPTURE PATH 36-tap Q15 FIR + 3:1 single-slot converter called by
+`audio_product.c`; ring/VAD helpers remain separately host-tested. Device measurements are
+software evidence only in `docs/capture-dsp-measurements.md`.
 
 The retained diagnostic commands are passive `STATUS`, a 100 ms stop-capture-then-transfer USB
 capture, and bounded `TONE 3` / `TONEOFF 3`. Only one audio operation is allowed at a time; captured
@@ -198,9 +200,12 @@ Configuration rules:
   boot panics with cache disabled. The embedded CA bundle uses the common subset
   (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`) with `esp_crt_bundle_attach`. Build success is
   compilation/link/partition evidence only.
-- There is no production FIR/VAD/ring/AEC integration in the simplified Phase 1 path: each third
-  48 kHz I2S frame’s selected 32-bit slot is right-shifted to PCM16 (simple sample selection, not
-  anti-alias filtering). Fixed duration is bounded; unrecognised or blank speech ends quietly.
+- Production capture uses the shared 36-tap Q15 FIR + 3:1 single-slot converter
+  (`audio_dsp_convert_slot_s32`), one initialized 288-byte converter per session, on the selected
+  slot only. Input is signed PCM16 in bits 31:16 (`pcm16 << 16`), clipped to +/-2147418112, with
+  the documented rounded `/2^31` single-slot scale; the legacy stereo wrapper uses `/2^32`. Fixed
+  duration is bounded; unrecognised or blank speech ends quietly. VAD/ring/AEC integration status
+  is unchanged; measurement limits are in `docs/capture-dsp-measurements.md`.
 
 ## Thinking prompt
 

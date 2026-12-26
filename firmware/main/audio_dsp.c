@@ -3,16 +3,39 @@
 #include <limits.h>
 #include <string.h>
 
-/* 36-tap Q15 equiripple FIR: passband 0..4000 Hz, stopband 8000..24000 Hz.
- * DC-normalized to Q15 unity (Q15 sum is 32768). Reproduce with
- * tools/host-test/design_audio_dsp.py --check. Output aliasing after /3 is
- * independently measured by test_audio_dsp.c using KISS FFT, not inferred here. */
-static const int16_t coefficients[AUDIO_DSP_TAPS] = {
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#else
+#define IRAM_ATTR
+#define DRAM_ATTR
+#endif
+
+/* IN PRODUCTION CAPTURE PATH (audio_dsp_convert_slot_s32, called by
+ * audio_product.c). 36-tap Q15 equiripple FIR: passband 0..4000 Hz, stopband
+ * 8000..24000 Hz. DC-normalized to Q15 unity (Q15 sum is 32768). Reproduce
+ * with tools/host-test/design_audio_dsp.py --check. Output aliasing after /3
+ * is independently measured by test_audio_dsp.c using KISS FFT, not inferred
+ * here.
+ *
+ * Scale contract: raw Voice HAT S32 input is signed PCM16 in bits 31:16
+ * (pcm16 << 16). This filter is rescaled for that <<16 input alignment
+ * instead of copying/shifting the capture block: one selected slot preserves
+ * Q15 unity on raw S32 and uses one combined rounded /2^31 (half away from
+ * zero) to S16; the stereo wrapper sums both branches and uses /2^32 (the
+ * extra /2 is the legacy equal-weight stereo average). The 64-bit accumulator
+ * worst case is 2 * AUDIO_DSP_INPUT_LIMIT * sum(abs(taps)) = 210,979,534,667,776
+ * (far below INT64_MAX), and clipping prevents input wrap or accumulator
+ * overflow. Low-bit placement is a fixed representation contract, not an
+ * external S32 meaningful-bit calibration claim. */
+static const DRAM_ATTR int16_t coefficients[AUDIO_DSP_TAPS] = {
     15, -29, -93, -156, -146, -7, 241, 471, 482, 129, -537, -1197,
     -1356, -568, 1278, 3813, 6267, 7777, 7777, 6267, 3813, 1278,
     -568, -1356, -1197, -537, 129, 482, 471, 241, -7, -146, -156,
     -93, -29, 15
 };
+
+_Static_assert(AUDIO_DSP_INPUT_LIMIT == (int32_t)(32767U << 16U),
+               "Input limit must match the production S16-high-word range");
 
 void audio_dsp_converter_init(audio_dsp_converter_t *converter)
 {
@@ -27,47 +50,270 @@ const int16_t *audio_dsp_coefficients(size_t *tap_count)
     return coefficients;
 }
 
+/* One shared FIR loop for the production single-slot path and the legacy
+ * stereo host API. `second` is NULL for a single slot and points at the second
+ * history ring only for the stereo wrapper. No input copy, temporary buffer,
+ * allocation or second filter loop is used.
+ *
+ * Raw production input is signed PCM16 in bits 31:16 (pcm16 << 16), clipped
+ * symmetrically to +/-AUDIO_DSP_INPUT_LIMIT. Split every clipped S32 x as
+ * x = hi * 65536 + lo with signed hi = x >> 16 and lo = x & 0xFFFF. Production
+ * input has lo == 0; hi is accumulated per slot in int32 (bound
+ * 32767 * sum(abs(taps)) = 1,609,646,108 < INT32_MAX). Symmetric taps
+ * (taps[k] == taps[35-k], asserted by tests) make 18 products per slot per
+ * output from sample pairs. If any low fractional bits are present (arbitrary
+ * S32 host input), the exact 64-bit low correction runs in the cold branch.
+ * The combined 64-bit sum keeps the documented rounded /2^31 single-slot and
+ * /2^32 legacy stereo average scale and saturates to int16.
+ *
+ * FIR taps are stored already paired for the symmetric 18-product loop:
+ * group g holds taps[3g..3g+2] (indices 0..17). */
+#if defined(__GNUC__) && !defined(__clang__)
+/* Per-block hot path: keep the integer conversion loop at O2 in the otherwise
+ * MinSizeRel product image so a 10 ms block stays within the CPU budget. */
+__attribute__((optimize("O2")))
+#endif
+static IRAM_ATTR __attribute__((noinline)) int16_t fir_output(
+    const int32_t *first, const int32_t *second, size_t write_position,
+    int legacy_stereo, uint32_t low_any)
+{
+    enum { LO_BIAS = 1000000000 };
+    int32_t sum_hi_first = 0;
+    int32_t sum_hi_second = 0;
+    /* Every third frame decimates, so write_position is one of 0,3,...,33.
+     * The history is 12 three-sample groups. Symmetric taps pair group g with
+     * group 11-g, giving 18 products; the switch gives each rotation constant
+     * ring offsets so the hot path has no wrap branches or index arithmetic. */
+#define WRAP36(x) ((x) < 0 ? (x) + 36 : (x) >= 36 ? (x) - 36 : (x))
+#define PAIR(n_new, o_old, tap) do { \
+        const int32_t c = coefficients[tap]; \
+        sum_hi_first += ((first[WRAP36(n_new)] >> 16) + \
+                         (first[WRAP36(o_old)] >> 16)) * c; \
+        if (second != NULL) { \
+            sum_hi_second += ((second[WRAP36(n_new)] >> 16) + \
+                              (second[WRAP36(o_old)] >> 16)) * c; \
+        } \
+    } while (0)
+#define GROUP_PAIR(newest, oldest, tap_base) do { \
+        PAIR((newest) + 2, (oldest) + 0, (tap_base) + 0); \
+        PAIR((newest) + 1, (oldest) + 1, (tap_base) + 1); \
+        PAIR((newest) + 0, (oldest) + 2, (tap_base) + 2); \
+    } while (0)
+#define CASE36(pos, newest, oldest) \
+    case (pos): \
+        GROUP_PAIR((newest), (oldest), 0); \
+        GROUP_PAIR((newest) - 3, (oldest) + 3, 3); \
+        GROUP_PAIR((newest) - 6, (oldest) + 6, 6); \
+        GROUP_PAIR((newest) - 9, (oldest) + 9, 9); \
+        GROUP_PAIR((newest) - 12, (oldest) + 12, 12); \
+        GROUP_PAIR((newest) - 15, (oldest) + 15, 15); \
+        break
+    switch (write_position) {
+    CASE36(0, 33, 0);
+    CASE36(3, 0, 3);
+    CASE36(6, 3, 6);
+    CASE36(9, 6, 9);
+    CASE36(12, 9, 12);
+    CASE36(15, 12, 15);
+    CASE36(18, 15, 18);
+    CASE36(21, 18, 21);
+    CASE36(24, 21, 24);
+    CASE36(27, 24, 27);
+    CASE36(30, 27, 30);
+    CASE36(33, 30, 33);
+    default:
+        break;
+    }
+#undef CASE36
+#undef GROUP_PAIR
+#undef PAIR
+#undef WRAP36
+    const size_t newest_index =
+        write_position == 0U ? AUDIO_DSP_TAPS - 3U : write_position - 3U;
+    const size_t oldest_index = write_position == 0U ? 0U : write_position;
+    uint32_t sum_lo_first = LO_BIAS;
+    uint32_t sum_lo_second = LO_BIAS;
+    /* Raw production input is signed PCM16 in bits 31:16 (pcm16 << 16), so
+     * the low 16 bits are zero for the block and its history and this exact
+     * fractional pass is skipped (low_any == 0). Arbitrary S32 input keeps its
+     * fractional bits here in the same symmetric pair order with uint32
+     * modular accumulation and a final int64 lift. */
+    if ((low_any & 0xFFFFU) != 0U) {
+        const int16_t *low_taps = coefficients;
+        size_t low_newest = newest_index;
+        size_t low_oldest = oldest_index;
+        for (size_t group = 0; group < AUDIO_DSP_TAPS / 6U; ++group) {
+            const int32_t *first_new = first + low_newest;
+            const int32_t *first_old = first + low_oldest;
+            const int32_t tap0 = *low_taps++;
+            const int32_t tap1 = *low_taps++;
+            const int32_t tap2 = *low_taps++;
+            sum_lo_first +=
+                (uint32_t)(((first_new[2] & 0xFFFF) +
+                            (first_old[0] & 0xFFFF)) * tap0) +
+                (uint32_t)(((first_new[1] & 0xFFFF) +
+                            (first_old[1] & 0xFFFF)) * tap1) +
+                (uint32_t)(((first_new[0] & 0xFFFF) +
+                            (first_old[2] & 0xFFFF)) * tap2);
+            if (second != NULL) {
+                const int32_t *second_new = second + low_newest;
+                const int32_t *second_old = second + low_oldest;
+                sum_lo_second +=
+                    (uint32_t)(((second_new[2] & 0xFFFF) +
+                                (second_old[0] & 0xFFFF)) * tap0) +
+                    (uint32_t)(((second_new[1] & 0xFFFF) +
+                                (second_old[1] & 0xFFFF)) * tap1) +
+                    (uint32_t)(((second_new[0] & 0xFFFF) +
+                                (second_old[2] & 0xFFFF)) * tap2);
+            }
+            low_newest = low_newest == 0U ? AUDIO_DSP_TAPS - 3U : low_newest - 3U;
+            low_oldest = low_oldest + 3U == AUDIO_DSP_TAPS ? 0U : low_oldest + 3U;
+        }
+    }
+    const int64_t sum_hi = (int64_t)sum_hi_first + (int64_t)sum_hi_second;
+    int64_t sum_lo = (int64_t)sum_lo_first - LO_BIAS;
+    if (second != NULL) sum_lo += (int64_t)sum_lo_second - LO_BIAS;
+    const int64_t sum = (sum_hi << 16) + sum_lo;
+    int64_t output;
+    if (!legacy_stereo) {
+        /* Q15 unity on raw S32, then rounded /2^16 to S16. Combined /2^31 with
+         * half away from zero expressed as shifts (power-of-two divisor). */
+        output = sum >= 0 ? (sum + (1LL << 30)) >> 31 :
+                 -((-sum + (1LL << 30)) >> 31);
+    } else {
+        /* Legacy stereo equal-weight average: one extra /2. */
+        output = sum >= 0 ? (sum + (1LL << 31)) >> 32 :
+                 -((-sum + (1LL << 31)) >> 32);
+    }
+    return output > INT16_MAX ? INT16_MAX :
+           output < INT16_MIN ? INT16_MIN : (int16_t)output;
+}
+
+static inline int32_t clip_input(int32_t sample)
+{
+    return sample > AUDIO_DSP_INPUT_LIMIT ? AUDIO_DSP_INPUT_LIMIT :
+           sample < -AUDIO_DSP_INPUT_LIMIT ? -AUDIO_DSP_INPUT_LIMIT : sample;
+}
+
+static IRAM_ATTR __attribute__((noinline)) size_t convert_s32_impl(
+    audio_dsp_converter_t *converter, const int32_t *interleaved, size_t stride,
+    size_t slot, int32_t *second, size_t frame_count, int16_t *mono_s16)
+{
+    if (frame_count == 0) return 0;
+    if (converter == NULL || interleaved == NULL || mono_s16 == NULL ||
+        stride == 0 || slot >= stride) {
+        return 0;
+    }
+    const int32_t *sample = interleaved + slot;
+    int32_t *ring = converter->first;
+    size_t position = converter->write_position;
+    uint32_t phase = converter->decimation_phase;
+    const int legacy_stereo = second != NULL ? 1 : 0;
+    uint32_t low_any = 0U;
+    for (size_t i = 0; i < AUDIO_DSP_TAPS; ++i) {
+        low_any |= (uint32_t)ring[i] & 0xFFFFU;
+        if (second != NULL) low_any |= (uint32_t)second[i] & 0xFFFFU;
+    }
+    size_t frame = 0;
+    size_t produced = 0;
+    while (frame < frame_count && phase != 0U) {
+        const int32_t clipped = clip_input(*sample);
+        ring[position] = clipped;
+        low_any |= (uint32_t)clipped & 0xFFFFU;
+        if (second != NULL) {
+            const int32_t clipped_second = clip_input(sample[1]);
+            second[position] = clipped_second;
+            low_any |= (uint32_t)clipped_second & 0xFFFFU;
+        }
+        position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
+        ++phase;
+        if (phase == AUDIO_DSP_DECIMATION) {
+            phase = 0U;
+            mono_s16[produced++] = fir_output(ring, second, position,
+                                              legacy_stereo, low_any);
+        }
+        sample += stride;
+        ++frame;
+    }
+    const size_t groups = (frame_count - frame) / AUDIO_DSP_DECIMATION;
+    if (second == NULL) {
+        for (size_t group = 0; group < groups; ++group) {
+            const int32_t c0 = clip_input(sample[0]);
+            const int32_t c1 = clip_input(sample[stride]);
+            const int32_t c2 = clip_input(sample[2U * stride]);
+            low_any |= ((uint32_t)c0 | (uint32_t)c1 | (uint32_t)c2) & 0xFFFFU;
+            if (position <= AUDIO_DSP_TAPS - AUDIO_DSP_DECIMATION) {
+                ring[position] = c0;
+                ring[position + 1U] = c1;
+                ring[position + 2U] = c2;
+                position += 3U;
+                if (position == AUDIO_DSP_TAPS) position = 0U;
+            } else {
+                ring[position] = c0;
+                position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
+                ring[position] = c1;
+                position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
+                ring[position] = c2;
+                position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
+            }
+            sample += 3U * stride;
+            mono_s16[produced++] = fir_output(ring, NULL, position, 0, low_any);
+        }
+    } else {
+        for (size_t group = 0; group < groups; ++group) {
+            for (size_t i = 0; i < AUDIO_DSP_DECIMATION; ++i) {
+                const int32_t clipped = clip_input(sample[0]);
+                const int32_t clipped_second = clip_input(sample[1]);
+                ring[position] = clipped;
+                second[position] = clipped_second;
+                low_any |= ((uint32_t)clipped | (uint32_t)clipped_second) & 0xFFFFU;
+                position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
+                sample += 2U;
+            }
+            mono_s16[produced++] = fir_output(ring, second, position, 1, low_any);
+        }
+    }
+    frame += groups * AUDIO_DSP_DECIMATION;
+    while (frame < frame_count) {
+        const int32_t clipped = clip_input(*sample);
+        ring[position] = clipped;
+        low_any |= (uint32_t)clipped & 0xFFFFU;
+        if (second != NULL) {
+            const int32_t clipped_second = clip_input(sample[1]);
+            second[position] = clipped_second;
+            low_any |= (uint32_t)clipped_second & 0xFFFFU;
+        }
+        position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
+        ++phase;
+        if (phase == AUDIO_DSP_DECIMATION) {
+            phase = 0U;
+            mono_s16[produced++] = fir_output(ring, second, position,
+                                              legacy_stereo, low_any);
+        }
+        sample += stride;
+        ++frame;
+    }
+    converter->write_position = position;
+    converter->decimation_phase = phase;
+    return produced;
+}
+
+size_t audio_dsp_convert_slot_s32(audio_dsp_converter_t *conv,
+                                  const int32_t *interleaved, size_t stride,
+                                  size_t slot, size_t frame_count,
+                                  int16_t *mono_s16)
+{
+    return convert_s32_impl(conv, interleaved, stride, slot, NULL,
+                            frame_count, mono_s16);
+}
+
 size_t audio_dsp_convert_stereo_s32(audio_dsp_converter_t *converter,
                                      const int32_t *interleaved_stereo,
                                      size_t frame_count, int16_t *mono_s16)
 {
-    size_t produced = 0;
-    if (frame_count == 0) {
-        return 0;
-    }
-    for (size_t frame = 0; frame < frame_count; ++frame) {
-        const int32_t first = interleaved_stereo[2 * frame];
-        const int32_t second = interleaved_stereo[2 * frame + 1];
-        const int32_t first_clipped = first > AUDIO_DSP_INPUT_LIMIT ? AUDIO_DSP_INPUT_LIMIT :
-                                      first < -AUDIO_DSP_INPUT_LIMIT ? -AUDIO_DSP_INPUT_LIMIT : first;
-        const int32_t second_clipped = second > AUDIO_DSP_INPUT_LIMIT ? AUDIO_DSP_INPUT_LIMIT :
-                                       second < -AUDIO_DSP_INPUT_LIMIT ? -AUDIO_DSP_INPUT_LIMIT : second;
-        converter->first[converter->write_position] = first_clipped;
-        converter->second[converter->write_position] = second_clipped;
-        converter->decimation_phase++;
-        converter->write_position = (converter->write_position + 1) % AUDIO_DSP_TAPS;
-        if (converter->decimation_phase == AUDIO_DSP_DECIMATION) {
-            converter->decimation_phase = 0;
-            int64_t sum = 0;
-            for (size_t tap = 0; tap < AUDIO_DSP_TAPS; ++tap) {
-                const size_t index = (converter->write_position + AUDIO_DSP_TAPS - 1 - tap) %
-                                     AUDIO_DSP_TAPS;
-                /* Each branch has every input frame; downmix after filtering.
-                 * Full-scale two-channel sum <= 4.41e12, safely in int64. */
-                sum += (int64_t)converter->first[index] * coefficients[tap];
-                sum += (int64_t)converter->second[index] * coefficients[tap];
-            }
-            /* Half away from zero, twice. No negative-right-shift assumption.
-             * Output scale is fixed representation scaling, not raw PCM proof. */
-            const int64_t filtered = sum >= 0 ? (sum + (1LL << 15)) / (1LL << 16) :
-                                     -((-sum + (1LL << 15)) / (1LL << 16));
-            const int64_t output = filtered >= 0 ? (filtered + 128) / 256 :
-                                   -((-filtered + 128) / 256);
-            mono_s16[produced++] = output > INT16_MAX ? INT16_MAX :
-                                   output < INT16_MIN ? INT16_MIN : (int16_t)output;
-        }
-    }
-    return produced;
+    return convert_s32_impl(converter, interleaved_stereo, 2U, 0U,
+                            converter != NULL ? converter->second : NULL,
+                            frame_count, mono_s16);
 }
 
 void audio_capture_ring_init(audio_capture_ring_t *ring, uint8_t *storage,
