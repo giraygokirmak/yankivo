@@ -71,6 +71,10 @@ The pre-trained ESP-SR WakeNet9s `wn9s_hijason` model is packaged with the firmw
 both model and phrase at runtime. The ESP32 has no PSRAM; the listener drives WakeNet directly
 without the PSRAM-requiring AFE pipeline. It accumulates 10 ms capture blocks into the model's
 runtime chunks. Detection leads to the wake-only acknowledgement cue and then Voice HAT capture.
+The acknowledgement cue is played before the heap-aware STT ring is sized so the persistent RX
+drain task is accounted for; the capture ring and the answer ring are chosen from the current heap
+and decode/playback runs on a pinned core-1 task above the network priorities (see
+`firmware/README.md` and [audio measurements](capture-dsp-measurements.md)).
 Microphone/wake ownership is released and restored around STT/LLM/TTS processing, playback,
 configuration and backup/restore. Continuous listening is suspended during playback and processing.
 

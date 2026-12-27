@@ -206,8 +206,11 @@ esp_err_t audio_init(void)
     if (s_lock == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    s_capture = heap_caps_malloc(AUDIO_PRODUCT_ARENA_BYTES,
-                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    /* The 192 KiB product/H1 capture arena is allocated lazily on first use
+     * (legacy /api/turn path or an enabled H1 diagnostic). Normal STT/TTS
+     * operation never needs it, so leaving it unallocated returns ~192 KiB to
+     * the heap for the STT upload ring and the TTS playback ring. */
+    s_capture = NULL;
     s_capture_timestamps = heap_caps_calloc(AUDIO_RAW_BLOCK_COUNT, sizeof(uint32_t),
                                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     s_tx_block = heap_caps_calloc(1, AUDIO_RAW_BLOCK_BYTES,
@@ -224,9 +227,6 @@ esp_err_t audio_init(void)
         s_rx_discard == NULL || s_silence == NULL) {
         request_amplifier(false, false);
         return ESP_ERR_NO_MEM;
-    }
-    if (s_capture == NULL) {
-        uart_bridge_logf("Audio capture arena unavailable; I2S playback remains available");
     }
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     channel.dma_desc_num = AUDIO_DMA_BLOCKS;
@@ -274,9 +274,24 @@ esp_err_t audio_init(void)
     return err;
 }
 
+/* Lazily allocate the single diagnostic/legacy product capture arena. Called
+ * only from serialized contexts (boot turn_init, HTTP/serial diagnostic
+ * handlers) when s_lock is not required to be held. */
+static uint8_t *ensure_capture_arena(void)
+{
+    if (s_capture == NULL) {
+        s_capture = heap_caps_malloc(AUDIO_PRODUCT_ARENA_BYTES,
+                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (s_capture == NULL) {
+            uart_bridge_logf("Audio capture arena unavailable; I2S playback remains available");
+        }
+    }
+    return s_capture;
+}
+
 const uint8_t *audio_raw_capture_buffer(void)
 {
-    return s_capture;
+    return ensure_capture_arena();
 }
 
 const uint32_t *audio_raw_capture_timestamps(void)
@@ -313,7 +328,7 @@ esp_err_t audio_capture_raw(size_t *completed_blocks)
     if (s_tone_worker_shutdown_failed) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!s_ready || s_capture == NULL) {
+    if (!s_ready || ensure_capture_arena() == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -823,7 +838,7 @@ esp_err_t audio_capture_stream(audio_long_capture_report_t *report)
 
 uint8_t *audio_product_capture_arena(void)
 {
-    return s_capture;
+    return ensure_capture_arena();
 }
 
 size_t audio_product_capture_arena_size(void)
@@ -833,7 +848,7 @@ size_t audio_product_capture_arena_size(void)
 
 const uint8_t *audio_long_buffer(void)
 {
-    return s_capture;
+    return ensure_capture_arena();
 }
 
 esp_err_t audio_sequence(uint32_t slot, audio_sequence_report_t *report)
@@ -845,7 +860,8 @@ esp_err_t audio_sequence(uint32_t slot, audio_sequence_report_t *report)
         return ESP_ERR_INVALID_ARG;
     }
     memset(report, 0, sizeof *report);
-    if (slot > 1 || !s_ready || s_capture == NULL || s_tone_worker_shutdown_failed) {
+    if (slot > 1 || !s_ready || ensure_capture_arena() == NULL ||
+        s_tone_worker_shutdown_failed) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_err_t err = audio_play_tone(AUDIO_SEQUENCE_TONE_SECONDS * 1000, true,

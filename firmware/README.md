@@ -161,11 +161,18 @@ Configuration rules:
 - If speech starts, capture goes through the unchanged STT → LLM → TTS chain and every successful
   playback opens the same next-turn window. A silent timeout or Stop closes locally without
   generating an LLM/TTS answer.
-- While a follow-up waits for speech, the upload worker keeps a bounded 1152 ms pre-roll
-  (`STT_RECORD_FOLLOWUP_PREROLL_BYTES = STT_RECORD_RING_BYTES - 4096`) plus any unconfirmed active
-  blocks, trimming only older leading silence from the 40 KiB ring. After speech is accepted no PCM
-  is trimmed and the provider receives the complete recording. `captured` reports retained/uploaded
-  PCM; `ms` reports elapsed observation time; the silent 6000 ms window reports `dropped=0`.
+- While a follow-up waits for speech, the upload worker keeps a bounded pre-roll and trims only
+  older leading silence from the STT ring. The ring capacity is heap-aware: the largest candidate
+  from `{131072, 98304, 81920, 65536, 49152, 40960}` that fits both free heap (49,152 B reserve)
+  and the largest free block (`STT_RECORD_NET_STACK + 4096 + 2048` reserve) is used, retrying a
+  smaller step when ring/task creation fails. The pre-roll tracks the actual ring capacity
+  (`capacity - 4096`; the 40 KiB minimum keeps the `STT_RECORD_FOLLOWUP_PREROLL_BYTES` contract)
+  plus any unconfirmed active blocks. On the wake path the acknowledgement chime plays before the
+  ring is sized so the persistent 3 KiB RX-drain task is already counted (the former order left
+  too little contiguous heap for the 12 KiB upload worker and produced `error:"memory"`). After
+  speech is accepted no PCM is trimmed and the provider receives the complete recording.
+  `captured` reports retained/uploaded PCM; `ms` reports elapsed observation time; the silent
+  6000 ms window reports `dropped=0`.
 - The former separate `followup_ms` parameter is removed from the model, getter, default/range
   macros, panel input and serialized output. One narrow read-only stored/backup import discards a
   single valid old `followup_ms` (0–15000); duplicate, wrong-type or out-of-range legacy values are
@@ -177,19 +184,35 @@ Configuration rules:
 - Streaming upstream responses require the lwIP tuning in `firmware/sdkconfig.defaults`:
   `CONFIG_LWIP_TCP_SND_BUF_DEFAULT` and `CONFIG_LWIP_TCP_WND_DEFAULT` are 16384,
   `CONFIG_LWIP_TCP_RECVMBOX_SIZE` is 16, `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` is 16,
+  `CONFIG_LWIP_TCP_MSS` is 1200 (smaller segments limit loss per dropped packet on the weak
+  2.4 GHz link) and `CONFIG_LWIP_TCP_RTO_TIME` is 500 (faster recovery from dropped segments),
   TTS writes are coalesced to 4096-byte chunks with `TCP_NODELAY`, `httpd.max_open_sockets` is 4,
   `CONFIG_LWIP_MAX_SOCKETS` is 10, and Wi-Fi modem power save is disabled
   (`esp_wifi_set_ps(WIFI_PS_NONE)`) on this mains-powered device. Raising the TCP window/mailbox
   beyond these values caused downstream chunk sends to fail; keep the committed values.
+- The streamed answer pipeline decodes/plays on a dedicated task (`ykv_pipeplay`, core 1,
+  priority 19, stack 5120) and the manual TTS player uses `ykv_ttsdec` with the same pinning; the
+  full-duplex RX drainer (`product_rx`) is pinned to core 0, priority 20. The raw provider-WAV
+  ring picks the largest candidate from `{98304, 81920, 65536, 49152, 40960, 32768, 24576, 16384}`
+  that fits the largest free block (retrying on allocation/task-create failure; ring/handles are
+  published before a priority-19 task is created) and primes to `capacity - capacity/7` (~85%)
+  before the first sample plays. The decode loop exits promptly at EOF (0/5 ms receive slices) so
+  the TX completion queue is not left idle-filled for a final flush write. Telemetry:
+  `PIPE: tts-ring bytes= free= largest=`, `PIPE: play-feed ring= prime_ms= feed_wait_ms=
+  feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
+  (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts
+  only those inside an active `i2s_channel_write`).
 - Current partition layout: `factory` `0x10000`/`0x190000` (1.5625 MiB), `model`
   `0x1A0000`/`0x20000`, and `nvs_test` `0x1C0000`/`0x40000` (256 KiB, 64 NVS pages), requiring a
-  full-layout flash. `POST /api/tts-test/play` passes WAV bytes through a 96 KiB stream buffer
-  (`TTS_PLAY_RAW_RING_BYTES`) filled in 4 KiB chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task
-  (`ykv_ttsdec`, priority 18, stack 5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) waits for 94208 bytes
-  (~0.98 s of 48 kHz mono S16) before the first I2S write, then decodes and writes synchronously via
-  `audio_playback_write` (no second PCM ring/worker). `audio_playback_finish` logs
-  `TTS-PLAY: ms=<wall> dma_ovf=<underrun events> result=<err>`, sampling `dma_ovf` before
-  `product_stop_audio` so idle silent-descriptor evictions during teardown are not counted.
+  full-layout flash. `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB stream
+  buffer (`TTS_PLAY_PREFERRED_RING_BYTES`, heap-aware candidates down to 32 KiB) filled in 4 KiB
+  chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1, priority 19, stack
+  5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes the ring (up to `capacity - 4 KiB`, or the full
+  WAV when shorter), then decodes and writes synchronously via `audio_playback_write` (no second
+  PCM ring/worker). `audio_playback_finish` logs
+  `TTS-PLAY: ms=<wall> dma_ovf=<all events> dma_active=<active-write events> result=<err>`,
+  sampling both counters before `product_stop_audio` so idle silent-descriptor evictions during
+  teardown are not counted as active-write overruns.
 - Known browser-upload limit: the device receive buffer can empty for roughly 0.25–1.4 s while TCP
   is held at a zero window and the sender waits for its persist probe. With the ~1 s ring this can
   appear as brief silence (`auto_clear_after_cb`, not distortion) and nonzero `dma_ovf`. Raw upload

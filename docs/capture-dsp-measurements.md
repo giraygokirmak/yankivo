@@ -112,6 +112,91 @@ lossless 10-turn result is not yet repeatable across runs; only run 3 was fully 
 The separate TTS playback `dma_ovf` values in run 1 are on the playback path, outside the
 capture converter, and did not prevent any response.
 
+## 2026-12-27 stability increment: wake memory, lossless STT, uninterrupted answer playback
+
+Date: 2026-12-27. Working tree on top of `a475bc0`; final image `yankivo.bin` 979360 B,
+SHA-256 `8DBC99C491A5B4E3A8388920AB6CCB12A2AD766A2BF975BDDAE26CD56899DFE2` (ESP-IDF v5.4.1
+`-Werror` fresh build, host `ctest` 11/11 PASS, `design_audio_dsp.py --check` PASS). Software/device
+evidence only, not a calibrated acoustic or H1/H4 acceptance result.
+
+### Changes
+
+- **Wake-word `"memory"` failure** (`STT isteği başarısız: Cihazda yeterli bellek yok.`,
+  `error:"memory"`): the wake path's chime playback creates a persistent 3 KiB RX-drain task and
+  the 80 KiB STT ring sized before it left too little contiguous heap for the 12 KiB upload worker.
+  The wake chime now plays before the heap-aware ring sizing. The STT ring chooses the largest
+  candidate from `{131072, 98304, 81920, 65536, 49152, 40960}` that fits both free heap
+  (49,152 B reserve) and the largest free block (`STT_RECORD_NET_STACK + 4096 + 2048` reserve),
+  retrying smaller sizes when ring/task creation fails; alloc failures log `STT-REC: alloc failed
+  part=text` / `part=ring-task`. The 192 KiB legacy capture arena is now allocated lazily so normal
+  STT/TTS operation has ~190 KiB more heap.
+- **Capture path**: the per-block `CAP-DSP: us=` serial line was removed from the production
+  capture loop (it could itself disturb 10 ms pacing); the session summary `CAP-SES: blocks=...
+  max_us=... stack=... ovf=...` retains the maximum conversion CPU. The shared 36-tap Q15 FIR + 3:1
+  single-slot converter contract is unchanged.
+- **STT upload**: streaming upload uses 4096-byte socket writes and logs `STT-UP: bytes= writes=
+  open_ms= write_ms= write_max_ms= read_ms= total_ms=` so socket stalls are visible separately from
+  capture drops.
+- **Answer playback**: the streaming answer is decoded/written by a pinned task (`ykv_pipeplay`,
+  core 1, priority 19; manual `/api/tts-test/play` uses `ykv_ttsdec` with the same pinning) and the
+  full-duplex RX drainer `product_rx` is pinned to core 0 (priority 20). The raw WAV ring picks the
+  largest candidate from `{98304, 81920, 65536, 49152, 40960, 32768, 24576, 16384}` that fits the
+  largest free block, retrying on allocation/task-create failure; it primes to
+  `capacity - capacity/7` (~85%) before the first sample plays. Telemetry: `PIPE: tts-ring`, `PIPE:
+  play-feed ring= prime_ms= feed_wait_ms= feed_wait_n= feed_block_ms= feed_block_n=`, and
+  `TTS-PLAY: ms= dma_ovf= dma_active= result=`. The decode task exits the receive loop promptly at
+  EOF (0/5 ms slices, no 50 ms empty-ring wait after the provider ended); previously the idle wait
+  let the TX completion-pointer queue fill with stale entries, so the teardown write overlapped an
+  idle pointer eviction (reported as `dma_active`) and added ~30-45 ms to every answer playback.
+- **Wi-Fi/TCP tuning** (unchanged committed values): `CONFIG_LWIP_TCP_MSS=1200`,
+  `CONFIG_LWIP_TCP_RTO_TIME=500` in addition to the existing 16 KiB window/mailbox settings.
+
+### Human-recorded speech corpus
+
+The PC-TTS test clips were replaced with real human speech: `hf-internal-testing/librispeech_asr_dummy`
+clean validation rows (16 kHz FLAC converted to 24 kHz mono S16) under
+`D:\yanviko-work\ykv-human-test-20261227\clips\human-01..10.wav` with reference text and metrics in
+`clips/manifest.json` (single speaker 1272, active spans 3.1-5.1 s, longest internal low gap
+70-440 ms). Harness: `ten_turn_human_test.py` (same physical COM7/laptop-speaker path; status
+thread also records transcript/answer; playback gate requires `dma_active==0`, `result==0`,
+`llm==200`, `tts==200`, and `play_ms` within `expected_play_ms - 150 .. + 350`, where
+`expected_play_ms = samples/48`; the earlier wide gate hid multi-hundred-ms stalls).
+
+**Known limitation:** the device STT is configured for Turkish (`speaches-ai/piper-tr_TR-dfki-medium`,
+`language:"tr"`), so English LibriSpeech transcripts come back garbled and the LLM answers "Bunu da
+anlamadım". Capture completeness, playback timing and DMA counters remain valid; transcript WER is
+not meaningful with this STT configuration.
+
+### v16 physical 10-turn runs (`human-ten-turn-1798358056837287900`, `human-ten-turn-1798358202877093500`)
+
+| Run | Answers / automatic handoffs | Turns lossless (`captured == uploaded`, `dropped=0`) | Final silent window | Answer playback `dma_ovf` / `dma_active` | `play_ms - expected_play_ms` |
+|---|---:|---|---|---|---|
+| 1 | 10 / 10 | 10 / 10 | 6000 ms, speech=0, dropped=0, local close | 0 / 0 on all 10 | -16.8 .. -7.5 ms |
+| 2 | 10 / 10 | 10 / 10 | 6000 ms, speech=0, dropped=0, local close | 0 / 0 on all 10 | -15.9 .. -9.8 ms |
+
+Across both runs: 20/20 turns lossless with `CAP-SES ovf=0` (15841 captured 10 ms blocks across 24 sessions,
+session max_us 516-826 us), answer rings 32-64 KiB with `prime_ms` 39-94 ms and `feed_wait_ms=0` on every 1-2 s
+answer, all STT/LM/TTS HTTP 200, all follow-ups accepted 5-6 ms after playback completion. Note
+that these answers were short (typically one TTS piece) so the ring was not exercised against a
+provider stall; the previously measured ~700 ms provider stall case remains covered by the ring
+sizing/prime logic, not by a new long-answer run.
+
+### Wake-word check on v16 (`wake-test-1798358881314850400`)
+
+WakeNet `Hi, Jason` was detected from the laptop speaker, `WAKE-TONE: blocks=12 ms=181 result=0`,
+`STT-REC: ring bytes=65536 free=43972`, upload HTTP 200 for the 6000 ms silence window (no speech
+after the wake phrase in this run), silent local close and WakeNet re-arm, with no `memory` error.
+Acoustic detection from the fixed laptop speaker is marginal (one detection across several
+attempts/clip gains); phrase/voice sensitivity was already observed earlier.
+
+### Historical v12-v15 findings superseded by v16
+
+- v12 human run 2: turn 7 `dma_active=1`/gap +252 ms, turn 9 +659 ms (loose gate).
+- v13: turn 10 provider stall (688 ms over 14 waits) on a 32 KiB ring.
+- v14: ring retry loop published `ctx->ring` after task creation; fixed in v15.
+- v15: 10/10 lossless but turn 8 `TTS-PLAY: ms=1623 dma_ovf=2 dma_active=1` on an answer of
+  1590.5 ms; root cause was the end-of-stream empty-ring wait described above, fixed in v16.
+
 ## Out-of-scope inspection note
 
 `audio.c` retains two diagnostic-only manual `>>16` conversion excerpts (`read_long_block()` and

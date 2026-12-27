@@ -5,6 +5,10 @@
 #include "esp_log.h"
 #include "json_protocol.h"
 #include "wav.h"
+#if defined(ESP_PLATFORM)
+#include "esp_timer.h"
+#include "uart_bridge.h"
+#endif
 
 #include <limits.h>
 #include <stdio.h>
@@ -680,11 +684,14 @@ esp_err_t ykv_stt_test_transcribe(
     return result;
 }
 
-#define YKV_STT_STREAM_CHUNK 2048U
+#define YKV_STT_STREAM_CHUNK 4096U
 
 /* One HTTP/1.1 chunk: hex length, payload, CRLF. esp_http_client_open(client,
  * -1) selects Transfer-Encoding: chunked but does not frame writes, so the
- * framing is emitted here. */
+ * framing is emitted here. A 4 KiB PCM chunk is emitted as ONE contiguous
+ * write (prefix+payload+CRLF) instead of three small writes: separate prefix
+ * and CRLF writes interacted with Nagle/delayed-ACK and throttled the upload
+ * below the 32 kB/s capture rate while the STT provider was reading. */
 static esp_err_t write_chunk(esp_http_client_handle_t client,
                              const uint8_t *data, size_t length)
 {
@@ -699,6 +706,22 @@ static esp_err_t write_chunk(esp_http_client_handle_t client,
         result = write_all(client, (const uint8_t *)"\r\n", 2U);
     }
     return result;
+}
+
+/* Coalesced streaming chunk writer. `buffer` must have 8 bytes of headroom
+ * before the payload and 2 bytes after it; the caller fills buffer+8..+8+len.
+ * The whole chunk is handed to esp_http_client_write() in one call. */
+static esp_err_t write_stream_chunk(esp_http_client_handle_t client,
+                                    uint8_t *buffer, size_t length)
+{
+    char prefix[16];
+    const int n = snprintf(prefix, sizeof(prefix), "%x\r\n", (unsigned)length);
+    if (n <= 0 || (size_t)n > 8U) return ESP_ERR_INVALID_SIZE;
+    memcpy(buffer + 8U - (size_t)n, prefix, (size_t)n);
+    buffer[8U + length] = '\r';
+    buffer[9U + length] = '\n';
+    return write_all(client, buffer + 8U - (size_t)n,
+                     (size_t)n + length + 2U);
 }
 
 /* Same multipart request as ykv_stt_test_transcribe(), but the PCM length is
@@ -767,6 +790,14 @@ esp_err_t ykv_stt_test_transcribe_stream(
     (void)snprintf(content_type, sizeof(content_type),
                    "multipart/form-data; boundary=%s",
                    ykv_stt_multipart_boundary);
+#if defined(ESP_PLATFORM)
+    const int64_t up_started_us = esp_timer_get_time();
+    int64_t open_us = 0;
+    int64_t write_us = 0;
+    int64_t write_max_us = 0;
+    int64_t read_us = 0;
+    unsigned write_count = 0U;
+#endif
     esp_http_client_handle_t client = NULL;
     esp_err_t result = init_test_client(config, "/audio/transcriptions",
                                         content_type, "application/json",
@@ -775,36 +806,80 @@ esp_err_t ykv_stt_test_transcribe_stream(
     if (result == ESP_OK) {
         result = write_chunk(client, (const uint8_t *)head, head_length);
     }
+#if defined(ESP_PLATFORM)
+    open_us = esp_timer_get_time() - up_started_us;
+#endif
     memset(head, 0, head_capacity);
     free(head);
     uint8_t *buffer = NULL;
     size_t pcm_bytes = 0U;
     if (result == ESP_OK) {
-        buffer = (uint8_t *)malloc(YKV_STT_STREAM_CHUNK);
+        buffer = (uint8_t *)malloc(YKV_STT_STREAM_CHUNK + 16U);
         if (buffer == NULL) {
             result = ESP_ERR_NO_MEM;
         } else {
-            for (;;) {
-                size_t received = 0U;
-                if (!read_pcm(read_ctx, buffer, YKV_STT_STREAM_CHUNK,
-                              &received)) {
-                    break;
+            bool eof = false;
+            while (!eof && result == ESP_OK) {
+                size_t filled = 0U;
+                while (filled < YKV_STT_STREAM_CHUNK) {
+                    size_t received = 0U;
+#if defined(ESP_PLATFORM)
+                    const int64_t read_started = esp_timer_get_time();
+#endif
+                    const bool more = read_pcm(read_ctx,
+                                               buffer + 8U + filled,
+                                               YKV_STT_STREAM_CHUNK - filled,
+                                               &received);
+#if defined(ESP_PLATFORM)
+                    read_us += esp_timer_get_time() - read_started;
+#endif
+                    if (!more) {
+                        eof = true;
+                        break;
+                    }
+                    if (received == 0U) {
+                        eof = true;
+                        break;
+                    }
+                    if (received > YKV_STT_STREAM_CHUNK - filled ||
+                        pcm_bytes > YKV_STT_TEST_MAX_WAV_BYTES -
+                                         YKV_WAV_HEADER_BYTES -
+                                         filled - received) {
+                        result = ESP_ERR_INVALID_SIZE;
+                        break;
+                    }
+                    filled += received;
                 }
-                if (received == 0U) break;
-                if (received > YKV_STT_STREAM_CHUNK ||
-                    pcm_bytes > YKV_STT_TEST_MAX_WAV_BYTES -
-                                     YKV_WAV_HEADER_BYTES - received) {
-                    result = ESP_ERR_INVALID_SIZE;
-                    break;
-                }
-                result = write_chunk(client, buffer, received);
                 if (result != ESP_OK) break;
-                pcm_bytes += received;
+                if (filled != 0U) {
+#if defined(ESP_PLATFORM)
+                    const int64_t write_started = esp_timer_get_time();
+#endif
+                    result = write_stream_chunk(client, buffer, filled);
+#if defined(ESP_PLATFORM)
+                    const int64_t write_elapsed = esp_timer_get_time() - write_started;
+                    write_us += write_elapsed;
+                    if (write_elapsed > write_max_us) write_max_us = write_elapsed;
+                    ++write_count;
+#endif
+                    if (result != ESP_OK) break;
+                    pcm_bytes += filled;
+                }
             }
         }
     }
+#if defined(ESP_PLATFORM)
+    uart_bridge_logf("STT-UP: bytes=%u writes=%u open_ms=%u write_ms=%u "
+                     "write_max_ms=%u read_ms=%u total_ms=%u",
+                     (unsigned)pcm_bytes, write_count,
+                     (unsigned)(open_us / 1000),
+                     (unsigned)(write_us / 1000),
+                     (unsigned)(write_max_us / 1000),
+                     (unsigned)(read_us / 1000),
+                     (unsigned)((esp_timer_get_time() - up_started_us) / 1000));
+#endif
     if (buffer != NULL) {
-        memset(buffer, 0, YKV_STT_STREAM_CHUNK);
+        memset(buffer, 0, YKV_STT_STREAM_CHUNK + 16U);
         free(buffer);
     }
     if (result == ESP_OK) {

@@ -14,6 +14,7 @@ static volatile esp_err_t s_play_error;
  * slow upload or a starved TX queue is visible in the serial log. */
 static int64_t s_play_start_us;
 static uint32_t s_play_ovf_start;
+static uint32_t s_play_active_ovf_start;
 
 esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     size_t capacity, unsigned duration_ms,
@@ -68,9 +69,9 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
             ((uint64_t)dsp_elapsed_us > UINT32_MAX ? UINT32_MAX :
              (unsigned)dsp_elapsed_us);
         if (dsp_us > max_dsp_us) max_dsp_us = dsp_us;
-        /* Required per-block conversion CPU observation. The elapsed time is
-         * measured around the FIR call only, before this serial line. */
-        uart_bridge_logf("CAP-DSP: us=%u", dsp_us);
+        /* Per-block conversion CPU telemetry stays off the production capture
+         * path: the CAP-SES session summary reports max_us without emitting a
+         * serial line every 10 ms block. */
         if (produced != AUDIO_PRODUCT_BLOCK_SAMPLES) {
             result = ESP_ERR_INVALID_SIZE;
             break;
@@ -123,8 +124,14 @@ static esp_err_t product_start_rx_drainer(void)
         }
         s_tone_rx_command = command;
         s_tone_rx_done = done;
-        if (xTaskCreate(tone_rx_discard_task, "product_rx", 3072, NULL, 20,
-                        &s_tone_rx_task) != pdPASS) return ESP_ERR_NO_MEM;
+        /* Keep the full-duplex RX drainer on the same core as the Wi-Fi/
+         * lwIP tasks. It is priority 20 and wakes every I2S block; leaving it
+         * unpinned let it preempt the core-0 playback pacer or run on core 1
+         * beside the pacer, and a blocked read could stall the TX pacing. */
+        if (xTaskCreatePinnedToCore(tone_rx_discard_task, "product_rx", 3072,
+                                    NULL, 20, &s_tone_rx_task, 0) != pdPASS) {
+            return ESP_ERR_NO_MEM;
+        }
     }
     if (s_tone_rx_command == NULL || s_tone_rx_done == NULL) return ESP_ERR_INVALID_STATE;
     xSemaphoreGive(s_tone_rx_command);
@@ -250,6 +257,7 @@ esp_err_t audio_playback_start(void)
     s_product_playing = true;
     s_play_start_us = esp_timer_get_time();
     s_play_ovf_start = s_tx_all_queue_overflow_events;
+    s_play_active_ovf_start = s_tx_queue_overflow_events;
     s_product_write_offset = 0U;
     return ESP_OK;
 }
@@ -278,11 +286,15 @@ esp_err_t audio_playback_finish(void)
      * DMA keeps replaying cleared (silent) descriptors, and those idle queue
      * evictions are not playback underruns (see dma_send_overflow). */
     const uint32_t dma_ovf = s_tx_all_queue_overflow_events - s_play_ovf_start;
+    /* Active-write window only (s_tx_software_writing). Reported separately so
+     * idle pointer-queue evictions are never mistaken for playback underruns. */
+    const uint32_t dma_active_ovf = s_tx_queue_overflow_events - s_play_active_ovf_start;
     esp_err_t result = s_play_error;
     if (result == ESP_OK) result = product_stop_audio(true, ESP_OK, true);
     else result = product_stop_audio(true, result, false);
-    uart_bridge_logf("TTS-PLAY: ms=%u dma_ovf=%u result=%d",
-                     (unsigned)elapsed_ms, (unsigned)dma_ovf, (int)result);
+    uart_bridge_logf("TTS-PLAY: ms=%u dma_ovf=%u dma_active=%u result=%d",
+                     (unsigned)elapsed_ms, (unsigned)dma_ovf,
+                     (unsigned)dma_active_ovf, (int)result);
     s_product_playing = false;
     xSemaphoreGive(s_lock);
     return result;

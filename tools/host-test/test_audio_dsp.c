@@ -343,6 +343,98 @@ static void run_converter_exact_checks(void)
     }
 }
 
+/* Low-bit cache regression: arbitrary S32 inputs with nonzero low 16 bits must
+ * still take the exact 64-bit fractional FIR branch, including after long runs
+ * of production-aligned (<<16) frames. Compared byte-exact with the reference. */
+static void run_low_bit_cache_checks(void)
+{
+    enum { N = 720 };
+    int32_t input[2 * N];
+    int16_t actual[N / 3 + 2];
+    int16_t expected[N / 3];
+    audio_dsp_converter_t converter;
+    audio_dsp_converter_init(&converter);
+    TEST_ASSERT_EQUAL_UINT32(36U, converter.low_zero_run);
+
+    /* Nonzero low bits in the left slot (stereo) and selected slot. */
+    for (size_t n = 0; n < N; ++n) {
+        input[2 * n] = (int32_t)(((int) (n * 37 % 1000) - 500) << 16) + (int32_t)(n % 257) - 31;
+        input[2 * n + 1] = (int32_t)(((int) (n * 53 % 1000) - 500) << 16) + 0x1234;
+    }
+    const size_t stereo_n = reference_convert_stereo(input, N, expected);
+    TEST_ASSERT_EQUAL_size_t(N / 3, stereo_n);
+    TEST_ASSERT_EQUAL_size_t(N / 3,
+        audio_dsp_convert_stereo_s32(&converter, input, N, actual));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, actual, N / 3);
+    TEST_ASSERT_EQUAL_UINT32(0U, converter.low_zero_run);
+
+    /* Single-slot path with fractional low bits matches its reference. */
+    const size_t slot_n = reference_convert(input, 2U, 0U, N, false, expected);
+    audio_dsp_converter_init(&converter);
+    TEST_ASSERT_EQUAL_size_t(slot_n,
+        audio_dsp_convert_slot_s32(&converter, input, 2U, 0U, N, actual));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, actual, slot_n);
+
+    /* Production-aligned frames warm the cache to 36; a fractional frame in
+     * the middle of a stream forces the exact path, and chunked calls must
+     * match one whole call exactly (cache continuity). */
+    enum { TOTAL = 80 + 120 + 40 };
+    static int32_t stream[2 * TOTAL];
+    int16_t whole_out[TOTAL / 3 + 2];
+    int16_t chunked_out[TOTAL / 3 + 2];
+    for (size_t n = 0; n < TOTAL; ++n) {
+        stream[2 * n] = 1000 << 16;
+        stream[2 * n + 1] = 0;
+    }
+    stream[2 * 80] = (1000 << 16) + 7; /* fractional frame at block start */
+    stream[2 * 120] = -(4000 << 16) - 13; /* and a second later one */
+    audio_dsp_converter_t whole;
+    audio_dsp_converter_init(&whole);
+    const size_t whole_n = audio_dsp_convert_slot_s32(
+        &whole, stream, 2U, 0U, TOTAL, whole_out);
+    TEST_ASSERT_EQUAL_size_t(TOTAL / 3, whole_n);
+    audio_dsp_converter_init(&converter);
+    size_t at = 0U;
+    at += audio_dsp_convert_slot_s32(&converter, stream, 2U, 0U, 80U,
+                                     chunked_out + at);
+    TEST_ASSERT_EQUAL_UINT32(36U, converter.low_zero_run);
+    TEST_ASSERT_EQUAL_size_t(26U, at);
+    at += audio_dsp_convert_slot_s32(&converter, stream + 2 * 80, 2U, 0U, 120U,
+                                     chunked_out + at);
+    /* The second fractional frame is 81 frames before the chunk end, so it has
+     * already left the 36-frame history and the cache is clean again. */
+    TEST_ASSERT_EQUAL_UINT32(36U, converter.low_zero_run);
+    at += audio_dsp_convert_slot_s32(&converter, stream + 2 * 200, 2U, 0U, 40U,
+                                     chunked_out + at);
+    TEST_ASSERT_EQUAL_size_t(TOTAL / 3, at);
+    TEST_ASSERT_EQUAL_UINT32(36U, converter.low_zero_run);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(whole_out, chunked_out, TOTAL / 3);
+    /* Exact reference on the fractional prefix validates the cold branch. */
+    const size_t ref_prefix_n = reference_convert(stream, 2U, 0U, 100U, false,
+                                                  expected);
+    TEST_ASSERT_EQUAL_size_t(33U, ref_prefix_n);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, whole_out, ref_prefix_n);
+
+    /* After 36 zero-low frames the fractional frame has left the FIR history,
+     * so the cache returns to 36 even though the input had fractional bits. */
+    for (size_t n = 0; n < TOTAL; ++n) {
+        stream[2 * n] = 1000 << 16;
+        stream[2 * n + 1] = 0;
+    }
+    audio_dsp_converter_init(&converter);
+    stream[2 * 5] = (1000 << 16) + 7;
+    int16_t out2[80];
+    /* 20 frames after the fractional frame at index 5: still in history. */
+    TEST_ASSERT_EQUAL_size_t(6U,
+        audio_dsp_convert_slot_s32(&converter, stream, 2U, 0U, 20U, out2));
+    TEST_ASSERT_EQUAL_UINT32(14U, converter.low_zero_run);
+    /* 60 more zero-low frames push the fractional frame out of the history. */
+    TEST_ASSERT_EQUAL_size_t(20U,
+        audio_dsp_convert_slot_s32(&converter, stream + 2 * 20, 2U, 0U, 60U, out2));
+    TEST_ASSERT_EQUAL_UINT32(36U, converter.low_zero_run);
+    TEST_ASSERT_EQUAL_INT16(1000, out2[19]);
+}
+
 static float folded_frequency(int input_frequency)
 {
     const int alias = input_frequency % (int)AUDIO_DSP_OUTPUT_RATE;
@@ -726,6 +818,7 @@ int main(void)
     RUN_TEST(run_coefficient_checks);
     RUN_TEST(run_slot_contract_checks);
     RUN_TEST(run_converter_exact_checks);
+    RUN_TEST(run_low_bit_cache_checks);
     RUN_TEST(run_spectral_checks);
     RUN_TEST(run_ring_checks);
     RUN_TEST(run_vad_timing_checks);

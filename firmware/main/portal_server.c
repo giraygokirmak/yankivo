@@ -1555,6 +1555,20 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 #define STT_RECORD_BYTES_PER_MS 32U
 #define STT_RECORD_MIN_SEND_BYTES 3200U
 #define STT_RECORD_RING_BYTES 40960U
+/* Preferred ring when heap allows (the legacy 192 KiB capture arena is now
+ * allocated lazily, so normal STT/TTS operation has ~190 KiB more heap).
+ * A larger ring tolerates provider/TCP read stalls instead of dropping PCM.
+ * The reserve is the heap that must remain free after the ring is allocated:
+ * the 12 KiB upload task stack, the 2+2 KiB HTTP client buffers, the 4 KiB
+ * streaming chunk buffer, the 8 KiB transcript buffer and the 8 KiB STT
+ * response buffer (plus its JSON parse tree), the wake tone/thinking playback
+ * task, and a live status poll connection. A clean boot previously chose an
+ * 80 KiB ring (free after ring ~31 KiB), and the wake path's extra playback
+ * task pushed the upload's final allocations into ESP_ERR_NO_MEM even though
+ * capture itself had succeeded. 48 KiB keeps the upload path above the
+ * measured ~25 KiB peak with margin. */
+#define STT_RECORD_RING_PREFERRED_BYTES 131072U
+#define STT_RECORD_RING_HEAP_RESERVE_BYTES 49152U
 #define STT_RECORD_RING_WAIT_MS 20U
 /* While a follow-up waits for speech, keep a bounded pre-roll. The ring can
  * hold only 1280 ms, so a 6000 ms silent window must trim older leading
@@ -1669,6 +1683,53 @@ typedef struct {
     size_t used;
     SemaphoreHandle_t lock;
 } stt_ring_t;
+
+#define STT_RING_SIZE_COUNT 6U
+static const size_t s_stt_ring_sizes[STT_RING_SIZE_COUNT] = {
+    STT_RECORD_RING_PREFERRED_BYTES, 98304U, 81920U, 65536U, 49152U, 40960U
+};
+
+/* Heap-aware ring size: prefer 128 KiB, fall back through smaller steps when
+ * the free heap or largest free block cannot hold it plus upload overhead.
+ * Both limits are needed: the free total bounds what can remain for the HTTP
+ * client and working heap, while the largest contiguous block must also fit
+ * the 12 KiB upload task stack that is created after the ring. A small
+ * allocator-metadata margin is kept on the largest block. */
+static size_t stt_ring_capacity_target(void)
+{
+    const size_t free_bytes = heap_caps_get_free_size(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t largest = heap_caps_get_largest_free_block(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t by_free = free_bytes > STT_RECORD_RING_HEAP_RESERVE_BYTES
+        ? free_bytes - STT_RECORD_RING_HEAP_RESERVE_BYTES : 0U;
+    /* After the ring, both workers must still be creatable from contiguous
+     * heap: the capture worker's 12 KiB stack is already allocated (created
+     * before this function runs), the upload worker's 12 KiB stack is created
+     * next, and the 3 KiB wake/thinking/playback RX task is created before the
+     * upload starts. Reserve both stacks plus a small allocator margin. */
+    const size_t stack_reserve =
+        STT_RECORD_NET_STACK + 4096U + 2048U;
+    const size_t by_largest = largest > stack_reserve
+        ? largest - stack_reserve : 0U;
+    /* The ring is also allocated *after* the capture worker's stack and the
+     * wake acknowledgement playback's RX task; free_bytes already reflects
+     * that, so only a small metadata margin is kept on the free total. */
+    const size_t target = by_free < by_largest ? by_free : by_largest;
+    for (size_t i = 0U; i < STT_RING_SIZE_COUNT; ++i) {
+        if (s_stt_ring_sizes[i] <= target) return s_stt_ring_sizes[i];
+    }
+    return STT_RECORD_RING_BYTES;
+}
+
+/* Next smaller candidate for the fallback retry in stt_record_worker(). */
+static size_t stt_ring_next_smaller(size_t capacity)
+{
+    for (size_t i = 0U; i < STT_RING_SIZE_COUNT; ++i) {
+        if (s_stt_ring_sizes[i] < capacity) return s_stt_ring_sizes[i];
+    }
+    return 0U;
+}
 
 static bool stt_ring_init(stt_ring_t *ring, size_t capacity)
 {
@@ -2056,9 +2117,14 @@ static void stt_record_net(void *argument)
         if (ctx->followup && !ctx->speech) {
             /* Keep the bounded pre-roll plus every block in the current
              * unconfirmed active run. Thus 5 active blocks can complete the
-             * unchanged speech gate without losing their onset to trimming. */
+             * unchanged speech gate without losing their onset to trimming.
+             * The pre-roll tracks the actual (heap-sized) ring capacity with
+             * the same 4096-byte headroom as the minimum-size contract. */
             const unsigned pending = ctx->active_blocks;
-            const size_t keep = STT_RECORD_FOLLOWUP_PREROLL_BYTES +
+            const size_t preroll = ctx->ring.capacity >= 4096U
+                ? ctx->ring.capacity - 4096U
+                : STT_RECORD_FOLLOWUP_PREROLL_BYTES;
+            const size_t keep = preroll +
                 (size_t)(pending > 5U ? 5U : pending) *
                     AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t);
             const size_t trimmed = stt_ring_trim(&ctx->ring, keep);
@@ -2084,6 +2150,10 @@ static void stt_record_net(void *argument)
         (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES)) {
         text = (char *)malloc(text_size);
         if (text == NULL) {
+            uart_bridge_logf("STT-REC: alloc failed part=text bytes=%u free=%lu largest=%lu",
+                             (unsigned)text_size,
+                             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
             result = ESP_ERR_NO_MEM;
         } else {
             text_capacity = text_size;
@@ -2246,9 +2316,52 @@ static void stt_record_worker(void *argument)
      * here until that publication is complete so it cannot be reset by an
      * older creator after this worker has already accepted PCM. */
     (void)xSemaphoreTake(ctx->start_gate, portMAX_DELAY);
-    if (!stt_ring_init(&ctx->ring, STT_RECORD_RING_BYTES)) {
+    /* Answer a wake-word start with a short chime before opening the
+     * microphone. The accepted start already owns the portal/audio state, and
+     * audio_play_wake_tone() finishes the playback session before capture
+     * takes the audio lock, so the chime cannot overlap another playback or be
+     * recorded by this turn. Play it before the heap-aware ring sizing: the
+     * playback session keeps a persistent 3 KiB RX-drain task, and sizing the
+     * ring afterwards accounts for that heap instead of letting the upload
+     * starve. The panel record button passes from_wake=false and stays
+     * silent. */
+    if (ctx->from_wake) {
+        const esp_err_t tone = audio_play_wake_tone();
+        if (tone != ESP_OK) {
+            uart_bridge_logf("WAKE-TONE: answer failed result=%d", (int)tone);
+        }
+    }
+    /* Start at the heap-aware target and step down if the ring leaves too
+     * little contiguous heap for the 12 KiB upload task stack or its sync
+     * objects. The capture task itself needs no ring until this succeeds. */
+    size_t ring_capacity = stt_ring_capacity_target();
+    bool resources_ready = false;
+    while (ring_capacity != 0U) {
+        if (stt_ring_init(&ctx->ring, ring_capacity)) {
+            ctx->capture_done = xSemaphoreCreateBinary();
+            if (ctx->capture_done != NULL &&
+                /* One step below the capture task so a block is always taken
+                 * before the uploader resumes; the uploader blocks on the
+                 * socket, not on CPU. */
+                xTaskCreate(stt_record_net, "stt_net", STT_RECORD_NET_STACK,
+                            ctx, 4, NULL) == pdPASS) {
+                resources_ready = true;
+                break;
+            }
+            if (ctx->capture_done != NULL) {
+                vSemaphoreDelete(ctx->capture_done);
+                ctx->capture_done = NULL;
+            }
+            stt_ring_free(&ctx->ring);
+        }
+        ring_capacity = stt_ring_next_smaller(ring_capacity);
+    }
+    if (!resources_ready) {
         /* stt_record_fail takes the creator's s_record_lock; open this start
          * gate before publishing the failure instead of self-deadlocking. */
+        uart_bridge_logf("STT-REC: alloc failed part=ring-task free=%lu largest=%lu",
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         xSemaphoreGive(ctx->start_gate);
         stt_record_fail("memory");
         vSemaphoreDelete(ctx->start_gate);
@@ -2258,37 +2371,12 @@ static void stt_record_worker(void *argument)
         vTaskDelete(NULL);
         return;
     }
-    ctx->capture_done = xSemaphoreCreateBinary();
-    if (ctx->capture_done == NULL ||
-        ctx->start_gate == NULL ||
-        /* One step below the capture task so a block is always taken before
-         * the uploader resumes; the uploader blocks on the socket, not on CPU. */
-        xTaskCreate(stt_record_net, "stt_net", STT_RECORD_NET_STACK, ctx, 4,
-                    NULL) != pdPASS) {
-        if (ctx->capture_done != NULL) vSemaphoreDelete(ctx->capture_done);
-        if (ctx->start_gate != NULL) vSemaphoreDelete(ctx->start_gate);
-        stt_ring_free(&ctx->ring);
-        stt_record_fail("memory");
-        ykv_llm_test_wipe(ctx->config);
-        free(ctx->config);
-        free(ctx);
-        vTaskDelete(NULL);
-        return;
-    }
     vSemaphoreDelete(ctx->start_gate);
     ctx->start_gate = NULL;
-    /* Answer a wake-word start with a short chime before opening the
-     * microphone, but only after all recording resources exist. The accepted
-     * start already owns the portal/audio state, and audio_play_wake_tone()
-     * finishes the playback session before capture takes the audio lock, so
-     * the chime cannot overlap another playback or be recorded by this turn.
-     * The panel record button passes from_wake=false and stays silent. */
-    if (ctx->from_wake) {
-        const esp_err_t tone = audio_play_wake_tone();
-        if (tone != ESP_OK) {
-            uart_bridge_logf("WAKE-TONE: answer failed result=%d", (int)tone);
-        }
-    }
+    uart_bridge_logf("STT-REC: ring bytes=%u free=%lu largest=%lu",
+                     (unsigned)ctx->ring.capacity,
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     uint8_t destination[AUDIO_PRODUCT_PCM_BYTES];
     size_t length = 0U;
     ctx->capture_call_us = esp_timer_get_time();
@@ -2834,6 +2922,7 @@ typedef struct {
     volatile bool stop;
     volatile bool failed;
     bool stream_ok;
+    esp_err_t finish_error;
     size_t samples;
 } tts_play_ctx_t;
 
@@ -2900,55 +2989,287 @@ static void tts_play_decode_task(void *argument)
     } else if (consumed != ctx->total) {
         ctx->stream_ok = false;
     }
+    /* audio_playback_start() runs in this task (via hw_audio_sink), so the
+     * matching audio_playback_finish() must run here too to release the
+     * session mutex in the task that acquired it. */
+    if (ctx->playback.started) ctx->finish_error = audio_playback_finish();
     xSemaphoreGive(ctx->done);
     vTaskDelete(NULL);
 }
 
 /* ---- Device-side STT -> LLM -> TTS -> Voice HAT pipeline ------------------ */
 
+/* The streamed pipeline answer is decoded and played on a dedicated real-time
+ * task, exactly like the manual TTS player: the upload/network task only fills
+ * a raw ring (provider WAV bytes) while the decode task paces I2S writes. The
+ * ring absorbs network/socket stalls so the TX DMA is not starved, and the
+ * start/finish pair runs in this one task, preserving audio_playback_* lock
+ * ownership. */
+#define PIPELINE_TTS_PREFERRED_RING_BYTES 98304U
+#define PIPELINE_TTS_MIN_RING_BYTES 16384U
+#define PIPELINE_TTS_RX_CHUNK 4096U
+#define PIPELINE_TTS_TASK_STACK 5120U
+/* Real-time answer decode/playback pacing. A 10 ms I2S block is only ~1330 us
+ * at 48 kHz stereo; the TX pointer queue holds three 10 ms descriptors (30 ms)
+ * beyond the active one. If this task is preempted for more than ~30 ms the
+ * driver's output queue overflows (active on_send_q_ovf) and DMA starves,
+ * cutting the spoken answer. FreeRTOS xTaskCreate leaves the task unpinned, so
+ * it shared a core with the priority-18 lwIP/Wi-Fi work. Pin the pacer to the
+ * application core (core 1, where Wi-Fi/lwIP do not run) and keep it above the
+ * network tasks so only a brief interrupt can delay a write. */
+#if defined(ESP_PLATFORM)
+#define PIPELINE_TTS_TASK_CORE 1
+#define PIPELINE_TTS_TASK_PRIO 19
+#else
+#define PIPELINE_TTS_TASK_CORE 0
+#define PIPELINE_TTS_TASK_PRIO 18
+#endif
+
 typedef struct {
     bool started;
-} pipeline_sink_t;
-
-/* Called after the provider answered 2xx and the WAV header was verified, just
- * before the first 44 header bytes are forwarded. */
-static esp_err_t pipeline_tts_start(void *ctx)
-{
-    pipeline_sink_t *sink = (pipeline_sink_t *)ctx;
-    /* The TTS answer is now playable (2xx + valid WAV header): fade the
-     * thinking prompt out and release the audio device before TTS playback. */
-    ykv_thinking_stop();
-    const esp_err_t result = audio_playback_start();
-    if (result == ESP_OK) sink->started = true;
-    return result;
-}
-
-/* Every decoded 48 kHz stereo block goes synchronously into I2S. */
-static bool pipeline_pcm_sink(const uint8_t *data, size_t length, void *opaque)
-{
-    pipeline_sink_t *sink = (pipeline_sink_t *)opaque;
-    if (!sink->started) return false;
-    return audio_playback_write(data, length) == ESP_OK;
-}
+    esp_err_t error;
+} pipeline_playback_t;
 
 typedef struct {
-    pipeline_sink_t sink;
+    StreamBufferHandle_t ring;
+    size_t ring_capacity;
+    SemaphoreHandle_t done;
     ykv_wav_stream_t stream;
     uint8_t decode[YKV_TTS_DECODE_BUFFER_BYTES];
-    bool failed;
+    pipeline_playback_t playback;
+    volatile bool eof;
+    volatile bool stop;
+    volatile bool failed;
+    volatile bool finished;
+    esp_err_t finish_error;
     size_t samples;
-} pipeline_decode_t;
+    /* Feed-stall telemetry (never audio data): how long the decode task
+     * waited for the feeder at prime/refill, and how long the feeder was
+     * blocked on a full ring (back-pressure from slow playback). */
+    int64_t prime_ms;
+    int64_t feed_wait_ms;
+    uint32_t feed_wait_count;
+    int64_t feed_block_ms;
+    uint32_t feed_block_count;
+} pipeline_play_ctx_t;
 
-static esp_err_t pipeline_stream_write(void *ctx, const uint8_t *data, size_t length)
+static bool pipeline_hw_sink(const uint8_t *data, size_t length, void *opaque)
 {
-    pipeline_decode_t *decode = (pipeline_decode_t *)ctx;
-    if (decode->failed) return ESP_FAIL;
-    if (!ykv_wav_stream_feed(&decode->stream, data, length, pipeline_pcm_sink,
-                             &decode->sink)) {
-        decode->failed = true;
+    pipeline_playback_t *playback = (pipeline_playback_t *)opaque;
+    if (!playback->started) {
+        const esp_err_t started = audio_playback_start();
+        if (started != ESP_OK) {
+            playback->error = started;
+            return false;
+        }
+        playback->started = true;
+    }
+    const esp_err_t result = audio_playback_write(data, length);
+    if (result != ESP_OK) playback->error = result;
+    return result == ESP_OK;
+}
+
+static void pipeline_play_task(void *argument)
+{
+    pipeline_play_ctx_t *ctx = (pipeline_play_ctx_t *)argument;
+    uint8_t raw[2048];
+    /* Fill the ring as far as the provider stream allows before starting
+     * playback: the whole ring is the jitter cushion against provider/TLS/Wi-Fi
+     * stalls. Waiting for ~85% instead of 66% gives ~1.1 s of 16 kHz PCM in a
+     * 48 KiB ring. Short answers that fit are buffered completely before the
+     * first sample plays, so a network stall cannot stutter them. */
+    const int64_t prime_started = esp_timer_get_time();
+    size_t prime = ctx->ring_capacity - ctx->ring_capacity / 7U;
+    if (prime < PIPELINE_TTS_RX_CHUNK) prime = PIPELINE_TTS_RX_CHUNK;
+    if (prime > ctx->ring_capacity) prime = ctx->ring_capacity;
+    while (!ctx->stop && !ctx->eof &&
+           xStreamBufferBytesAvailable(ctx->ring) < prime) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ctx->prime_ms = (esp_timer_get_time() - prime_started) / 1000;
+    bool waiting = false;
+    while (!ctx->stop) {
+        if (ctx->failed || ctx->playback.error != ESP_OK) break;
+        /* End of stream: leave immediately once every byte has been consumed.
+         * Waiting on an empty ring after the provider ended leaves the TX
+         * completion queue idle long enough to fill with stale pointers; the
+         * final flush write then overlaps an idle pointer eviction and is
+         * miscounted as an active-write overrun (and it delays teardown by up
+         * to 50 ms). */
+        if (ctx->eof && xStreamBufferBytesAvailable(ctx->ring) == 0U) break;
+        size_t got = xStreamBufferReceive(ctx->ring, raw, sizeof(raw), 0);
+        if (got == 0U) {
+            if (ctx->eof) break;
+            const int64_t wait_started = esp_timer_get_time();
+            /* Short slices so an eof raised by the feeder ends the wait
+             * promptly instead of leaving the TX queue idle for 50 ms. */
+            got = xStreamBufferReceive(ctx->ring, raw, sizeof(raw),
+                                       pdMS_TO_TICKS(5));
+            if (got == 0U) {
+                if (!waiting) {
+                    waiting = true;
+                    ++ctx->feed_wait_count;
+                }
+                ctx->feed_wait_ms += (esp_timer_get_time() - wait_started) / 1000;
+                continue;
+            }
+        }
+        waiting = false;
+        if (!ykv_wav_stream_feed(&ctx->stream, raw, got, pipeline_hw_sink,
+                                 &ctx->playback)) {
+            ctx->failed = true;
+            break;
+        }
+    }
+    if (!ctx->stop && !ctx->failed && ctx->playback.error == ESP_OK) {
+        if (!ykv_wav_stream_finish(&ctx->stream, pipeline_hw_sink,
+                                   &ctx->playback, &ctx->samples)) {
+            ctx->failed = true;
+        }
+    }
+    if (ctx->playback.started) {
+        ctx->finish_error = audio_playback_finish();
+    }
+    ctx->finished = true;
+    xSemaphoreGive(ctx->done);
+    vTaskDelete(NULL);
+}
+
+/* Called after the provider answered 2xx and the WAV header was verified, just
+ * before the first 44 header bytes are forwarded. Allocates the heap-aware
+ * raw ring and starts the real-time decode/playback task. */
+static esp_err_t pipeline_tts_start(void *opaque)
+{
+    pipeline_play_ctx_t *ctx = (pipeline_play_ctx_t *)opaque;
+    /* The TTS answer is now playable (2xx + valid WAV header): fade the
+     * thinking prompt out before the decode task enables the amplifier. */
+    ykv_thinking_stop();
+    if (!ykv_wav_stream_init_unknown(&ctx->stream, ctx->decode,
+                                     sizeof(ctx->decode))) {
         return ESP_FAIL;
     }
+    /* The playback ring is the provider/TLS stall cushion: at 48 kHz output a
+     * 16 kHz 16-bit source streams at 32 kB/s, while the provider can stall a
+     * Wi-Fi/TLS sentence chunk for several hundred ms (peak stalls ~700 ms
+     * were measured). Choose the largest ring the current heap allows and
+     * retry the next smaller step if the stream-buffer allocation or the
+     * real-time decode task stack cannot be created; the previous fixed
+     * 8 KiB reserve forced a 32 KiB ring whenever the largest free block was
+     * 40 KiB, leaving only ~0.75 s and stuttering late answers. */
+    const size_t largest = heap_caps_get_largest_free_block(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    static const size_t ring_sizes[] = {
+        PIPELINE_TTS_PREFERRED_RING_BYTES, 81920U, 65536U, 49152U, 40960U,
+        32768U, 24576U, 16384U
+    };
+    ctx->ring_capacity = 0U;
+    for (size_t i = 0U; i < sizeof(ring_sizes) / sizeof(ring_sizes[0]); ++i) {
+        if (ring_sizes[i] < PIPELINE_TTS_MIN_RING_BYTES ||
+            ring_sizes[i] > largest) {
+            continue;
+        }
+        StreamBufferHandle_t ring = xStreamBufferCreate(ring_sizes[i], 1U);
+        if (ring == NULL) continue;
+        SemaphoreHandle_t done = xSemaphoreCreateBinary();
+        if (done == NULL) {
+            vStreamBufferDelete(ring);
+            continue;
+        }
+        /* Publish the ring/handles before creating the priority-19 task: it
+         * preempts this task immediately and reads ctx->ring/ring_capacity. */
+        ctx->ring = ring;
+        ctx->done = done;
+        ctx->ring_capacity = ring_sizes[i];
+        /* Real-time pacer: preempts the network task while decoded PCM is
+         * ready, then blocks in the I2S write. It runs on the application core
+         * at a priority above the network/lwIP tasks so TX DMA cannot be
+         * starved by a Wi-Fi receive burst; it blocks in i2s_channel_write most
+         * of the time and yields to lower-priority work whenever the ring is
+         * empty. */
+        if (xTaskCreatePinnedToCore(pipeline_play_task, "ykv_pipeplay",
+                                    PIPELINE_TTS_TASK_STACK, ctx,
+                                    PIPELINE_TTS_TASK_PRIO,
+                                    NULL, PIPELINE_TTS_TASK_CORE) != pdPASS) {
+            ctx->ring = NULL;
+            ctx->done = NULL;
+            ctx->ring_capacity = 0U;
+            vStreamBufferDelete(ring);
+            vSemaphoreDelete(done);
+            continue;
+        }
+        break;
+    }
+    if (ctx->ring == NULL || ctx->done == NULL) {
+        ctx->ring = NULL;
+        ctx->done = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    uart_bridge_logf("PIPE: tts-ring bytes=%u free=%lu largest=%lu",
+                     (unsigned)ctx->ring_capacity,
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     return ESP_OK;
+}
+
+/* Upload-task side: push provider WAV bytes into the raw ring. Returns false
+ * once the decode/playback side has failed or stopped so the HTTP stream
+ * aborts promptly. */
+static esp_err_t pipeline_stream_write(void *opaque, const uint8_t *data,
+                                       size_t length)
+{
+    pipeline_play_ctx_t *ctx = (pipeline_play_ctx_t *)opaque;
+    if (ctx->ring == NULL) return ESP_ERR_INVALID_STATE;
+    if (ctx->failed || ctx->playback.error != ESP_OK || ctx->stop) {
+        return ESP_FAIL;
+    }
+    size_t sent = 0U;
+    while (sent < length) {
+        if (ctx->failed || ctx->stop) return ESP_FAIL;
+        const size_t ask = length - sent;
+        const int64_t blocked_started = esp_timer_get_time();
+        const size_t pushed = xStreamBufferSend(ctx->ring, data + sent, ask,
+                                                pdMS_TO_TICKS(50));
+        if (pushed < ask) {
+            const int64_t blocked = (esp_timer_get_time() - blocked_started) / 1000;
+            ctx->feed_block_ms += blocked;
+            ++ctx->feed_block_count;
+        }
+        sent += pushed;
+    }
+    return ESP_OK;
+}
+
+/* Wait for the decode/playback task to drain the ring, finish the WAV and
+ * release the audio session, then free the ring/task sync objects. */
+static void pipeline_tts_finish(pipeline_play_ctx_t *ctx, esp_err_t *finish_error,
+                                bool *failed, size_t *samples)
+{
+    *finish_error = ESP_OK;
+    *failed = false;
+    *samples = 0U;
+    if (ctx->ring == NULL) {
+        /* Start never created the task (allocation/task-create failure or a
+         * provider failure before the WAV header); the caller maps `result`. */
+        return;
+    }
+    ctx->eof = true;
+    (void)xSemaphoreTake(ctx->done, portMAX_DELAY);
+    *finish_error = ctx->finish_error;
+    *failed = ctx->failed;
+    *samples = ctx->samples;
+    uart_bridge_logf("PIPE: play-feed ring=%u prime_ms=%ld feed_wait_ms=%ld "
+                     "feed_wait_n=%lu feed_block_ms=%ld feed_block_n=%lu",
+                     (unsigned)ctx->ring_capacity, (long)ctx->prime_ms,
+                     (long)ctx->feed_wait_ms,
+                     (unsigned long)ctx->feed_wait_count,
+                     (long)ctx->feed_block_ms,
+                     (unsigned long)ctx->feed_block_count);
+    /* The task sets finished before giving done and never touches ctx after
+     * that, so the ring/semaphore can be released now. */
+    vStreamBufferDelete(ctx->ring);
+    vSemaphoreDelete(ctx->done);
+    ctx->ring = NULL;
+    ctx->done = NULL;
 }
 
 static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
@@ -3062,11 +3383,12 @@ static void pipeline_run(char *transcript)
     uart_bridge_logf("PIPE: llm done status=%d chars=%u", llm_status,
                      (unsigned)strlen(answer));
 
-    /* TTS stage. The streamed WAV has 0xFFFFFFFF RIFF/data sizes and is
-     * decoded incrementally straight into the Voice HAT. */
+    /* TTS stage. The streamed WAV has 0xFFFFFFFF RIFF/data sizes; a dedicated
+     * real-time task decodes it into the Voice HAT while this task only feeds
+     * the raw byte ring from the provider HTTP stream. */
     ykv_llm_test_wipe(config);
     ykv_llm_test_defaults(config);
-    pipeline_decode_t decode;
+    pipeline_play_ctx_t decode;
     memset(&decode, 0, sizeof(decode));
     bool tts_ran = false;
     const char *speech_text = answer;
@@ -3082,10 +3404,6 @@ static void pipeline_run(char *transcript)
     } else if (!audio_is_ready()) {
         error = "audio_unavailable";
         failed_stage = PIPELINE_TTS;
-    } else if (!ykv_wav_stream_init_unknown(&decode.stream, decode.decode,
-                                            sizeof(decode.decode))) {
-        error = "memory";
-        failed_stage = PIPELINE_TTS;
     } else {
         pipeline_log_heap("tts-config-loaded");
         wake_set_enabled(false);
@@ -3094,29 +3412,24 @@ static void pipeline_run(char *transcript)
             pipeline_stream_write, &decode);
         tts_ran = true;
         pipeline_log_heap("tts-done");
-        if (result == ESP_OK && !decode.failed) {
-            if (!ykv_wav_stream_finish(&decode.stream, pipeline_pcm_sink,
-                                       &decode.sink, &decode.samples)) {
-                decode.failed = true;
-                result = ESP_FAIL;
-            }
-        }
         esp_err_t finish_error = ESP_OK;
-        if (decode.sink.started) {
-            finish_error = audio_playback_finish();
-        }
+        bool decode_failed = false;
+        size_t decode_samples = 0U;
+        pipeline_tts_finish(&decode, &finish_error, &decode_failed,
+                            &decode_samples);
+        const size_t consumed = decode.stream.consumed;
         /* Audio errors require a real sink/start or finish. A provider/decoder
          * failure before PCM is not mislabelled as a hardware failure. */
-        if (finish_error != ESP_OK || (decode.failed && decode.sink.started)) {
+        if (finish_error != ESP_OK || (decode_failed && decode.playback.started)) {
             error = "audio_failed";
             error_status = 0;
             failed_stage = PIPELINE_TTS;
-        } else if (decode.failed) {
+        } else if (decode_failed) {
             error = tts_status >= 200 && tts_status < 300
                 ? "invalid_response" : "request_failed";
             error_status = tts_status;
             failed_stage = PIPELINE_TTS;
-        } else if (result == ESP_OK && !decode.sink.started) {
+        } else if (result == ESP_OK && !decode.playback.started) {
             error = "no_audio";
             error_status = tts_status;
             failed_stage = PIPELINE_TTS;
@@ -3129,22 +3442,22 @@ static void pipeline_run(char *transcript)
             error_status = tts_status;
             failed_stage = PIPELINE_TTS;
         }
+        if (tts_ran) {
+            uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",
+                             (unsigned long)consumed,
+                             (unsigned long)decode_samples, decode_failed ? 1U : 0U,
+                             error != NULL ? error : "none");
+        }
     }
     ykv_llm_test_wipe(config);
     free(config);
-    if (tts_ran) {
-        uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",
-                         (unsigned long)decode.stream.consumed,
-                         (unsigned long)decode.samples, decode.failed ? 1U : 0U,
-                         error != NULL ? error : "none");
-    }
     if (failed_stage != PIPELINE_IDLE) {
         pipeline_fail(failed_stage, error, error_status);
         return;
     }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_pipeline.tts_status = tts_status;
-    s_pipeline.bytes = decode.stream.consumed;
+    s_pipeline.bytes = (unsigned)decode.stream.consumed;
     s_pipeline.samples = (unsigned)decode.samples;
     s_pipeline.state = PIPELINE_DONE;
     s_pipeline.error = NULL;
@@ -3219,9 +3532,12 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     /* Real-time pacer: preempts the HTTP worker while PCM is ready, then blocks
-     * in the I2S write. A lower priority lets network bursts starve the DMA. */
-    if (xTaskCreate(tts_play_decode_task, "ykv_ttsdec", TTS_PLAY_TASK_STACK, &ctx,
-                    18, NULL) != pdPASS) {
+     * in the I2S write. Runs on the application core above network priorities
+     * so Wi-Fi/lwIP bursts cannot starve the I2S TX queue. */
+    if (xTaskCreatePinnedToCore(tts_play_decode_task, "ykv_ttsdec",
+                                TTS_PLAY_TASK_STACK, &ctx,
+                                PIPELINE_TTS_TASK_PRIO,
+                                NULL, PIPELINE_TTS_TASK_CORE) != pdPASS) {
         free(rx); free(ctx.decode);
         vStreamBufferDelete(ctx.ring);
         vSemaphoreDelete(ctx.done);
@@ -3257,8 +3573,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     if (received != total || receive_failed || decode_failed) ctx.stop = true;
     (void)xSemaphoreTake(ctx.done, portMAX_DELAY);
     if (!ctx.stream_ok) decode_failed = true;
-    esp_err_t finish_error = ESP_OK;
-    if (ctx.playback.started) finish_error = audio_playback_finish();
+    const esp_err_t finish_error = ctx.finish_error;
     uart_bridge_logf("TTS-PLAY-HTTP: received=%u/%u recv_fail=%u decode_fail=%u "
                      "play_err=%d finish_err=%d",
                      (unsigned)received, (unsigned)total,

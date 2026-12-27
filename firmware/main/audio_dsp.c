@@ -40,6 +40,8 @@ _Static_assert(AUDIO_DSP_INPUT_LIMIT == (int32_t)(32767U << 16U),
 void audio_dsp_converter_init(audio_dsp_converter_t *converter)
 {
     memset(converter, 0, sizeof *converter);
+    /* Zero history has zero low bits, so the warm path starts cache-clean. */
+    converter->low_zero_run = AUDIO_DSP_TAPS;
 }
 
 const int16_t *audio_dsp_coefficients(size_t *tap_count)
@@ -209,28 +211,36 @@ static IRAM_ATTR __attribute__((noinline)) size_t convert_s32_impl(
     size_t position = converter->write_position;
     uint32_t phase = converter->decimation_phase;
     const int legacy_stereo = second != NULL ? 1 : 0;
-    uint32_t low_any = 0U;
-    for (size_t i = 0; i < AUDIO_DSP_TAPS; ++i) {
-        low_any |= (uint32_t)ring[i] & 0xFFFFU;
-        if (second != NULL) low_any |= (uint32_t)second[i] & 0xFFFFU;
-    }
+    /* Low-bit cache: lower 16 bits are present iff some of the last
+     * AUDIO_DSP_TAPS written frames had nonzero low bits. */
+    uint32_t low_zero = converter->low_zero_run;
+    if (low_zero > AUDIO_DSP_TAPS) low_zero = AUDIO_DSP_TAPS;
+#define NOTE_LOW(bits) do { \
+        if (((uint32_t)(bits) & 0xFFFFU) != 0U) { \
+            low_zero = 0U; \
+        } else if (low_zero < AUDIO_DSP_TAPS) { \
+            ++low_zero; \
+        } \
+    } while (0)
     size_t frame = 0;
     size_t produced = 0;
     while (frame < frame_count && phase != 0U) {
         const int32_t clipped = clip_input(*sample);
         ring[position] = clipped;
-        low_any |= (uint32_t)clipped & 0xFFFFU;
+        uint32_t low = (uint32_t)clipped;
         if (second != NULL) {
             const int32_t clipped_second = clip_input(sample[1]);
             second[position] = clipped_second;
-            low_any |= (uint32_t)clipped_second & 0xFFFFU;
+            low |= (uint32_t)clipped_second;
         }
+        NOTE_LOW(low);
         position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
         ++phase;
         if (phase == AUDIO_DSP_DECIMATION) {
             phase = 0U;
             mono_s16[produced++] = fir_output(ring, second, position,
-                                              legacy_stereo, low_any);
+                                              legacy_stereo,
+                                              low_zero < AUDIO_DSP_TAPS);
         }
         sample += stride;
         ++frame;
@@ -241,7 +251,10 @@ static IRAM_ATTR __attribute__((noinline)) size_t convert_s32_impl(
             const int32_t c0 = clip_input(sample[0]);
             const int32_t c1 = clip_input(sample[stride]);
             const int32_t c2 = clip_input(sample[2U * stride]);
-            low_any |= ((uint32_t)c0 | (uint32_t)c1 | (uint32_t)c2) & 0xFFFFU;
+            uint32_t low = (uint32_t)c0 | (uint32_t)c1 | (uint32_t)c2;
+            if ((low & 0xFFFFU) != 0U) low_zero = 0U;
+            else low_zero = low_zero >= AUDIO_DSP_TAPS - AUDIO_DSP_DECIMATION
+                ? AUDIO_DSP_TAPS : low_zero + AUDIO_DSP_DECIMATION;
             if (position <= AUDIO_DSP_TAPS - AUDIO_DSP_DECIMATION) {
                 ring[position] = c0;
                 ring[position + 1U] = c1;
@@ -257,7 +270,8 @@ static IRAM_ATTR __attribute__((noinline)) size_t convert_s32_impl(
                 position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
             }
             sample += 3U * stride;
-            mono_s16[produced++] = fir_output(ring, NULL, position, 0, low_any);
+            mono_s16[produced++] = fir_output(ring, NULL, position, 0,
+                                              low_zero < AUDIO_DSP_TAPS);
         }
     } else {
         for (size_t group = 0; group < groups; ++group) {
@@ -266,35 +280,40 @@ static IRAM_ATTR __attribute__((noinline)) size_t convert_s32_impl(
                 const int32_t clipped_second = clip_input(sample[1]);
                 ring[position] = clipped;
                 second[position] = clipped_second;
-                low_any |= ((uint32_t)clipped | (uint32_t)clipped_second) & 0xFFFFU;
+                NOTE_LOW((uint32_t)clipped | (uint32_t)clipped_second);
                 position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
                 sample += 2U;
             }
-            mono_s16[produced++] = fir_output(ring, second, position, 1, low_any);
+            mono_s16[produced++] = fir_output(ring, second, position, 1,
+                                              low_zero < AUDIO_DSP_TAPS);
         }
     }
     frame += groups * AUDIO_DSP_DECIMATION;
     while (frame < frame_count) {
         const int32_t clipped = clip_input(*sample);
         ring[position] = clipped;
-        low_any |= (uint32_t)clipped & 0xFFFFU;
+        uint32_t low = (uint32_t)clipped;
         if (second != NULL) {
             const int32_t clipped_second = clip_input(sample[1]);
             second[position] = clipped_second;
-            low_any |= (uint32_t)clipped_second & 0xFFFFU;
+            low |= (uint32_t)clipped_second;
         }
+        NOTE_LOW(low);
         position = position + 1U == AUDIO_DSP_TAPS ? 0U : position + 1U;
         ++phase;
         if (phase == AUDIO_DSP_DECIMATION) {
             phase = 0U;
             mono_s16[produced++] = fir_output(ring, second, position,
-                                              legacy_stereo, low_any);
+                                              legacy_stereo,
+                                              low_zero < AUDIO_DSP_TAPS);
         }
         sample += stride;
         ++frame;
     }
+#undef NOTE_LOW
     converter->write_position = position;
     converter->decimation_phase = phase;
+    converter->low_zero_run = low_zero;
     return produced;
 }
 

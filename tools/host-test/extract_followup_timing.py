@@ -50,6 +50,16 @@ def main():
     gate = text.index("if (run_pipeline && s_pipeline.state == PIPELINE_DONE", 0)
     if not gate < finish < published:
         fail("playback teardown must precede follow-up eligibility")
+    # Pipeline playback now finishes inside its dedicated decode/playback task;
+    # pipeline_run must join that task (pipeline_tts_finish) before publishing
+    # PIPELINE_DONE.
+    task_finish = text.index("ctx->finish_error = audio_playback_finish();")
+    task_done = text.index("xSemaphoreGive(ctx->done);", task_finish)
+    if task_done < task_finish:
+        fail("pipeline playback task must release done after audio finish")
+    join = text.index("pipeline_tts_finish(&decode, &finish_error", 0)
+    if not join < published:
+        fail("pipeline_run must join playback task before PIPELINE_DONE")
 
     start = text.index("/* Capture callback: runs once per 10 ms block")
     # The test's generated include is placed after the semaphores, ring and
@@ -96,6 +106,7 @@ def main():
         fail("ring trim must only run while a follow-up waits for speech")
     if ("stt_ring_trim(&ctx->ring, keep)" not in wait_body or
             "STT_RECORD_FOLLOWUP_PREROLL_BYTES" not in wait_body or
+            "ctx->ring.capacity" not in wait_body or
             "ctx->active_blocks" not in wait_body or
             "ctx->trimmed += (unsigned)trimmed" not in wait_body):
         fail("follow-up wait must use bounded pre-roll plus pending active blocks")

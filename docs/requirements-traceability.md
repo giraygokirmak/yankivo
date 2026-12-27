@@ -1151,3 +1151,39 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   rebuilt and full-layout flashed over COM7. Limits: host speaker stimulus (1 kHz WAV via `winmm`)
   only; no acoustic/listening or intelligibility result (ACOUSTIC **NOT EXECUTED**), STT was
   plain HTTP, and no soak/heap-fragmentation measurement was performed.
+
+## Increment 2026-12-27: wake memory fix, lossless STT corpus test, uninterrupted answer playback
+
+Working tree on top of `a475bc0`; final image `yankivo.bin` 979360 B, SHA-256
+`8DBC99C491A5B4E3A8388920AB6CCB12A2AD766A2BF975BDDAE26CD56899DFE2` (ESP-IDF v5.4.1 `-Werror`
+fresh build; host `ctest` 11/11 PASS; `design_audio_dsp.py --check` PASS; full-layout flashed
+over COM7). Software/device evidence only; see
+[capture DSP measurements](capture-dsp-measurements.md) section "2026-12-27 stability increment".
+
+- **Wake-word `"memory"` error fixed:** the wake chime is played before the heap-aware STT ring
+  sizing; the ring picks the largest candidate from `{131072, 98304, 81920, 65536, 49152, 40960}`
+  fitting both free heap (49,152 B reserve) and largest free block (`STT_RECORD_NET_STACK + 4096 +
+  2048`), with smaller-step retries and alloc-failure logs; the 192 KiB legacy capture arena is
+  allocated lazily. Physical wake check (`wake-test-1798358881314850400`): WakeNet `Hi, Jason`
+  detected, `WAKE-TONE: blocks=12 ms=181 result=0`, `STT-REC: ring bytes=65536 free=43972`,
+  upload HTTP 200 for the 6000 ms silence window, silent local close, WakeNet re-arm, no `memory`
+  error. Detection from the fixed laptop speaker is acoustically marginal (phrase/voice sensitive).
+- **Production capture** no longer logs a `CAP-DSP` line per 10 ms block; `CAP-SES max_us` remains.
+  The shared 36-tap Q15 FIR + 3:1 single-slot converter, scale and slot contracts are unchanged.
+- **Answer playback** runs on a pinned core-1 decode/playback task (priority 19; `product_rx`
+  pinned to core 0) with a heap-aware 16-98 KiB raw ring primed to ~85% (`capacity - capacity/7`)
+  before the first sample and a prompt EOF exit (0/5 ms receive slices). Telemetry:
+  `PIPE: tts-ring`, `PIPE: play-feed`, `TTS-PLAY: ms= dma_ovf= dma_active= result=`.
+- **Real human-recorded speech corpus:** ten clean LibriSpeech validation clips
+  (`clips/human-01..10.wav`, reference text in `clips/manifest.json`, speaker 1272, 3.1-5.1 s
+  active spans) replace the PC-TTS clips in `ten_turn_human_test.py`; the playback gate requires
+  `dma_active==0`, HTTP 200 for LLM/TTS and `play_ms` within `expected_play_ms -150..+350`.
+  Two v16 runs (`human-ten-turn-1798358056837287900`, `human-ten-turn-1798358202877093500`):
+  20/20 turns lossless (`captured == uploaded`, `dropped=0`, `CAP-SES ovf=0`), 20/20 automatic
+  handoffs, all answer playback `dma_ovf=0 dma_active=0` with `play_ms - expected_play_ms` between
+  -16.8 and -7.5 ms (rings 32-64 KiB, `feed_wait_ms=0`), both final silent windows 6000 ms with
+  no STT request. Limitation: the device STT is configured Turkish (`language:"tr"`), so English
+  transcript text is garbled (capture/playback gates unaffected); the answers in these runs were
+  short (one TTS piece), so a multi-piece long-answer provider stall was not re-run.
+- **Wi-Fi/TCP:** `CONFIG_LWIP_TCP_MSS=1200` and `CONFIG_LWIP_TCP_RTO_TIME=500` added to the
+  committed 16 KiB window/mailbox settings in `firmware/sdkconfig.defaults`.

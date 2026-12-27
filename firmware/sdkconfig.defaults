@@ -50,6 +50,16 @@ CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
 CONFIG_LWIP_TCP_WND_DEFAULT=16384
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
+# The device's 2.4 GHz STA link at this installation sits around RSSI -66..-76
+# dBm and has dropped packets in bursts. Smaller TCP segments (MSS 1200) limit
+# the data lost per dropped packet, and a 500 ms initial RTO (the 500 ms TCP
+# slow-timer granularity) recovers in 0.5-1.5 s instead of the default
+# 1.5+3.0+4.5 s backoff that was blocking live STT uploads long enough to
+# overflow the capture ring. An earlier 802.11b rate clamp in wifi_mgmt.c was
+# measured to worsen drops/underruns and was reverted; keep the protocol choice
+# at the driver default.
+CONFIG_LWIP_TCP_MSS=1200
+CONFIG_LWIP_TCP_RTO_TIME=500
 CONFIG_LWIP_DHCPS_MAX_STATION_NUM=2
 CONFIG_LWIP_SO_REUSE=y
 # Chrome sends ~700-byte request headers (client hints, Sec-Fetch-*); the 512

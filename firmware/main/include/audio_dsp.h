@@ -36,7 +36,12 @@ typedef struct {
     int32_t second[AUDIO_DSP_TAPS];
     uint32_t decimation_phase;
     size_t write_position;
-} audio_dsp_converter_t; /* 288 bytes on the ESP32 target */
+    /* Consecutive most-recent frames (capped at AUDIO_DSP_TAPS) whose low 16
+     * bits were all zero. 36 means every history entry has zero low bits, so
+     * the exact fractional FIR branch is skipped; a nonzero low-bit sample
+     * resets the count. */
+    uint32_t low_zero_run;
+} audio_dsp_converter_t; /* first+second arrays 288 B, total 296 B on ESP32 */
 
 void audio_dsp_converter_init(audio_dsp_converter_t *converter);
 /* Returned array has 36 entries. tap_count may be NULL when not needed. */
