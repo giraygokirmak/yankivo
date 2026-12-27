@@ -197,6 +197,80 @@ attempts/clip gains); phrase/voice sensitivity was already observed earlier.
 - v15: 10/10 lossless but turn 8 `TTS-PLAY: ms=1623 dma_ovf=2 dma_active=1` on an answer of
   1590.5 ms; root cause was the end-of-stream empty-ring wait described above, fixed in v16.
 
+## 2026-12-27 long-answer playback increment: single streaming TTS request and segmented answer ring
+
+Date: 2026-12-27 (later increment on top of `0b8191b`). Final image `yankivo.bin` 979456 B,
+SHA-256 `B62ACD42486549EF44AFEAA58B54B13405F14D2F63F84C70C477578D60FDFEC6` (ESP-IDF v5.4.1
+`-Werror` fresh build, host `ctest` 11/11 PASS). Software/device evidence only.
+
+### Reported symptom and diagnosis
+
+The exact long Turkish weather answer (559 characters) played with heavy stuttering, most
+noticeably near the last sentence, but still reached the end. The answer was split into four
+sentence/word pieces (`167, 162, 160, 67` characters), each a separate HTTP request with its own
+WAV header. A local transparent TTS proxy and the computer microphone recording showed:
+
+- Provider (Turkish Piper `speaches-ai/piper-tr_TR-dfki-medium`, voice `dfki`) **full 559-char
+  request**: 38.9 s of audio (22.05 kHz mono PCM16) arrives in 3.8-4.9 s; first byte ~0.5-0.7 s;
+  maximum inter-chunk gap 0.67-1.0 s while it streams faster than real time. A 3927-character
+  test streamed 272 s of audio in 28.9 s (12.0 MB, max gap 0.95 s).
+- **Piecewise requests**: each boundary waited for the provider's time-to-first-byte
+  (0.5-2.4 s); per-piece totals were 9.4-10.5 s for 10.9-12.4 s pieces and 2.4 s for the
+  4.35 s last piece. Device telemetry on the pre-fix image showed `feed_wait_ms=112..1154`
+  (`feed_wait_n=3..6`) and `TTS-PLAY ms=40053` vs 38812 ms expected (+1241 ms, `dma_ovf=125`)
+  in one direct run; proxy runs reached `feed_wait_ms=112` and `prime_ms=869`.
+- **Ring size fragmentation**: even with one streaming request, heap fragmentation after
+  STT/LLM/TLS sometimes left the largest free block at 40 KiB, so the contiguous stream buffer
+  fell back to 32 KiB (~0.7 s of 22.05 kHz WAV) and a 508 ms provider pause drained it
+  (`feed_wait_ms=508`, `dma_ovf=60`, +588 ms on a 38905 ms answer).
+
+### Changes
+
+- **Single streaming TTS request**: `ykv_tts_test_stream()` sends the complete input unchanged
+  in one provider request and streams the WAV body incrementally (2 KiB reads) through the
+  existing start/write callbacks; a transient failure before any PCM is forwarded is retried once
+  (the started-stream failure path is preserved). The ~180-scalar sentence splitter was removed;
+  `TTS_CHUNK_CHARS`/`tts_next_chunk()` are gone. The input is still bounded only by the request/heap
+  budget and never rewritten for the provider.
+- **Segmented answer ring**: the pipeline raw-WAV ring is now 4-24 independent 4 KiB malloc
+  blocks (16-96 KiB) sized from current free heap with a 24 KiB reserve, instead of one contiguous
+  `xStreamBuffer`. Send/receive walk blocks under a mutex with 1 ms wait slices; prime and
+  telemetry semantics are unchanged. This restores a 57-74 KiB cushion (~1.3-1.7 s) even when the
+  largest free block is only 7-14 KiB.
+- Host tests updated for the single-request contract:
+  `test_tts_stream_sends_whole_answer_in_one_request` and
+  `test_tts_stream_keeps_started_stream_on_midstream_failure` (plus the existing retry,
+  raw-input, write-failure and header tests). Host `ctest` 11/11 PASS.
+
+### v18 physical long-answer runs (Turkish prompt via laptop speaker -> device STT -> mock LLM
+returning the exact 559-char answer -> device TTS -> device speaker)
+
+Harness `D:\yanviko-work\ykv-long-answer-test-20261227\long_answer_test.py`; the laptop prompt is
+now a Turkish Piper rendering (`prompt-tr.wav`), the computer microphone records the room at
+48 kHz in a separate process over the whole answer, and COM7 serial records device telemetry.
+
+| Run | Mode | Answer ring | `TTS-PLAY ms` | Expected | Delta | `dma_ovf`/`dma_active` | `feed_wait_ms` |
+|---|---|---:|---:|---:|---:|---|---:|
+| `run-direct-1798362529066653600` | direct | 61440 | 39083 | 39090.8 | -7.8 | 0 / 0 | 20 |
+| `run-direct-1798362584179690700` | direct | 73728 | 38983 | 38997.9 | -14.9 | 0 / 0 | 0 |
+| `run-proxy-1798362638094064700` | proxy | 57344 | 39103 | 39114.0 | -11.0 | 0 / 0 | 0 |
+
+All three reached `PIPE: done llm=200 tts=200`, played the full answer, and closed the follow-up
+silently without speech. Room-microphone RMS gaps of 80-250 ms correspond to the Turkish Piper
+voice's natural pauses between sentences/words; there is no gap cluster at former piece boundaries
+(now a single request) and none at the last sentence. The computer microphone cannot establish
+speech intelligibility or whether a gap is audible rather than a spoken pause; device telemetry is
+the timing/counter authority.
+
+Earlier pre-fix runs retained for comparison: `run-1798360783069567200` (proxy, 4 pieces,
+`feed_wait_ms=0` but `prime_ms=134`, room mic produced 31.1 s because the recorder process was
+hard-terminated mid-write — discarded), `run-proxy-1798360972797556800` (`feed_wait_ms=112`),
+`run-direct-1798361054897050900`, `run-direct-1798361276953257200` (`dma_ovf=125`,
+`feed_wait_ms=1154`, +1240.9 ms), `run-direct-1798361443967949300`, and the v17 runs
+`run-direct-1798362131651198300` / `run-proxy-1798362187026814300` (single request but
+contiguous ring; one later run `run-direct-1798362243178236700` fell back to 32 KiB and showed
+`feed_wait_ms=508 dma_ovf=60`).
+
 ## Out-of-scope inspection note
 
 `audio.c` retains two diagnostic-only manual `>>16` conversion excerpts (`read_long_block()` and

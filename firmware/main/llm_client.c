@@ -22,13 +22,15 @@
 /* Stage-only diagnostics: piece numbers, byte counts and error names. Provider
  * bodies, URLs and header values are never logged. */
 static const char *const TTS_TAG = "ykv-tts";
-/* Speech providers can stall or return only a tail when given long input. The
- * panel therefore sends the input as sentence-sized requests and concatenates
- * their PCM behind one streaming WAV header. */
-#define TTS_CHUNK_CHARS 180U
-/* Pieces are cut at a sentence (>=90 chars), a word boundary (>=60) or the
- * 180-scalar piece window. There is no piece-count cap: the input itself is
- * bounded by the request/heap budget at call time. */
+/* The speech provider is asked for the whole answer in ONE request. Splitting
+ * an answer into sentence pieces made every piece a separate HTTP request;
+ * each boundary added the provider's time-to-first-byte (0.5-2.4 s measured
+ * with Piper) and the playback ring drained before the next piece arrived,
+ * audibly stuttering long answers. The installed Turkish Piper provider
+ * streams a 559-character answer as 38.9 s of audio in 3.8-4.9 s, and a
+ * 3927-character input as 272 s in 28.9 s, so one streaming request keeps the
+ * ring full. The input is still bounded only by the request/heap budget at
+ * call time and is never rewritten on-device. */
 
 /* Never log provider bodies, URLs or authorization values. */
 static esp_err_t init_client(esp_http_client_handle_t *out,
@@ -929,50 +931,6 @@ esp_err_t ykv_stt_test_transcribe_stream(
     return result;
 }
 
-static size_t utf8_char_size(const unsigned char *text, size_t remaining)
-{
-    if (remaining == 0U) return 0U;
-    const unsigned char first = text[0];
-    if (first < 0x80U) return 1U;
-    if (first >= 0xc2U && first <= 0xdfU) return remaining >= 2U ? 2U : 0U;
-    if (first >= 0xe0U && first <= 0xefU) return remaining >= 3U ? 3U : 0U;
-    if (first >= 0xf0U && first <= 0xf4U) return remaining >= 4U ? 4U : 0U;
-    return 0U;
-}
-
-/* Next TTS request token window: at most max_chars scalars, cut after sentence
- * punctuation or a word boundary when one is available, never inside a UTF-8
- * character. */
-static size_t tts_next_chunk(const char *text, size_t remaining,
-                             size_t max_chars)
-{
-    const unsigned char *source = (const unsigned char *)text;
-    size_t index = 0U;
-    size_t scalars = 0U;
-    size_t sentence = 0U;
-    size_t space = 0U;
-    while (index < remaining && scalars < max_chars) {
-        size_t size = utf8_char_size(source + index, remaining - index);
-        if (size == 0U) size = 1U;
-        const unsigned char cp = source[index];
-        index += size;
-        ++scalars;
-        const bool at_end = index >= remaining;
-        const bool followed_by_space = !at_end &&
-            (source[index] == ' ' || source[index] == '\t');
-        if (cp == ' ' || cp == '\t') {
-            space = index;
-        } else if ((cp == '.' || cp == '!' || cp == '?' || cp == ';' ||
-                    cp == ':') && (at_end || followed_by_space)) {
-            sentence = index;
-        }
-    }
-    if (index >= remaining) return index;
-    if (sentence >= max_chars / 2U) return sentence;
-    if (space >= max_chars / 3U) return space;
-    return index;
-}
-
 static esp_err_t read_exact_http(esp_http_client_handle_t client,
                                  uint8_t *buffer, size_t length)
 {
@@ -1102,10 +1060,10 @@ typedef struct {
     bool failed;
 } tts_stream_t;
 
-/* Ask the provider for one sentence-sized piece and forward its PCM. The
- * streaming HTTP response (and its single WAV header) is started once, right
- * before the first PCM bytes, so failures of the first piece can still be
- * reported as JSON and later pieces are appended to the same stream. */
+/* Ask the provider for the whole answer and forward its PCM. The streaming
+ * HTTP response (and its WAV header) is started right after the header is
+ * verified, just before the first PCM bytes, so failures before that point can
+ * still be reported as JSON. */
 static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
                                   const char *piece, size_t request_size,
                                   uint8_t *buffer, tts_stream_t *stream,
@@ -1203,93 +1161,53 @@ esp_err_t ykv_tts_test_stream(
         !ykv_tts_test_config_valid(config, allow_insecure_http)) {
         return ESP_ERR_INVALID_ARG;
     }
+    bool has_text = false;
+    for (const char *p = input; *p != '\0'; ++p) {
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+            has_text = true;
+            break;
+        }
+    }
+    if (!has_text) return HTTP_STATUS_ERROR;
     uint8_t *buffer = (uint8_t *)malloc(TTS_STREAM_CHUNK);
     if (buffer == NULL) return ESP_ERR_NO_MEM;
-    /* The provider is asked one sentence-sized piece at a time with the raw
-     * text unchanged; a single long request can make a provider return only
-     * the tail of the audio. There is no character-count cap here. */
-    const size_t source_length = strlen(input);
+    /* The provider is asked for the complete, unchanged input in one streaming
+     * request. A transient connection failure is retried once only while
+     * nothing has been forwarded yet; after the stream starts, the caller keeps
+     * the already-delivered audio. */
     tts_stream_t stream;
     memset(&stream, 0, sizeof(stream));
     stream.start = start;
     stream.write = write;
     stream.ctx = ctx;
+    const size_t request_size = ykv_json_tts_request_size(
+        config->model_id, config->voice_id, input, 100U,
+        config->extras, config->extra_count);
     size_t forwarded = 0U;
-    size_t offset = 0U;
-    unsigned chunks = 0U;
     esp_err_t result = ESP_OK;
-    while (offset < source_length && result == ESP_OK) {
-        ++chunks;
-        while (offset < source_length &&
-               (input[offset] == ' ' || input[offset] == '\t' ||
-                input[offset] == '\r' || input[offset] == '\n')) {
-            ++offset;
-        }
-        if (offset >= source_length) break;
-        size_t chunk_length = tts_next_chunk(input + offset,
-                                            source_length - offset,
-                                            TTS_CHUNK_CHARS);
-        while (chunk_length > 0U &&
-               (input[offset + chunk_length - 1U] == ' ' ||
-                input[offset + chunk_length - 1U] == '\t' ||
-                input[offset + chunk_length - 1U] == '\r' ||
-                input[offset + chunk_length - 1U] == '\n')) {
-            --chunk_length;
-        }
-        if (chunk_length == 0U) {
-            ++offset;
-            continue;
-        }
-        const size_t piece_size = chunk_length + 1U;
-        char *piece = (char *)malloc(piece_size);
-        if (piece == NULL) {
-            result = ESP_ERR_NO_MEM;
+    for (unsigned attempt = 1U; attempt <= 2U; ++attempt) {
+        if (request_size == 0U || request_size > (size_t)INT32_MAX) {
+            result = ESP_ERR_INVALID_ARG;
             break;
         }
-        memcpy(piece, input + offset, chunk_length);
-        piece[chunk_length] = '\0';
-        const size_t request_size = ykv_json_tts_request_size(
-            config->model_id, config->voice_id, piece, 100U,
-            config->extras, config->extra_count);
-        /* A piece is retried once when nothing of it has been forwarded yet:
-         * Wi-Fi and provider connections on this LAN fail intermittently, and
-         * starting over is only safe before the first PCM byte of the piece. */
-        size_t piece_forwarded = 0U;
-        for (unsigned attempt = 1U; attempt <= 2U; ++attempt) {
-            if (request_size == 0U || request_size > (size_t)INT32_MAX) {
-                result = ESP_ERR_INVALID_ARG;
-                break;
-            }
-            result = tts_stream_piece(config, piece, request_size, buffer,
-                                      &stream, &piece_forwarded, status_out);
-            if (result == ESP_OK) break;
-            ESP_LOGW(TTS_TAG,
-                     "piece=%u attempt=%u status=%d err=%s forwarded=%u",
-                     chunks, attempt, status_out != NULL ? *status_out : 0,
-                     esp_err_to_name(result), (unsigned)piece_forwarded);
-            if (piece_forwarded != 0U || stream.failed) break;
-        }
-        memset(piece, 0, piece_size);
-        free(piece);
-        forwarded += piece_forwarded;
-        /* The first piece chooses the WAV format and starts the response: if it
-         * cannot be forwarded the request has produced neither audio nor a
-         * valid stream, so it is reported as a failure instead of an empty
-         * WAV. Later failures keep the already-started audio. */
-        if (result != ESP_OK && !stream.started) break;
-        if (result == ESP_OK) {
-            offset += chunk_length;
-        } else if (forwarded > 0U) {
-            break;
-        }
+        size_t request_forwarded = 0U;
+        result = tts_stream_piece(config, input, request_size, buffer, &stream,
+                                  &request_forwarded, status_out);
+        forwarded += request_forwarded;
+        if (result == ESP_OK) break;
+        ESP_LOGW(TTS_TAG,
+                 "attempt=%u status=%d err=%s forwarded=%u",
+                 attempt, status_out != NULL ? *status_out : 0,
+                 esp_err_to_name(result), (unsigned)request_forwarded);
+        if (request_forwarded != 0U || stream.failed) break;
     }
     free(buffer);
     if (result == ESP_OK && (!stream.started || forwarded == 0U)) {
         result = HTTP_STATUS_ERROR;
     }
     if (result != ESP_OK) {
-        ESP_LOGW(TTS_TAG, "stream failed after %u bytes (%u pieces): %s",
-                 (unsigned)forwarded, chunks, esp_err_to_name(result));
+        ESP_LOGW(TTS_TAG, "stream failed after %u bytes: %s",
+                 (unsigned)forwarded, esp_err_to_name(result));
     }
     return result;
 }

@@ -431,7 +431,7 @@ model, voice id, timeout, dedicated full `Authorization: <value>` line, up to 8 
 excluding `Authorization`, request textarea, and a playable `<audio controls>` result. Endpoint
 configuration is stored as plaintext JSON in the dedicated `nvs_test`/`testcfg` store under
 `ttstest`; GET returns header names only and no values.
-`POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 24 KiB request-body/heap budget; TTS input is not rewritten on-device and is sent in ~180-scalar pieces with no piece-count cap), calls
+`POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 24 KiB request-body/heap budget; TTS input is not rewritten on-device and, since the 2026-12-27 long-answer increment, is sent complete in one streaming provider request; the former ~180-scalar sentence pieces introduced provider waits between pieces), calls
 `{base_url}/audio/speech` with the saved custom headers and CA validation, and streams the
 incremental chunked WAV response to the browser via `httpd_resp_send_chunk` (RIFF/WAVE prefix
 verified before headers; the full audio is not buffered on the device). Non-2xx upstream status
@@ -1187,3 +1187,35 @@ over COM7). Software/device evidence only; see
   short (one TTS piece), so a multi-piece long-answer provider stall was not re-run.
 - **Wi-Fi/TCP:** `CONFIG_LWIP_TCP_MSS=1200` and `CONFIG_LWIP_TCP_RTO_TIME=500` added to the
   committed 16 KiB window/mailbox settings in `firmware/sdkconfig.defaults`.
+
+
+## Increment 2026-12-27 (later): long-answer TTS streaming and uninterrupted playback
+
+Working tree on `0b8191b`; final image `yankivo.bin` 979456 B, SHA-256
+`B62ACD42486549EF44AFEAA58B54B13405F14D2F63F84C70C477578D60FDFEC6` (ESP-IDF v5.4.1
+`-Werror` fresh build, host `ctest` 11/11 PASS, flashed over COM7). Software/device evidence only;
+see [capture DSP measurements](capture-dsp-measurements.md) section "2026-12-27 long-answer
+playback increment".
+
+- **Diagnosis:** the exact 559-character Turkish weather answer was split into four provider
+  requests (~180-scalar sentence pieces). Each boundary paid the provider's 0.5-2.4 s
+  time-to-first-byte; one direct v16 run showed `TTS-PLAY ms=40053` vs 38812 ms expected
+  (`dma_ovf=125`, `feed_wait_ms=1154`), and proxy runs showed 112-869 ms feed/prime stalls. The
+  same provider streams the full 559-character answer (38.9 s audio) in 3.8-4.9 s and a
+  3927-character input (272 s audio) in 28.9 s.
+- **TTS streaming fix:** the answer is now sent complete, unchanged, in ONE streaming HTTP
+  request and forwarded wire-by-wire while the provider sends it; the ~180-scalar sentence
+  splitter was removed. The pre-stream retry/error contract is unchanged.
+- **Answer ring fix:** the pipeline raw-WAV ring is built from 4-24 independent 4 KiB blocks
+  (16-96 KiB, 24 KiB heap reserve) rather than one contiguous stream buffer, so post-TLS heap
+  fragmentation cannot shrink it to 32 KiB (~0.7 s); rings measured 57-74 KiB in v18.
+- **v18 physical long-answer runs** (Turkish Piper prompt through laptop speaker, real device
+  STT, mock LLM returning the exact 559-char answer, real Piper TTS, device speaker, COM7 +
+  room microphone): three runs (`run-direct-1798362529066653600`,
+  `run-direct-1798362584179690700`, `run-proxy-1798362638094064700`) all `PIPE: done llm=200
+  tts=200`, `TTS-PLAY` within -14.9..-7.8 ms of `samples/48`, `dma_ovf=0`, `dma_active=0`,
+  `feed_wait_ms=0-20`, rings 57344-73728 B, silent follow-up close. Room-microphone RMS gaps
+  80-250 ms match natural Piper pauses, with no cluster at former piece boundaries or the last
+  sentence. Limits: mock LLM (not OpenClaw) supplied the answer text; the computer microphone
+  cannot judge speech intelligibility or audible-vs-spoken gap; no calibrated acoustic
+  acceptance is claimed.

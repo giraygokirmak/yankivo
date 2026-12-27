@@ -121,10 +121,14 @@ Configuration rules:
   product `turn.c` path; an empty value sends no system message. `DELETE /api/llm-test/config`
   clears the record without mutating `appcfg`.
 - **TTS panel:** `POST /api/tts-test/request` accepts `{"input":"..."}` up to the 24 KiB body/heap
-  budget, sends the input without speech-provider text rewriting, split at sentence/word
-  boundaries into roughly 180-scalar provider pieces with no piece-count cap (provider-specific
-  text guidance belongs in the LLM system prompt), calls `{base_url}/audio/speech` with custom
-  headers and CA validation, and
+  budget, sends the complete input unchanged in one streaming request (the former ~180-scalar
+  sentence splitting was retired on 2026-12-27 because each piece was a separate HTTP request and
+  the provider's 0.5-2.4 s time-to-first-byte per piece drained the playback ring and stuttered
+  long answers; the installed Turkish Piper provider streams a 559-character answer as 38.9 s of
+  audio in 3.8-4.9 s and a 3927-character input as 272 s in 28.9 s). There is still no piece-count
+  or character cap beyond the request/heap budget and provider-specific text guidance belongs in
+  the LLM system prompt. The device calls `{base_url}/audio/speech` with custom headers and CA
+  validation, and
   streams the chunked WAV response incrementally through `httpd_resp_send_chunk` without retaining
   the full audio in RAM. Non-2xx is `upstream_status`; a 2xx body without a RIFF/WAVE prefix is
   `invalid_response`; errors before streaming are JSON and failures after streaming start abort the
@@ -193,11 +197,14 @@ Configuration rules:
 - The streamed answer pipeline decodes/plays on a dedicated task (`ykv_pipeplay`, core 1,
   priority 19, stack 5120) and the manual TTS player uses `ykv_ttsdec` with the same pinning; the
   full-duplex RX drainer (`product_rx`) is pinned to core 0, priority 20. The raw provider-WAV
-  ring picks the largest candidate from `{98304, 81920, 65536, 49152, 40960, 32768, 24576, 16384}`
-  that fits the largest free block (retrying on allocation/task-create failure; ring/handles are
-  published before a priority-19 task is created) and primes to `capacity - capacity/7` (~85%)
-  before the first sample plays. The decode loop exits promptly at EOF (0/5 ms receive slices) so
-  the TX completion queue is not left idle-filled for a final flush write. Telemetry:
+  answer ring is a segmented ring of independent 4 KiB blocks (4-24 blocks, 16-96 KiB) sized from
+  free heap with a 24 KiB reserve (`PIPELINE_TTS_HEAP_RESERVE_BYTES`) so a fragmented largest free
+  block cannot shrink the provider/TLS stall cushion; a single contiguous stream buffer fell back
+  to 32 KiB (~0.7 s) when the largest block was 40 KiB and a 0.5-0.7 s provider pause drained it.
+  The ring/handles are published before the priority-19 decode/playback task is created and it
+  primes to `capacity - capacity/7` (~85%) before the first sample plays. The decode loop exits
+  promptly at EOF (0/5 ms receive slices) so the TX completion queue is not left idle-filled for a
+  final flush write. Telemetry:
   `PIPE: tts-ring bytes= free= largest=`, `PIPE: play-feed ring= prime_ms= feed_wait_ms=
   feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
   (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts

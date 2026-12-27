@@ -779,49 +779,77 @@ static void test_tts_stream_raw_input_is_not_rewritten(void)
     ykv_llm_test_wipe(&config);
 }
 
-/* Two sentences are two provider requests. If the second piece fails after the
- * first piece's PCM was already sent, the function must keep the started
- * stream: the response still ends with the first piece's audio and the panel's
- * partial-WAV path can play it (never a bare transport failure). */
-static void test_tts_stream_keeps_started_stream_on_later_failure(void)
+/* A read failure after some PCM was already sent must keep the started
+ * stream: the function reports the failure to its caller, which ends the
+ * chunked response cleanly (portal) and the already-delivered PCM stays
+ * intact and playable (never a bare transport failure). */
+static void test_tts_stream_keeps_started_stream_on_midstream_failure(void)
 {
     ykv_llm_test_config_t config;
     make_tts_config(&config);
-    static uint8_t first[44U + TTS_FIXTURE_PCM];
-    (void)make_tts_wav(first, sizeof(first), 0x33U);
-    s_client.piece_count = 3U;
-    s_client.piece_bodies[0] = (const char *)first;
-    s_client.piece_lengths[0] = sizeof(first);
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    (void)make_tts_wav(wav, sizeof(wav), 0x33U);
+    s_client.piece_count = 1U;
+    s_client.piece_bodies[0] = (const char *)wav;
+    s_client.piece_lengths[0] = sizeof(wav);
     s_client.piece_status[0] = 200;
-    s_client.piece_bodies[1] = "";
-    s_client.piece_status[1] = 500;
-    s_client.piece_bodies[2] = "";
-    s_client.piece_status[2] = 500; /* the retry of piece two fails too */
+    /* Header (44 bytes) succeeds, then the first PCM read returns 4 bytes and
+     * the next read fails mid-body. */
+    s_client.piece_fail_read_after[0] = 48;
     tts_sink_t sink;
     memset(&sink, 0, sizeof(sink));
     int status = 0;
-    /* Two pieces: the first ~110-char sentence, then a second one after a
-     * 180-character window that has no sentence end. */
     char input[512];
     (void)snprintf(input, sizeof(input), "%s %s",
                    "Birinci cumle burada uzun uzun anlatilir ve acikca bitirilir.",
-                   "Ikinci cumlede saglayici bir hata dondurur ve bunu goruntulemek "
-                   "icin metin yuz seksen karakteri asar; ikinci parcayi devam "
-                   "ettirmek icin cumleye nokta koymadan uzun bir kuyruk eklenir "
-                   "ve bu kuyruk parcanin sinirini gecene kadar devam eder durur.");
+                   "Ikinci cumle ayni tek saglayici isteginde gonderilir ve "
+                   "metnin tamami tek parca olarak akar.");
 
     const esp_err_t result = ykv_tts_test_stream(
         &config, true, input, &status,
         sink_start, sink_write, &sink);
 
-    /* The started stream keeps the first piece and reports the later failure
-     * to its caller, which ends the chunked response cleanly (portal). The
-     * already-delivered PCM stays intact and playable. */
     TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
     TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
-    TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_EQUAL_UINT(44U + 4U, sink.bytes);
     TEST_ASSERT_EQUAL_UINT8(0x33U, sink.first[44]);
-    TEST_ASSERT_EQUAL_INT(500, status);
+    TEST_ASSERT_EQUAL_INT(200, status);
+}
+
+/* The whole answer must go to the provider in ONE request: sentence pieces
+ * caused per-boundary provider waits and audible playback gaps. */
+static void test_tts_stream_sends_whole_answer_in_one_request(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    const size_t wav_length = make_tts_wav(wav, sizeof(wav), 0x37U);
+    s_client.response = (const char *)wav;
+    s_client.response_length = wav_length;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+    const char *input =
+        "Birinci cumle burada uzun uzun anlatilir ve acikca bitirilir. "
+        "Ikinci cumle de ayni istekte gonderilir; metin parcalara bolunmez "
+        "ve saglayici tum konusmayi tek bir akis olarak uretir. "
+        "Ucuncu cumle ozellikle uzun bir kuyrukla devam eder ve parca "
+        "siniri olusturmamasi gerektigini dogrular.";
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, input, &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + TTS_FIXTURE_PCM, sink.bytes);
+    TEST_ASSERT_EQUAL_UINT(0U, s_client.piece_index);
+    TEST_ASSERT_NOT_NULL(strstr((const char *)s_client.body,
+                                "\"input\":\"Birinci cumle burada uzun uzun "
+                                "anlatilir ve acikca bitirilir. Ikinci cumle"));
+    TEST_ASSERT_NOT_NULL(strstr((const char *)s_client.body,
+                                "siniri olusturmamasi gerektigini dogrular.\""));
 }
 
 /* A failure of the first piece (before any byte reached the client) is a
@@ -1067,7 +1095,8 @@ int main(void)
     RUN_TEST(test_stt_extra_form_field_in_body);
     RUN_TEST(test_tts_stream_single_piece);
     RUN_TEST(test_tts_stream_raw_input_is_not_rewritten);
-    RUN_TEST(test_tts_stream_keeps_started_stream_on_later_failure);
+    RUN_TEST(test_tts_stream_keeps_started_stream_on_midstream_failure);
+    RUN_TEST(test_tts_stream_sends_whole_answer_in_one_request);
     RUN_TEST(test_tts_stream_first_piece_failure_is_reported);
     RUN_TEST(test_tts_stream_retries_piece_once);
     return UNITY_END();

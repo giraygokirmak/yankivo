@@ -3005,10 +3005,19 @@ static void tts_play_decode_task(void *argument)
  * ring absorbs network/socket stalls so the TX DMA is not starved, and the
  * start/finish pair runs in this one task, preserving audio_playback_* lock
  * ownership. */
-#define PIPELINE_TTS_PREFERRED_RING_BYTES 98304U
-#define PIPELINE_TTS_MIN_RING_BYTES 16384U
 #define PIPELINE_TTS_RX_CHUNK 4096U
 #define PIPELINE_TTS_TASK_STACK 5120U
+/* The playback ring is a chain of independent 4 KiB blocks instead of one
+ * contiguous stream buffer. After STT/LLM/TLS the largest free block can drop
+ * to ~40 KiB even though free heap is ~78 KiB; a contiguous xStreamBuffer then
+ * fell back to 32 KiB (~0.7 s of 16 kHz PCM) and a 0.5-0.7 s provider pause
+ * drained it and cut the answer. Allocating the same capacity as small blocks
+ * restores the ~52-96 KiB jitter cushion (~1.2-2.2 s) regardless of heap
+ * fragmentation, while leaving a heap reserve for the decode task and TLS. */
+#define PIPELINE_TTS_RING_BLOCK_BYTES 4096U
+#define PIPELINE_TTS_RING_MAX_BLOCKS 24U
+#define PIPELINE_TTS_RING_MIN_BLOCKS 4U
+#define PIPELINE_TTS_HEAP_RESERVE_BYTES 24576U
 /* Real-time answer decode/playback pacing. A 10 ms I2S block is only ~1330 us
  * at 48 kHz stereo; the TX pointer queue holds three 10 ms descriptors (30 ms)
  * beyond the active one. If this task is preempted for more than ~30 ms the
@@ -3031,7 +3040,147 @@ typedef struct {
 } pipeline_playback_t;
 
 typedef struct {
-    StreamBufferHandle_t ring;
+    uint8_t *blocks[PIPELINE_TTS_RING_MAX_BLOCKS];
+    size_t block_count;
+    size_t capacity;
+    size_t used;
+    size_t head_block;
+    size_t head_used;
+    size_t tail_block;
+    size_t tail_used;
+    SemaphoreHandle_t lock;
+} pipeline_ring_t;
+
+static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
+{
+    memset(ring, 0, sizeof(*ring));
+    ring->lock = xSemaphoreCreateMutex();
+    if (ring->lock == NULL) return false;
+    const size_t free_bytes = heap_caps_get_free_size(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (free_bytes <= reserve) {
+        vSemaphoreDelete(ring->lock);
+        ring->lock = NULL;
+        return false;
+    }
+    size_t blocks = (free_bytes - reserve) / PIPELINE_TTS_RING_BLOCK_BYTES;
+    if (blocks > PIPELINE_TTS_RING_MAX_BLOCKS) {
+        blocks = PIPELINE_TTS_RING_MAX_BLOCKS;
+    }
+    if (blocks < PIPELINE_TTS_RING_MIN_BLOCKS) {
+        blocks = PIPELINE_TTS_RING_MIN_BLOCKS;
+    }
+    while (ring->block_count < blocks) {
+        uint8_t *block = (uint8_t *)malloc(PIPELINE_TTS_RING_BLOCK_BYTES);
+        if (block == NULL) break;
+        ring->blocks[ring->block_count++] = block;
+    }
+    if (ring->block_count < PIPELINE_TTS_RING_MIN_BLOCKS) {
+        for (size_t i = 0U; i < ring->block_count; ++i) {
+            free(ring->blocks[i]);
+            ring->blocks[i] = NULL;
+        }
+        ring->block_count = 0U;
+        vSemaphoreDelete(ring->lock);
+        ring->lock = NULL;
+        return false;
+    }
+    ring->capacity = ring->block_count * PIPELINE_TTS_RING_BLOCK_BYTES;
+    return true;
+}
+
+static void pipeline_ring_deinit(pipeline_ring_t *ring)
+{
+    for (size_t i = 0U; i < ring->block_count; ++i) {
+        free(ring->blocks[i]);
+        ring->blocks[i] = NULL;
+    }
+    if (ring->lock != NULL) vSemaphoreDelete(ring->lock);
+    memset(ring, 0, sizeof(*ring));
+}
+
+static size_t pipeline_ring_available(pipeline_ring_t *ring)
+{
+    if (ring->lock == NULL) return 0U;
+    (void)xSemaphoreTake(ring->lock, portMAX_DELAY);
+    const size_t used = ring->used;
+    (void)xSemaphoreGive(ring->lock);
+    return used;
+}
+
+static size_t pipeline_ring_send(pipeline_ring_t *ring, const uint8_t *data,
+                                 size_t length, uint32_t timeout_ms)
+{
+    size_t sent = 0U;
+    const int64_t started = esp_timer_get_time();
+    while (sent < length) {
+        (void)xSemaphoreTake(ring->lock, portMAX_DELAY);
+        const size_t space = ring->capacity - ring->used;
+        size_t take = 0U;
+        if (space > 0U) {
+            take = length - sent;
+            if (take > space) take = space;
+            const size_t tail_left =
+                PIPELINE_TTS_RING_BLOCK_BYTES - ring->tail_used;
+            if (take > tail_left) take = tail_left;
+            memcpy(ring->blocks[ring->tail_block] + ring->tail_used,
+                   data + sent, take);
+            ring->tail_used += take;
+            if (ring->tail_used == PIPELINE_TTS_RING_BLOCK_BYTES) {
+                ring->tail_used = 0U;
+                ++ring->tail_block;
+                if (ring->tail_block == ring->block_count) {
+                    ring->tail_block = 0U;
+                }
+            }
+            ring->used += take;
+            sent += take;
+        }
+        (void)xSemaphoreGive(ring->lock);
+        if (take != 0U) continue;
+        const int64_t elapsed = (esp_timer_get_time() - started) / 1000;
+        if (elapsed >= (int64_t)timeout_ms) break;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return sent;
+}
+
+static size_t pipeline_ring_receive(pipeline_ring_t *ring, uint8_t *data,
+                                    size_t capacity, uint32_t timeout_ms)
+{
+    const int64_t started = esp_timer_get_time();
+    for (;;) {
+        (void)xSemaphoreTake(ring->lock, portMAX_DELAY);
+        if (ring->used > 0U) {
+            size_t take = capacity;
+            if (take > ring->used) take = ring->used;
+            const size_t head_left =
+                PIPELINE_TTS_RING_BLOCK_BYTES - ring->head_used;
+            if (take > head_left) take = head_left;
+            memcpy(data, ring->blocks[ring->head_block] + ring->head_used,
+                   take);
+            ring->head_used += take;
+            if (ring->head_used == PIPELINE_TTS_RING_BLOCK_BYTES) {
+                ring->head_used = 0U;
+                ++ring->head_block;
+                if (ring->head_block == ring->block_count) {
+                    ring->head_block = 0U;
+                }
+            }
+            ring->used -= take;
+            (void)xSemaphoreGive(ring->lock);
+            return take;
+        }
+        (void)xSemaphoreGive(ring->lock);
+        if (timeout_ms == 0U) return 0U;
+        const int64_t elapsed = (esp_timer_get_time() - started) / 1000;
+        if (elapsed >= (int64_t)timeout_ms) return 0U;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+typedef struct {
+    pipeline_ring_t ring;
     size_t ring_capacity;
     SemaphoreHandle_t done;
     ykv_wav_stream_t stream;
@@ -3083,7 +3232,7 @@ static void pipeline_play_task(void *argument)
     if (prime < PIPELINE_TTS_RX_CHUNK) prime = PIPELINE_TTS_RX_CHUNK;
     if (prime > ctx->ring_capacity) prime = ctx->ring_capacity;
     while (!ctx->stop && !ctx->eof &&
-           xStreamBufferBytesAvailable(ctx->ring) < prime) {
+           pipeline_ring_available(&ctx->ring) < prime) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
     ctx->prime_ms = (esp_timer_get_time() - prime_started) / 1000;
@@ -3096,15 +3245,14 @@ static void pipeline_play_task(void *argument)
          * final flush write then overlaps an idle pointer eviction and is
          * miscounted as an active-write overrun (and it delays teardown by up
          * to 50 ms). */
-        if (ctx->eof && xStreamBufferBytesAvailable(ctx->ring) == 0U) break;
-        size_t got = xStreamBufferReceive(ctx->ring, raw, sizeof(raw), 0);
+        if (ctx->eof && pipeline_ring_available(&ctx->ring) == 0U) break;
+        size_t got = pipeline_ring_receive(&ctx->ring, raw, sizeof(raw), 0U);
         if (got == 0U) {
             if (ctx->eof) break;
             const int64_t wait_started = esp_timer_get_time();
             /* Short slices so an eof raised by the feeder ends the wait
              * promptly instead of leaving the TX queue idle for 50 ms. */
-            got = xStreamBufferReceive(ctx->ring, raw, sizeof(raw),
-                                       pdMS_TO_TICKS(5));
+            got = pipeline_ring_receive(&ctx->ring, raw, sizeof(raw), 5U);
             if (got == 0U) {
                 if (!waiting) {
                     waiting = true;
@@ -3149,59 +3297,37 @@ static esp_err_t pipeline_tts_start(void *opaque)
         return ESP_FAIL;
     }
     /* The playback ring is the provider/TLS stall cushion: at 48 kHz output a
-     * 16 kHz 16-bit source streams at 32 kB/s, while the provider can stall a
-     * Wi-Fi/TLS sentence chunk for several hundred ms (peak stalls ~700 ms
-     * were measured). Choose the largest ring the current heap allows and
-     * retry the next smaller step if the stream-buffer allocation or the
-     * real-time decode task stack cannot be created; the previous fixed
-     * 8 KiB reserve forced a 32 KiB ring whenever the largest free block was
-     * 40 KiB, leaving only ~0.75 s and stuttering late answers. */
-    const size_t largest = heap_caps_get_largest_free_block(
-        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    static const size_t ring_sizes[] = {
-        PIPELINE_TTS_PREFERRED_RING_BYTES, 81920U, 65536U, 49152U, 40960U,
-        32768U, 24576U, 16384U
-    };
+     * 16 kHz 16-bit source streams at 32 kB/s (44.1 kB/s for a 22.05 kHz WAV),
+     * while the provider can pause for several hundred ms at stream start or
+     * during a Wi-Fi retransmit. Build the ring from independent 4 KiB blocks
+     * so a fragmented largest free block cannot shrink the cushion. */
     ctx->ring_capacity = 0U;
-    for (size_t i = 0U; i < sizeof(ring_sizes) / sizeof(ring_sizes[0]); ++i) {
-        if (ring_sizes[i] < PIPELINE_TTS_MIN_RING_BYTES ||
-            ring_sizes[i] > largest) {
-            continue;
-        }
-        StreamBufferHandle_t ring = xStreamBufferCreate(ring_sizes[i], 1U);
-        if (ring == NULL) continue;
-        SemaphoreHandle_t done = xSemaphoreCreateBinary();
-        if (done == NULL) {
-            vStreamBufferDelete(ring);
-            continue;
-        }
-        /* Publish the ring/handles before creating the priority-19 task: it
-         * preempts this task immediately and reads ctx->ring/ring_capacity. */
-        ctx->ring = ring;
-        ctx->done = done;
-        ctx->ring_capacity = ring_sizes[i];
-        /* Real-time pacer: preempts the network task while decoded PCM is
-         * ready, then blocks in the I2S write. It runs on the application core
-         * at a priority above the network/lwIP tasks so TX DMA cannot be
-         * starved by a Wi-Fi receive burst; it blocks in i2s_channel_write most
-         * of the time and yields to lower-priority work whenever the ring is
-         * empty. */
-        if (xTaskCreatePinnedToCore(pipeline_play_task, "ykv_pipeplay",
-                                    PIPELINE_TTS_TASK_STACK, ctx,
-                                    PIPELINE_TTS_TASK_PRIO,
-                                    NULL, PIPELINE_TTS_TASK_CORE) != pdPASS) {
-            ctx->ring = NULL;
-            ctx->done = NULL;
-            ctx->ring_capacity = 0U;
-            vStreamBufferDelete(ring);
-            vSemaphoreDelete(done);
-            continue;
-        }
-        break;
+    if (!pipeline_ring_init(&ctx->ring, PIPELINE_TTS_HEAP_RESERVE_BYTES)) {
+        return ESP_ERR_NO_MEM;
     }
-    if (ctx->ring == NULL || ctx->done == NULL) {
-        ctx->ring = NULL;
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
+    if (done == NULL) {
+        pipeline_ring_deinit(&ctx->ring);
+        return ESP_ERR_NO_MEM;
+    }
+    /* Publish the ring/handles before creating the priority-19 task: it
+     * preempts this task immediately and reads ctx->ring/ring_capacity. */
+    ctx->done = done;
+    ctx->ring_capacity = ctx->ring.capacity;
+    /* Real-time pacer: preempts the network task while decoded PCM is
+     * ready, then blocks in the I2S write. It runs on the application core
+     * at a priority above the network/lwIP tasks so TX DMA cannot be
+     * starved by a Wi-Fi receive burst; it blocks in i2s_channel_write most
+     * of the time and yields to lower-priority work whenever the ring is
+     * empty. */
+    if (xTaskCreatePinnedToCore(pipeline_play_task, "ykv_pipeplay",
+                                PIPELINE_TTS_TASK_STACK, ctx,
+                                PIPELINE_TTS_TASK_PRIO,
+                                NULL, PIPELINE_TTS_TASK_CORE) != pdPASS) {
         ctx->done = NULL;
+        ctx->ring_capacity = 0U;
+        vSemaphoreDelete(done);
+        pipeline_ring_deinit(&ctx->ring);
         return ESP_ERR_NO_MEM;
     }
     uart_bridge_logf("PIPE: tts-ring bytes=%u free=%lu largest=%lu",
@@ -3218,7 +3344,9 @@ static esp_err_t pipeline_stream_write(void *opaque, const uint8_t *data,
                                        size_t length)
 {
     pipeline_play_ctx_t *ctx = (pipeline_play_ctx_t *)opaque;
-    if (ctx->ring == NULL) return ESP_ERR_INVALID_STATE;
+    if (ctx->ring.block_count == 0U || ctx->ring.lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (ctx->failed || ctx->playback.error != ESP_OK || ctx->stop) {
         return ESP_FAIL;
     }
@@ -3227,8 +3355,8 @@ static esp_err_t pipeline_stream_write(void *opaque, const uint8_t *data,
         if (ctx->failed || ctx->stop) return ESP_FAIL;
         const size_t ask = length - sent;
         const int64_t blocked_started = esp_timer_get_time();
-        const size_t pushed = xStreamBufferSend(ctx->ring, data + sent, ask,
-                                                pdMS_TO_TICKS(50));
+        const size_t pushed = pipeline_ring_send(&ctx->ring, data + sent, ask,
+                                                 50U);
         if (pushed < ask) {
             const int64_t blocked = (esp_timer_get_time() - blocked_started) / 1000;
             ctx->feed_block_ms += blocked;
@@ -3247,7 +3375,7 @@ static void pipeline_tts_finish(pipeline_play_ctx_t *ctx, esp_err_t *finish_erro
     *finish_error = ESP_OK;
     *failed = false;
     *samples = 0U;
-    if (ctx->ring == NULL) {
+    if (ctx->ring.block_count == 0U || ctx->ring.lock == NULL) {
         /* Start never created the task (allocation/task-create failure or a
          * provider failure before the WAV header); the caller maps `result`. */
         return;
@@ -3266,9 +3394,9 @@ static void pipeline_tts_finish(pipeline_play_ctx_t *ctx, esp_err_t *finish_erro
                      (unsigned long)ctx->feed_block_count);
     /* The task sets finished before giving done and never touches ctx after
      * that, so the ring/semaphore can be released now. */
-    vStreamBufferDelete(ctx->ring);
+    pipeline_ring_deinit(&ctx->ring);
     vSemaphoreDelete(ctx->done);
-    ctx->ring = NULL;
+    ctx->ring_capacity = 0U;
     ctx->done = NULL;
 }
 
