@@ -669,6 +669,44 @@ static void test_backup_strict_validation(void)
                                          &candidate, &error));
 }
 
+static void test_wifi_update_preserves_stage_and_complete(void)
+{
+    ykv_app_config_t current;
+    ykv_app_config_t candidate;
+    ykv_config_input_error_t error;
+    ykv_app_config_defaults(&current);
+    const char *body =
+        "{\"wifi\":{\"ssid\":\"unknown\",\"device_name\":\"yankivo\","
+        "\"password\":\"qwerty1234\"}}";
+    /* Staged first-setup appcfg: Wi-Fi-only update must save and remain
+     * complete=false with default service fields, matching POST /api/wifi. */
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_app_config_apply_wifi_json(&current, body, strlen(body),
+                                       &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("unknown", candidate.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("qwerty1234", candidate.network.password);
+    TEST_ASSERT_TRUE(ykv_app_config_wifi_ready(&candidate));
+    TEST_ASSERT_FALSE(ykv_app_config_complete(&candidate, NULL, 0U));
+    TEST_ASSERT_FALSE(candidate.complete);
+    TEST_ASSERT_EQUAL_STRING("", candidate.stt.base_url);
+    TEST_ASSERT_EQUAL_STRING("", candidate.llm.model_id);
+    TEST_ASSERT_EQUAL_STRING("", candidate.voice_id);
+
+    /* A complete appcfg updated through Wi-Fi-only API keeps services and
+     * secrets and remains complete. */
+    fill_complete(&current);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_app_config_apply_wifi_json(&current, body, strlen(body),
+                                       &candidate, &error));
+    TEST_ASSERT_EQUAL_STRING("unknown", candidate.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("qwerty1234", candidate.network.password);
+    TEST_ASSERT_TRUE(candidate.complete);
+    TEST_ASSERT_EQUAL_STRING("http://stt.local/v1", candidate.stt.base_url);
+    TEST_ASSERT_EQUAL_STRING("Bearer llm-canary-0002",
+                             candidate.llm.authorization_value);
+    TEST_ASSERT_EQUAL_STRING("alloy", candidate.voice_id);
+}
+
 static void test_stage_record_validity_and_attempt_marker(void)
 {
     ykv_app_config_t current;
@@ -733,6 +771,7 @@ int main(void)
     RUN_TEST(test_store_roundtrip_and_corruption);
     RUN_TEST(test_store_crc_known_vector);
     RUN_TEST(test_wifi_only_stage_json);
+    RUN_TEST(test_wifi_update_preserves_stage_and_complete);
     RUN_TEST(test_backup_json_plaintext_and_roundtrip);
     RUN_TEST(test_backup_wifi_only_stage_and_partial_rejection);
     RUN_TEST(test_backup_strict_validation);

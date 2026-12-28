@@ -1106,6 +1106,54 @@ made until those measurements exist.
    Neither is required, tested as an acceptance criterion, or claimed as protection. Secret
    readback prevention, bounded input handling and robustness remain in scope.
 
+## Wi-Fi-only staged save fix (2026-12-28)
+
+Reported (COM7, image `7befbd8-dirty` / v19): changing an existing Wi-Fi configuration by typing
+SSID `unknown` and password `qwerty1234` (or selecting it after `Ağları Tara`) failed with
+`Kaydedilmedi; önceki ayarlar korunuyor: config: incomplete`. Root cause: the device `appcfg` was
+still the Wi-Fi-only first-setup stage (`complete:false`, service fields default; real provider
+values lived only in `llmtest`/`ttstest`/`stttest`), while the portal set `fullMode=true` once
+`wifi_ready && connected` and posted the full form (empty services) to `POST /api/config`, which
+strictly rejects incomplete service groups.
+
+- Fix: `servicesReadyForAppcfg()` checks only `appcfg` service readiness (URLs, model IDs, voice,
+  and either a typed Authorization line or `headers_configured`); test-record values/checkboxes
+  do not count. Main `#save` uses `/api/config` only when `fullMode && (appcfg.complete ||
+  servicesReadyForAppcfg())`; otherwise it posts `{wifi}` to `/api/wifi`. The backend contracts are
+  unchanged: `POST /api/wifi` remains the strict Wi-Fi-only merge (saves staged or complete,
+  retains empty password, `null` clears) and `POST /api/config` still requires a complete
+  schema-4 record. Staged Wi-Fi-only saves report `Wi‑Fi kaydedildi` and the pending service
+  completion; a full completion save clears the Authorization inputs as before.
+- Host: `test_portal_config` adds `test_wifi_update_preserves_stage_and_complete` (staged
+  `unknown`/`qwerty1234` save stays `complete=false` with default service fields; complete appcfg
+  Wi-Fi-only update keeps services/secrets and `complete=true`); `test_provisioning` asserts the
+  portal routes staged Wi-Fi-only saves to `/api/wifi` and retains the full-completion route.
+  Host `ctest` 11/11 PASS (unsanitized MinGW GCC 16.2.0); `design_audio_dsp.py --check` PASS.
+- Build/flash: fresh ESP-IDF v5.4.1 `-Werror` image `yankivo.bin` 979712 B, SHA-256
+  `CB3B4A4870F1919C8F108CEF5C9FA70E153CB9AE333873BCA6F5AAB55EE68140`, flashed over COM7
+  (`flash-v19.log`); diagnostics `portal_asset_bytes:14281`, embedded portal matches source
+  (`SHA-256 bcc9e87f773ad8555764741c2bf918d4edff7b68dcd7003cb65736c164266666`).
+- Live physical evidence (COM7 + headless Chrome CDP on the device portal, `http://192.168.2.116`):
+  staged `complete:false` portal with pre-filled test-record values and empty Authorization
+  fields is `servicesReady:false`; typing `unknown`/`qwerty1234` posts only
+  `{"wifi":{"ssid":"unknown",...,"password":"qwerty1234"}}` to `/api/wifi` and reports
+  `Wi‑Fi kaydedildi, nesil 5`; selecting a scanned secure network likewise posts only `{wifi}`
+  to `/api/wifi`; filling all service fields and Authorization switches to `/api/config` with
+  `{wifi,stt,llm,tts}`; a complete appcfg keeps `/api/config` even with cleared inputs. Physical
+  `POST /api/wifi` with `unknown`/`qwerty1234` returned `200 {"saved":true,"generation":5,
+  "wifi_ready":true,"complete":false}`; boot logged `Unverified Wi-Fi configuration; APSTA
+  validation starts`, `Setup AP ready`, `config generation: 5`, `STA down reason=201
+  (ap_not_found, join); retry scheduled, AP kept open` (network `unknown` was not present for the
+  device at that moment, join did not succeed). After the failed `unknown` join, the operator connected to `yankivo-setup`,
+  saved the original `corpse` credentials through the fixed portal Wi-Fi-only path and confirmed
+  the device joined `corpse`; device is `generation:6`, `sta_connected:true`, `ap_active:false`,
+  `last_error:""`, `ssid:"corpse"`, `complete:false`; service test records were retained.
+- Limits: `unknown` join success was not observed on the device because the AP was unavailable at
+  that moment; the operator connected to `yankivo-setup`, saved `corpse` through the fixed portal
+  and confirmed the device joined `corpse`. Full-service appcfg completion after the fix was
+  browser-intercepted only, not physically published; no secret or password value is recorded in
+  this repository.
+
 ## 18. Reporting and exit review
 
 A gate review indexes exact artifacts by requirement and test ID. Each requirement must show one

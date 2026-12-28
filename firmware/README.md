@@ -21,7 +21,9 @@ files or Git history.
 
 - Boot stages: no valid Wi-Fi configuration opens the open `yankivo-setup` AP and portal; a
   Wi-Fi-ready configuration whose `appcfg` generation is unverified starts APSTA validation (the AP
-  remains open during the STA join); a verified configuration boots STA-only.
+  remains open during the STA join); a verified configuration boots STA-only. A service-only save
+  on a staged record keeps `complete:false` and is still re-validated in APSTA on the next boot;
+  a staged Wi-Fi-only change follows the same APSTA validation as first setup.
 - `appcfg` is schema 4. Older or unknown schemas never load and are never migrated; the first
   authorized provisioning save replaces an incompatible `appcfg` namespace with a fresh schema-4
   generation 1. Corrupt current-schema records fail closed rather than being overwritten.
@@ -57,10 +59,17 @@ script. `firmware/main/CMakeLists.txt` gzip-compresses `portal.html` at configur
 partition. Re-run CMake configure after HTML edits; keep the source readable and editable.
 
 The main `#settings` form is `novalidate` and no portal input/select/checkbox carries `required`;
-browser mandatory warnings are not used. The main `#save` writes the complete schema-4 `appcfg`
-product configuration used by STT → LLM → TTS and `turn.c`. Panel save buttons write only the
-separate test records `llmtest`, `ttstest` and `stttest`; they do not update `appcfg`. Portal
-backup/restore is plaintext JSON and can contain service secrets.
+browser mandatory warnings are not used. Panel save buttons write only the separate test records
+`llmtest`, `ttstest` and `stttest`; they do not update `appcfg`. The main `#save` sends the
+complete schema-4 `appcfg` product configuration (`POST /api/config`) only when `appcfg` is
+already complete or every service URL/model/voice and Authorization value is ready (open
+network may omit a password). Otherwise, including a staged Wi-Fi-only record
+(`wifi_ready:true`, `complete:false`) after STA verification where the service fields are only
+prefilled from test records, it sends just `{wifi}` to `POST /api/wifi` so changing Wi-Fi or
+selecting a scanned network saves without requiring service completion. A Wi-Fi-only update
+keeps service fields/secrets (default when staged) and reports `complete:false`/`true`
+accordingly; the portal reports the staged Wi-Fi-only save and asks for service settings after
+the join. Portal backup/restore is plaintext JSON and can contain service secrets.
 
 Service settings live inside their own test panels: STT fields (`surl`/`smodel`/`sauth`/
 `slang`/`stimeout`/`smax`) in `#stt-test`, LLM fields (`lurl`/`lmodel`/`lauth`/`ltimeout`) in

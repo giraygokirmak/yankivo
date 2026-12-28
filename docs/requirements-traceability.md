@@ -1219,3 +1219,49 @@ playback increment".
   sentence. Limits: mock LLM (not OpenClaw) supplied the answer text; the computer microphone
   cannot judge speech intelligibility or audible-vs-spoken gap; no calibrated acoustic
   acceptance is claimed.
+
+## Increment 2026-12-28: Wi-Fi-only save on a staged schema-4 appcfg
+
+Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
+`CB3B4A4870F1919C8F108CEF5C9FA70E153CB9AE333873BCA6F5AAB55EE68140` (ESP-IDF v5.4.1
+`-Werror` fresh build, host `ctest` 11/11 PASS, flashed over COM7). Software/device evidence only.
+
+- **Reported bug:** changing Wi-Fi to SSID `unknown` / password `qwerty1234` (typed or selected
+  from `/api/wifi/scan`) failed with `Kaydedilmedi; önceki ayarlar korunuyor: config: incomplete`.
+  Device state was a staged first-setup `appcfg` (`wifi_ready:true`, `complete:false`, empty
+  services) while test records `llmtest`/`ttstest`/`stttest` held the provider values. The portal
+  enabled service panels on `wifi_ready&&connected` and posted the full form to `POST /api/config`,
+  which correctly requires complete schema-4 service groups and returned `incomplete`/`config`.
+- **Fix (portal only):** `servicesReadyForAppcfg()` requires non-empty appcfg STT/LLM/TTS URLs,
+  model IDs, voice and Authorization (typed line or `headers_configured`); `fullSave` is true only
+  for `fullMode && (appcfg.complete || servicesReadyForAppcfg())`. Otherwise the main `#save`
+  posts only `{wifi}` to `POST /api/wifi`. Staged saves report `Wi‑Fi kaydedildi` and ask for
+  service completion; full saves still clear Authorization inputs. Backend schema-4 semantics are
+  unchanged: `/api/wifi` merges strictly Wi-Fi over current config (staged or complete, empty
+  password retains, `null` clears), `/api/config` still requires completeness, and
+  `ykv_app_config_complete()` still gates turns.
+- **Host coverage:** `test_wifi_update_preserves_stage_and_complete` verifies staged
+  `unknown`/`qwerty1234` save keeps `complete=false` and default service fields, while a complete
+  appcfg save keeps services/secrets and `complete=true`; `test_provisioning` asserts the new
+  portal routing and absence of the old `fullMode`-only fetch. Host `ctest` 11/11 PASS
+  (`-Wall -Wextra -Wpedantic -Werror`, unsanitized MinGW GCC 16.2.0); `design_audio_dsp.py
+  --check` PASS.
+- **Physical/browser evidence:** COM7 flash and boot on v19 (`portal_asset_bytes:14281`, embedded
+  portal SHA-256 `bcc9e87f773ad8555764741c2bf918d4edff7b68dcd7003cb65736c164266666` matching
+  source). Headless Chrome CDP against the live portal confirmed staged manual entry and
+  scan-list selection both POST only `{wifi}` to `/api/wifi` with `unknown`/`qwerty1234` in the
+  captured request and show `Wi‑Fi kaydedildi, nesil 5`; complete service input posts
+  `{wifi,stt,llm,tts}` to `/api/config`; a complete appcfg keeps `/api/config`. Physical
+  `POST /api/wifi` returned `200 {"saved":true,"generation":5,"wifi_ready":true,"complete":false}`;
+  boot logged `Unverified Wi-Fi configuration; APSTA validation starts`, `Setup AP ready`,
+  `config generation: 5`, then `STA down reason=201 (ap_not_found, join); retry scheduled, AP kept
+  open`. After that failed join the device stayed on the setup AP; it was returned to `corpse`
+  through the Wi-Fi-only path and the device is `generation:6`, `sta_connected:true`,
+  `ap_active:false`, `last_error:""`, `ssid:"corpse"`, `complete:false`;
+  `llmtest`/`ttstest`/`stttest` records remained intact.
+  After the failed `unknown` join, the operator connected to `yankivo-setup`, saved the original
+  `corpse` credentials through the fixed portal Wi-Fi-only path and confirmed the device joined
+  `corpse`.
+- **Limits:** `unknown` join success was not observed during the automated run (network absent
+  from device scan at that time); full-service appcfg completion was browser-intercepted, not
+  physically published. No password or token is recorded.

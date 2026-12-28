@@ -531,6 +531,28 @@ static void test_portal_html_has_no_external_assets(void)
      * service form must still become available so STT/LLM/TTS can be filled. */
     TEST_ASSERT_NOT_NULL(strstr(html, "setServices(Boolean(c.wifi_ready&&connected));"));
     TEST_ASSERT_NULL(strstr(html, "setServices(Boolean(c.complete&&connected))"));
+    /* A staged Wi-Fi-only appcfg (wifi_ready=true, complete=false) exposes the
+     * service panels after STA verification, but the main save must still use
+     * POST /api/wifi unless every appcfg service field is ready. Otherwise
+     * changing only Wi-Fi sends empty services to /api/config and fails with
+     * "config: incomplete". Test-record values/checkboxes are not appcfg
+     * readiness. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "function servicesReadyForAppcfg(){"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "const fullSave=fullMode&&(Boolean(appConfig&&appConfig.complete)||servicesReadyForAppcfg());"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "const r=await fetch(fullSave?'/api/config':'/api/wifi',"
+        "{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"));
+    TEST_ASSERT_NULL(strstr(html,
+        "const r=await fetch(fullMode?'/api/config':'/api/wifi',"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "auth('sauth',appConfig.stt&&appConfig.stt.headers_configured)&&"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "auth('lauth',appConfig.llm&&appConfig.llm.headers_configured)&&"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "auth('tauth',appConfig.tts&&appConfig.tts.headers_configured);"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "const stagedWifiOnly=!fullSave&&fullMode&&appConfig&&!appConfig.complete;"));
     const char *stt_id = strstr(html, "id=\"stt-test\"");
     TEST_ASSERT_NOT_NULL(stt_id);
     const char *stt_test = strstr(html, "<fieldset id=\"stt-test\" hidden disabled><legend>STT test paneli");

@@ -53,7 +53,10 @@ no new turn starts while the link/time prerequisites or audio ownership rules bl
 Accepted local-portal authentication/CSRF and physical flash-read limitations do not permit secret
 exposure in logs or reports. HTTPS upstreams use certificate-validated ESP-IDF clients. Explicitly
 configured plain-HTTP development/LAN service URLs are supported without silently downgrading an
-HTTPS URL.
+HTTPS URL. The main portal save writes the complete `appcfg` through `POST /api/config` only when
+the record is already complete or all STT/LLM/TTS appcfg fields are ready; on a staged
+Wi-Fi-only record (`complete:false`) an edit limited to Wi-Fi/device fields is saved through
+`POST /api/wifi` with just `{wifi}`, preserving service defaults and the staged completeness.
 
 ## Audio, wake and control
 

@@ -137,6 +137,17 @@ function setServices(enabled){
  $('save').textContent=enabled?'Doğrula, kaydet ve yeniden başlat':'Wi‑Fi’yi doğrula, kaydet ve yeniden başlat';
  fullMode=enabled;
 }
+function servicesReadyForAppcfg(){
+ if(!appConfig)return false;
+ const auth=(id,configured)=>$(id).value.trim()!==''||Boolean(configured);
+ return $('surl').value.trim()!==''&&$('smodel').value.trim()!==''&&
+  auth('sauth',appConfig.stt&&appConfig.stt.headers_configured)&&
+  $('lurl').value.trim()!==''&&$('lmodel').value.trim()!==''&&
+  auth('lauth',appConfig.llm&&appConfig.llm.headers_configured)&&
+  $('turl').value.trim()!==''&&$('tmodel').value.trim()!==''&&
+  $('voice').value.trim()!==''&&
+  auth('tauth',appConfig.tts&&appConfig.tts.headers_configured);
+}
 function renderDiagnostics(d){
  $('d-fw').textContent=text(d.firmware_version||'—');
  $('d-sta').textContent=d.sta_connected?'Bağlı':'Bağlı değil';
@@ -211,8 +222,9 @@ $('scan-list').addEventListener('change',()=>{
 $('settings').addEventListener('submit',async event=>{event.preventDefault();
  const wifi={ssid:$('ssid').value,device_name:$('device').value,password:$('open').checked?null:$('password').value};
  try{
+  const fullSave=fullMode&&(Boolean(appConfig&&appConfig.complete)||servicesReadyForAppcfg());
   let body;
-  if(fullMode){
+  if(fullSave){
    body={wifi,
    stt:{base_url:$('surl').value,model_id:$('smodel').value,authorization_header:$('sauth').value,language:$('slang').value,timeout_s:Number($('stimeout').value),max_upload_bytes:Number($('smax').value)},
    llm:{base_url:$('lurl').value,model_id:$('lmodel').value,authorization_header:$('lauth').value,timeout_s:Number($('ltimeout').value)},
@@ -220,10 +232,11 @@ $('settings').addEventListener('submit',async event=>{event.preventDefault();
   }else{
    body={wifi};
   }
-  const r=await fetch(fullMode?'/api/config':'/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const r=await fetch(fullSave?'/api/config':'/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const response=await r.json();if(!r.ok)throw Error(response.field?response.field+': '+response.error:response.error||'HTTP '+r.status);
   $('password').value='';for(const id of ['sauth','lauth','tauth'])$(id).value='';
-  report('Kaydedildi, nesil '+response.generation+'. Cihaz yeniden başlatılıyor; Wi‑Fi katılımı doğrulanacak, başarısız olursa kurulum AP açık kalacak.');
+  const stagedWifiOnly=!fullSave&&fullMode&&appConfig&&!appConfig.complete;
+  report((stagedWifiOnly?'Wi‑Fi kaydedildi':'Kaydedildi')+', nesil '+response.generation+'. Cihaz yeniden başlatılıyor; Wi‑Fi katılımı doğrulanacak, başarısız olursa kurulum AP açık kalacak.'+(stagedWifiOnly?' Ürün ayarları (STT/LLM/TTS) henüz tamamlanmadı; Wi‑Fi doğrulandıktan sonra hizmet alanlarını doldurup kaydedin.':''));
  }catch(e){report('Kaydedilmedi; önceki ayarlar korunuyor: '+e.message,true)}});
 $('turn').addEventListener('click',async()=>{try{const r=await fetch('/api/turn',{method:'POST'});const v=await r.json();if(!r.ok)throw Error(v.error||'HTTP '+r.status);report('Tur kuyruğa alındı; yapılandırılmış STT/LLM/TTS sağlayıcıları kullanılacak.')}catch(e){report('Tur başlatılamadı: '+e.message,true)}});
 function headerRow(box,name,configured){
