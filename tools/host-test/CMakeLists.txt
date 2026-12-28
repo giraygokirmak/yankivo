@@ -98,10 +98,21 @@ target_compile_definitions(test_provisioning PRIVATE
     YKV_PORTAL_HTML="${YKV_PORTAL_HTML_PATH}"
 )
 ykv_test_options(test_provisioning)
+add_executable(test_ota_support
+    "${TEST_SOURCE_DIR}/test_ota_support.c"
+    "${FROZEN_FIRMWARE_DIR}/ota_support.c"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_ota_support PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${UNITY_DIR}"
+)
+ykv_test_options(test_ota_support)
 enable_testing()
 add_test(NAME audio_dsp COMMAND test_audio_dsp)
 add_test(NAME portal_config COMMAND test_portal_config)
 add_test(NAME provisioning COMMAND test_provisioning)
+add_test(NAME ota_support COMMAND test_ota_support)
 
 set(CJSON_SOURCE "" CACHE FILEPATH "cJSON implementation used only by protocol host tests")
 if(NOT CJSON_SOURCE)

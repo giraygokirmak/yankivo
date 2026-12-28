@@ -70,8 +70,9 @@ compensated. The legacy stereo host API remains a thin wrapper over the same loo
 equal-weight `/2^32` stereo average. Measurements are software evidence only; see
 [audio measurements](capture-dsp-measurements.md).
 
-The pre-trained ESP-SR WakeNet9s `wn9s_hijason` model is packaged with the firmware and confirms
-both model and phrase at runtime. The ESP32 has no PSRAM; the listener drives WakeNet directly
+The pre-trained ESP-SR WakeNet9s `wn9s_hijason` model is packed into `srmodels.bin` at build time
+and embedded in the application image (`.rodata`/DROM); `wake_init()` loads it with
+`srmodel_load()` and there is no model partition. It confirms both model and phrase at runtime. The ESP32 has no PSRAM; the listener drives WakeNet directly
 without the PSRAM-requiring AFE pipeline. It accumulates 10 ms capture blocks into the model's
 runtime chunks. Detection leads to the wake-only acknowledgement cue and then Voice HAT capture.
 The acknowledgement cue is played before the heap-aware STT ring is sized so the persistent RX
@@ -86,6 +87,20 @@ configuration and backup/restore. Continuous listening is suspended during playb
 Every request, timeout, cancellation and recovery operation preserves bounded storage and amplifier
 safety. MAX98357A enable is requested low during boot, faults, reconfiguration and unpowered reset.
 Only one approved 5 V/USB source is used; `SPKR_L-` must never be grounded.
+
+## Flash layout, NVS and OTA
+
+The 4 MB flash layout is a single 128 KiB `nvs` partition (`appcfg`, `testcfg`, Wi-Fi driver data),
+`otadata`, `phy_init`, two 1.875 MiB application slots (`ota_0` at `0x30000`, `ota_1` at
+`0x210000`) and no `factory`, `model` or `nvs_test` partition. Test-panel records live in the
+`testcfg` namespace of the shared NVS; factory reset clears `appcfg` and `testcfg` separately with
+`nvs_erase_all`. The selected WakeNet model is embedded in the application image, so firmware and
+wake model are versioned and updated together by `POST /api/ota` (raw `application/octet-stream`
+streamed in 4 KiB chunks to the passive slot). Bootloader rollback (`BOOTLOADER_APP_ROLLBACK_ENABLE`)
+keeps the previous slot valid until `main.c` confirms portal, turn/WakeNet and audio startup of a
+`pending_verify` image; a failed image rolls back. OTA never buffers the image in RAM and stops
+portal capture/turn/playback through the existing exclusive guard. Signed images/secure boot and
+portal authentication are out of scope for the accepted trusted-LAN threat model.
 
 ## Retained diagnostics versus current status
 

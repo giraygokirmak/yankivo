@@ -66,9 +66,9 @@ must not call `/models`. Response Content-Type must be JSON and `choices[0].mess
 nonempty string. Invalid JSON/shape/type, empty choices, tool replies, truncation and over-cap responses
 are rejected. Text paths have no fixed character cap: request buffers are sized dynamically from the
 heap budget, prompt/config POST bodies are limited to 24 KiB (`YKV_LLM_TEST_REQUEST_BODY_MAX`), one
-optional test record is limited to the 24 KiB NVS/JSON budget in the dedicated 64-page `nvs_test`
-partition (256 KiB, namespace `testcfg`; old `appcfg` test records are not migrated and factory reset
-erases the partition), and the mechanical response-body input
+optional test record is limited to the 24 KiB NVS/JSON budget in the shared 32-page `nvs`
+partition (128 KiB, namespace `testcfg`; old `appcfg` test records are not migrated and factory reset
+erases the `testcfg` namespace), and the mechanical response-body input
 cap is 16,384 bytes (`YKV_HTTP_RESPONSE_MAX`). These are design budget bounds, not memory
 measurements.
 
@@ -571,7 +571,7 @@ IDs in traceability are aliases, not a different H2b gate.
 | H2A-NVS-REBOOT-001 | Controlled reboot/power cycle after valid setup | Wi-Fi and supported setting persistence exactly; no portal needed for reconnect; sanitized counters/hashes only |
 | H2A-NO-FALLBACK-001 | Separately remove configured Wi-Fi, DNS/upstream reachability, auth/TLS trust, and reboot with valid config | Named runtime failure retries/reports; no provisioning AP; turn cannot start without STA; previous valid config retained |
 | H2A-ROAM-LOSS-001 | Ten-minute Wi-Fi outage with initial STA backoff plus roam/outage/recovery | Exponential backoff attempts; AP remains down; recovery timings/association/next operation recorded |
-| H2A-BOOT30-001 | Hold BOOT <30 s, around threshold and >=30 s; continue hold across deadline, then release | <30 s does nothing; >=30 s requests reset; reboot after release; both `appcfg` blobs/meta including Wi-Fi/provider/direct-LLM settings and secrets erased, and the whole `nvs_test` test-record partition erased via `nvs_flash_erase_partition`; AP starts; no provider revocation implied |
+| H2A-BOOT30-001 | Hold BOOT <30 s, around threshold and >=30 s; continue hold across deadline, then release | <30 s does nothing; >=30 s requests reset; reboot after release; both `appcfg` blobs/meta including Wi-Fi/provider/direct-LLM settings and secrets erased, and the `testcfg` test-record namespace erased via `nvs_erase_all` without touching `appcfg` or Wi-Fi NVS data; AP starts; no provider revocation implied |
 | H2A-NO-REVOKE-001 | After BOOT30, operator performs separate provider-side check with controlled credential | Device erasure is not provider revocation; no credential in evidence |
 | H2A-LED-001 | Exercise every required LED state and reset transition | Direct visual/video observation with serial/device timestamps, not serial alone as LED proof |
 
@@ -780,7 +780,7 @@ Verify:
   secret is forwarded. There is no fixed transcript character limit: buffers are sized dynamically
   from the actual content plus the JSON envelope (`ykv_json_llm_request_size`), and local requests
   that do not fit the heap allocation budget fail without truncation. System prompt persistence is
-  bounded only by the 24 KiB `llmtest` JSON/NVS budget (`nvs_test`/`testcfg`) and prompt/config POST bodies by 24 KiB. Preserve
+  bounded only by the 24 KiB `llmtest` JSON/NVS budget (`nvs`/`testcfg`) and prompt/config POST bodies by 24 KiB. Preserve
   ordinary UTF-8 and escape only required control/quote/backslash characters. `llm.timeout_s` covers
   the whole request.
 - Complete response body is capped at 16,384 B (`YKV_HTTP_RESPONSE_MAX`) including over-declared
@@ -973,6 +973,33 @@ size and FAR/FRR/latency thresholds before judging results. Until then all metri
 `NOT MEASURED`. Leaving the microphone continuously streaming to improve apparent wake performance
 is not a pass. TTS playback must not accidentally retrigger the device.
 
+## 15. OTA, embedded WakeNet model and 4 MB layout (2026-12-28)
+
+Host coverage: `test_ota_support` (content-type and slot-size validation, state names, status JSON),
+`test_llm_test_store` (`testcfg` save/load/clear, 18,606-character prompt round-trip, oversized
+rejection preserving the committed record, `erase_all()` failure, `appcfg` isolation, factory-reset
+order, reuse) and `test_provisioning` (OTA fieldset at the bottom outside `#settings`, file/upload/
+progress/status ids, `/api/ota` XHR path, no external assets, diagnostics OTA fields). Full host
+suite 12/12 PASS and `design_audio_dsp.py --check` PASS.
+
+Device evidence (COM7, 4 MB flash, 2026-12-28): full layout flash
+(`erase_flash`; bootloader `0x1000`, partition table `0x8000`, `otadata` `0x29000`, app `0x30000`,
+`--flash_size 4MB`) with `yankivo.bin` 1,113,296 B (SHA-256
+`E30824A979D2449CB908908B817D614FBB286B03C927F00D262B94F7BEF8647C`); first boot opened the setup AP
+with empty NVS, the pre-migration plaintext backup was restored by the operator, and the device
+joined the configured `corpse` network (generation 3, `complete:false`, Wi-Fi-only staged appcfg,
+`llmtest` 18,277-character system prompt, `ttstest`, `stttest` intact). OTA error paths rejected
+wrong content type (415), empty body (411), oversized image (413), non-image bytes (400, passive
+slot aborted, running slot/config unchanged) and an early connection close. Real OTA uploads
+switched `ota_0 -> ota_1 -> ota_0 -> ota_1` with `state:"valid"`, `pending_verify:false`,
+`rollback_possible:true` after the first switch, and identical config/test records after each
+restart. Boot logs after OTA show `WakeNet Hi, Jason model validated in embedded srmodels (direct
+WakeNet, no AFE); bytes=125947`, `OTA image confirmed valid; slot=ota_1 result=0`, and
+`WakeNet Hi, Jason direct model ready; runtime chunk=512 samples mono rate=16000` with
+`free=123224 largest=110592`. Limits: OTA is unauthenticated trusted-LAN HTTP; signed
+firmware/secure boot, rollback of a deliberately corrupted startup image, and a physical
+microphone/LLM/TTS turn after OTA were not asserted by this run. No secret values are recorded.
+
 ## 15. H4: direct LLM, TTS and actual acoustic end-to-end
 
 These were initially planned tests, all blocked or unexecuted because runtime and provider settings
@@ -1109,7 +1136,7 @@ made until those measurements exist.
 ## Wi-Fi-only staged save fix (2026-12-28)
 
 Reported (COM7, image `7befbd8-dirty` / v19): changing an existing Wi-Fi configuration by typing
-SSID `unknown` and password `qwerty1234` (or selecting it after `Ağları Tara`) failed with
+SSID `unknown` and an invalid test password (or selecting it after `Ağları Tara`) failed with
 `Kaydedilmedi; önceki ayarlar korunuyor: config: incomplete`. Root cause: the device `appcfg` was
 still the Wi-Fi-only first-setup stage (`complete:false`, service fields default; real provider
 values lived only in `llmtest`/`ttstest`/`stttest`), while the portal set `fullMode=true` once
@@ -1125,7 +1152,7 @@ strictly rejects incomplete service groups.
   schema-4 record. Staged Wi-Fi-only saves report `Wi‑Fi kaydedildi` and the pending service
   completion; a full completion save clears the Authorization inputs as before.
 - Host: `test_portal_config` adds `test_wifi_update_preserves_stage_and_complete` (staged
-  `unknown`/`qwerty1234` save stays `complete=false` with default service fields; complete appcfg
+  `unknown` / redacted test password save stays `complete=false` with default service fields; complete appcfg
   Wi-Fi-only update keeps services/secrets and `complete=true`); `test_provisioning` asserts the
   portal routes staged Wi-Fi-only saves to `/api/wifi` and retains the full-completion route.
   Host `ctest` 11/11 PASS (unsanitized MinGW GCC 16.2.0); `design_audio_dsp.py --check` PASS.
@@ -1135,12 +1162,12 @@ strictly rejects incomplete service groups.
   (`SHA-256 bcc9e87f773ad8555764741c2bf918d4edff7b68dcd7003cb65736c164266666`).
 - Live physical evidence (COM7 + headless Chrome CDP on the device portal, `http://192.168.2.116`):
   staged `complete:false` portal with pre-filled test-record values and empty Authorization
-  fields is `servicesReady:false`; typing `unknown`/`qwerty1234` posts only
-  `{"wifi":{"ssid":"unknown",...,"password":"qwerty1234"}}` to `/api/wifi` and reports
+  fields is `servicesReady:false`; typing `unknown` / redacted test password posts only
+  `{"wifi":{"ssid":"unknown",...,"password":"<redacted>"}}` to `/api/wifi` and reports
   `Wi‑Fi kaydedildi, nesil 5`; selecting a scanned secure network likewise posts only `{wifi}`
   to `/api/wifi`; filling all service fields and Authorization switches to `/api/config` with
   `{wifi,stt,llm,tts}`; a complete appcfg keeps `/api/config` even with cleared inputs. Physical
-  `POST /api/wifi` with `unknown`/`qwerty1234` returned `200 {"saved":true,"generation":5,
+  `POST /api/wifi` with `unknown` / redacted test password returned `200 {"saved":true,"generation":5,
   "wifi_ready":true,"complete":false}`; boot logged `Unverified Wi-Fi configuration; APSTA
   validation starts`, `Setup AP ready`, `config generation: 5`, `STA down reason=201
   (ap_not_found, join); retry scheduled, AP kept open` (network `unknown` was not present for the

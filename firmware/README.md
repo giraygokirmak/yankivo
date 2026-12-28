@@ -41,7 +41,8 @@ files or Git history.
 - `GET /api/wifi/scan` returns at most 20 visible networks (SSID, RSSI, secure flag, strongest
   first). `GET /api/diagnostics` exposes firmware version, STA/AP state, IP, RSSI, join state, last
   join error (`auth_failed`, `ap_not_found`, `join_timeout`, `join_failed`, `disconnected`),
-  generation, free heap and portal asset size. No secret or SSID password is returned or logged.
+  generation, free heap, portal asset size, `ota_slot`, `ota_state` and `rollback_possible`.
+  No secret or SSID password is returned or logged.
 - A failed join keeps the recovery AP and portal open; a successful `GOT_IP` marks the attempt
   generation verified, closes the AP and continues in STA mode. Service-only saves reuse the
   verified Wi-Fi state; changed Wi-Fi credentials are re-validated in APSTA on the next boot.
@@ -51,12 +52,42 @@ files or Git history.
   `esp_netif_set_hostname()` before `esp_wifi_start()`, so DHCP advertises it instead of the IDF
   default `espressif`; the same value is used for the mDNS hostname and instance name.
 
+## OTA firmware update and rollback
+
+- The WebUI ends with the `#ota` fieldset ("Yazılım güncelleme (OTA)"), outside the `#settings`
+  form. It shows the running slot/version/next slot/slot size from `GET /api/ota/status`, accepts
+  a `.bin` file and uploads it with `XMLHttpRequest` (`POST /api/ota`, `Content-Type:
+  application/octet-stream`) with upload progress in `#ota-progress` and Turkish error messages in
+  `#ota-status`. The upload request is armed with `portal_exclusive_begin()` and `s_lock`, so a
+  busy capture/turn/playback returns `409` and an OTA update is refused while the running image is
+  still `pending_verify` (`409 pending_verify`).
+- `POST /api/ota` requires `application/octet-stream` (`415 invalid_content_type`), a non-empty
+  `Content-Length` (`411 empty_body`) and an image that fits the passive slot (`413 too_large`).
+  The body is never buffered in RAM: a 4 KiB heap chunk is streamed with `httpd_req_recv()` to
+  `esp_ota_write()` using `esp_ota_begin(..., OTA_WITH_SEQUENTIAL_WRITES, ...)`, then ended with
+  `esp_ota_end()` and selected with `esp_ota_set_boot_partition()`. Invalid/truncated images abort
+  the passive-slot write (`esp_ota_abort()`) and leave the running slot, configuration and test
+  records untouched. A successful upload returns `{"saved":true,"slot":"ota_N","bytes":N,
+  "restart":true}`; the HTTP worker never resets the device — `main.c` polls
+  `portal_ota_take_restart()` and calls `esp_restart()` after the response has drained.
+- `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` is enabled. On first boot of an OTA image
+  (`ESP_OTA_IMG_PENDING_VERIFY`), `main.c` marks it valid with
+  `esp_ota_mark_app_valid_cancel_rollback()` only after portal, turn/WakeNet initialization and
+  audio succeed (the embedded-model validation is part of `wake_init()`); a fatal startup failure
+  calls `esp_ota_mark_app_invalid_rollback_and_reboot()` when a rollback slot is available.
+  `GET /api/diagnostics` adds `ota_slot`, `ota_state` and `rollback_possible`.
+- The application image embeds the WakeNet model, so one application OTA updates firmware and
+  wake model atomically; there is no separate model upload endpoint or partition. `yankivo.bin`
+  with the embedded model is 1,113,296 B (0x10FCD0) and leaves 852,784 B (43%) free in the
+  1,966,080 B slot. The update path is unauthenticated trusted-LAN HTTP as before; signed
+  firmware/secure boot remain out of scope, and ESP image validation plus rollback apply.
+
 ## Portal and configuration
 
 The portal is a single-file inline HTML/CSS/JS document with no CDN, external font or external
 script. `firmware/main/CMakeLists.txt` gzip-compresses `portal.html` at configure time
-(`portal.html.gz`) and serves it with `Content-Encoding: gzip` to stay inside the fixed app
-partition. Re-run CMake configure after HTML edits; keep the source readable and editable.
+(`portal.html.gz`) and serves it with `Content-Encoding: gzip` to keep the 4 MB OTA image
+compact. Re-run CMake configure after HTML edits; keep the source readable and editable.
 
 The main `#settings` form is `novalidate` and no portal input/select/checkbox carries `required`;
 browser mandatory warnings are not used. Panel save buttons write only the separate test records
@@ -96,12 +127,13 @@ Configuration rules:
   header rows exclude `Authorization` and reject it client-side. An empty replacement value retains
   the stored secret; GET returns header names and configured booleans, never header values. Panel
   saves clear the dedicated password input after success.
-- Test records are plaintext JSON blobs in the dedicated `nvs_test` partition (`testcfg`
-  namespace) under keys `llmtest`, `ttstest` and `stttest`; BOOT factory reset erases the whole
-  partition. There is no fixed character-count limit on prompts, answers or TTS text: limits come
+- Test records are plaintext JSON blobs in the shared `nvs` partition's `testcfg` namespace
+  under keys `llmtest`, `ttstest` and `stttest`, next to `appcfg` and Wi-Fi NVS data; BOOT
+  factory reset erases the `testcfg` namespace with `nvs_erase_all` without touching `appcfg` or
+  Wi-Fi data. There is no fixed character-count limit on prompts, answers or TTS text: limits come
   from memory/NVS/HTTP budgets (one record fits 24 KiB JSON; `YKV_LLM_TEST_JSON_MAX` and
   `YKV_LLM_TEST_REQUEST_BODY_MAX` are 24 KiB, response buffer 16 KiB, and config/request paths are
-  allocation-budgeted). `nvs_test` is 256 KiB (64 × 4 KiB NVS pages).
+  allocation-budgeted). `nvs` is one 128 KiB partition (32 × 4 KiB NVS pages).
 - The JSON/config paths use bounded in-place parsing, reject trailing garbage, embedded NUL and
   duplicate top-level fields (including `schema`), use scratch configs without the prompt, transfer
   prompt ownership out of cJSON, and write config/public/stored JSON and LLM/TTS requests with
@@ -218,9 +250,15 @@ Configuration rules:
   feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
   (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts
   only those inside an active `i2s_channel_write`).
-- Current partition layout: `factory` `0x10000`/`0x190000` (1.5625 MiB), `model`
-  `0x1A0000`/`0x20000`, and `nvs_test` `0x1C0000`/`0x40000` (256 KiB, 64 NVS pages), requiring a
-  full-layout flash. `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB stream
+- Current partition layout (4 MB flash): single `nvs` `0x9000`/`0x20000` (128 KiB, 32 NVS
+  pages), `otadata` `0x29000`/0x2000, `phy_init` `0x2B000`/0x1000, `ota_0`
+  `0x30000`/0x1E0000 and `ota_1` `0x210000`/0x1E0000 (1.875 MiB each), with no `factory`,
+  `model` or `nvs_test` partition. The selected WakeNet `srmodels.bin` (125,947 B, `wn9s_hijason`)
+  is packed at build time and embedded in the application image (`.rodata`/DROM, symbols
+  `_binary_srmodels_bin_start`/`_end`); `wake_init()` uses `srmodel_load()` and no model partition
+  exists. A full layout flash (`erase_flash`, bootloader `0x1000`, partition table `0x8000`,
+  `otadata` `0x29000`, app `0x30000`, `--flash_size 4MB`) is required once on migration;
+  subsequent updates use `POST /api/ota`. `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB stream
   buffer (`TTS_PLAY_PREFERRED_RING_BYTES`, heap-aware candidates down to 32 KiB) filled in 4 KiB
   chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1, priority 19, stack
   5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes the ring (up to `capacity - 4 KiB`, or the full

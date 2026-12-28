@@ -11,9 +11,10 @@ typedef enum {
     YKV_LLM_TEST_STORE_MEMORY
 } ykv_llm_test_store_status_t;
 
-/* Plaintext JSON blob in the dedicated nvs_test/testcfg NVS partition.
+/* Plaintext JSON blob in the default NVS partition's testcfg namespace.
  * Pre-update appcfg test records are not migrated; BOOT factory reset erases
- * this partition with erase_all() alongside the main appcfg namespace. */
+ * the testcfg namespace with erase_all() without touching the main appcfg
+ * namespace or Wi-Fi NVS data. */
 ykv_llm_test_store_status_t ykv_llm_test_store_load(
     ykv_llm_test_config_t *config, const char **error);
 ykv_llm_test_store_status_t ykv_llm_test_store_save(
@@ -22,7 +23,7 @@ ykv_llm_test_store_status_t ykv_llm_test_store_clear(const char **error);
 ykv_llm_test_store_status_t ykv_llm_test_store_erase_all(const char **error);
 
 /* Key-parameterized store used by the LLM (`llmtest`), TTS (`ttstest`) and
- * STT (`stttest`) test-panel records in the shared nvs_test partition. */
+ * STT (`stttest`) test-panel records in the shared nvs testcfg namespace. */
 ykv_llm_test_store_status_t ykv_llm_test_store_load_key(
     const char *key, ykv_llm_test_config_t *config, const char **error);
 ykv_llm_test_store_status_t ykv_llm_test_store_save_key(

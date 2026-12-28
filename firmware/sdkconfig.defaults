@@ -8,15 +8,18 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-CONFIG_ESPTOOLPY_FLASHSIZE="2MB"
-# Product image must fit the fixed 1 MiB factory partition; retain assertions.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+# Wear-levelling and assertions stay enabled; the 4 MB layout has two OTA slots.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_COMPILER_OPTIMIZATION_LEVEL_RELEASE=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y
 
-# Partition table with one app slot + model (WakeNet) partition.
+# 4 MB partition table: single 128 KiB NVS, otadata, two app slots. The WakeNet
+# model is embedded in the application image, so OTA updates app + model together.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Logging: WARNING+ so no audio/text is echoed; device status via LOG level.
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
@@ -88,12 +91,11 @@ CONFIG_MDNS_PREDEF_NETIF_AP=n
 
 # WakeNet model selection: wn9s_hijason is the ESP-SR WakeNet9s "Hi, Jason"
 # variant available on plain ESP32 without PSRAM (full WakeNet9 is gated to
-# S3/P4/S31 upstream). It fits the same 128 KiB model partition as wn9s_hiesp.
+# S3/P4/S31 upstream). The selected model is embedded in the application image.
 CONFIG_SR_WN_WN9S_HIJASON=y
 
-# Fit the fixed 1 MiB factory partition: the common Mozilla CA subset keeps
-# ~99% coverage (same esp_crt_bundle_attach path, still mandatory validation)
-# and avoids the ~35 KiB cost of the full 200-certificate bundle.
+# Keep the common Mozilla CA subset (same esp_crt_bundle_attach path, still
+# mandatory validation) and avoid the ~35 KiB cost of the full bundle.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 CONFIG_ESP_ERR_TO_NAME_LOOKUP=n
 

@@ -127,7 +127,8 @@ static void test_scan_and_diagnostics_json(void)
     char diag[512];
     TEST_ASSERT_TRUE(ykv_provision_diagnostics_json(
         diag, sizeof(diag), "1.2.3", false, true, "", false, 0,
-        "failed", "auth_failed", 7U, 123456U, 4096U));
+        "failed", "auth_failed", 7U, 123456U, 4096U,
+        "ota_1", "pending_verify", true));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"firmware_version\":\"1.2.3\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"sta_connected\":false"));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"ap_active\":true"));
@@ -136,13 +137,20 @@ static void test_scan_and_diagnostics_json(void)
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"last_error\":\"auth_failed\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"generation\":7"));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"portal_asset_bytes\":4096"));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"ota_slot\":\"ota_1\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"ota_state\":\"pending_verify\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"rollback_possible\":true"));
     TEST_ASSERT_TRUE(ykv_provision_diagnostics_json(
         diag, sizeof(diag), "1.2.3", true, false, "192.168.1.50", true, -55,
-        "connected", "", 8U, 1000U, 4096U));
+        "connected", "", 8U, 1000U, 4096U,
+        "ota_0", "valid", false));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"ip\":\"192.168.1.50\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"rssi\":-55"));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"join_state\":\"connected\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"last_error\":\"\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"ota_slot\":\"ota_0\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"ota_state\":\"valid\""));
+    TEST_ASSERT_NOT_NULL(strstr(diag, "\"rollback_possible\":false"));
 }
 
 static void test_portal_html_has_no_external_assets(void)
@@ -469,6 +477,28 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "d\u00fcz metin"));
     TEST_ASSERT_NOT_NULL(strstr(html, "Yede\u011fi indir"));
     TEST_ASSERT_NOT_NULL(strstr(html, "Yede\u011fi geri y\u00fckle"));
+    /* OTA panel is the bottom fieldset outside the settings form; the image
+     * embeds the wake model so one upload updates both. */
+    TEST_ASSERT_NOT_NULL(strstr(html, "<fieldset id=\"ota\"><legend>Yaz\u0131l\u0131m g\u00fcncelleme (OTA)</legend>"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"ota-file\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"ota-upload\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"ota-progress\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"ota-status\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"ota-slot\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"ota-next\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "/api/ota/status"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "xhr.open('POST','/api/ota')"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "application/octet-stream"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "xhr.upload.onprogress"));
+    const char *ota_panel = strstr(html, "<fieldset id=\"ota\">");
+    const char *form_end_outer = strstr(html, "</form>");
+    TEST_ASSERT_NOT_NULL(ota_panel);
+    TEST_ASSERT_NOT_NULL(form_end_outer);
+    TEST_ASSERT_TRUE(ota_panel != NULL && form_end_outer != NULL && ota_panel > form_end_outer);
+    const char *backup_panel = strstr(html, "id=\"backup-restore\"");
+    TEST_ASSERT_TRUE(ota_panel != NULL && backup_panel != NULL && ota_panel > backup_panel);
+    const char *diag_panel = strstr(html, "<fieldset><legend>Cihaz tan\u0131lama</legend>");
+    TEST_ASSERT_TRUE(diag_panel != NULL && ota_panel != NULL && ota_panel > diag_panel);
     /* The replaceable-secret statement is scoped to normal views only. */
     TEST_ASSERT_NOT_NULL(strstr(html,
         "normal ayar g\u00f6r\u00fcn\u00fcmlerinden geri okunmaz"));

@@ -159,17 +159,22 @@ bool ykv_provision_diagnostics_json(
     const char *ip_address,
     bool rssi_valid, int rssi,
     const char *join_state, const char *last_error,
-    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes)
+    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible)
 {
     if (output == NULL || output_size == 0U) return false;
     char version[128];
     char ip[64];
     char state[48];
     char error[96];
+    char slot[32];
+    char ota[32];
     if (!ykv_json_escape(firmware_version != NULL ? firmware_version : "", version, sizeof(version)) ||
         !ykv_json_escape(ip_address != NULL ? ip_address : "", ip, sizeof(ip)) ||
         !ykv_json_escape(join_state != NULL ? join_state : "idle", state, sizeof(state)) ||
-        !ykv_json_escape(last_error != NULL ? last_error : "", error, sizeof(error))) {
+        !ykv_json_escape(last_error != NULL ? last_error : "", error, sizeof(error)) ||
+        !ykv_json_escape(ota_slot != NULL ? ota_slot : "none", slot, sizeof(slot)) ||
+        !ykv_json_escape(ota_state != NULL ? ota_state : "undefined", ota, sizeof(ota))) {
         return false;
     }
     char rssi_text[24];
@@ -182,10 +187,12 @@ bool ykv_provision_diagnostics_json(
         output, output_size,
         "{\"firmware_version\":\"%s\",\"sta_connected\":%s,\"ap_active\":%s,"
         "\"ip\":\"%s\",\"rssi\":%s,\"join_state\":\"%s\",\"last_error\":\"%s\","
-        "\"generation\":%lu,\"free_heap\":%lu,\"portal_asset_bytes\":%lu}",
+        "\"generation\":%lu,\"free_heap\":%lu,\"portal_asset_bytes\":%lu,"
+        "\"ota_slot\":\"%s\",\"ota_state\":\"%s\",\"rollback_possible\":%s}",
         version, sta_connected ? "true" : "false", ap_active ? "true" : "false",
         ip, rssi_text, state, error,
         (unsigned long)generation, (unsigned long)free_heap,
-        (unsigned long)portal_asset_bytes);
+        (unsigned long)portal_asset_bytes, slot, ota,
+        ota_rollback_possible ? "true" : "false");
     return written > 0 && (size_t)written < output_size;
 }

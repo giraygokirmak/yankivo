@@ -39,4 +39,9 @@ bool portal_wake_allowed(void);
  * configuration checks; returns true only when a recording was accepted. */
 bool portal_wake_record_start(void);
 
+/* Main-loop OTA restart handshake. The HTTP handler arms the flag and returns
+ * first; the first poll stamps the deadline (so the response can drain) and a
+ * later poll returns true when main may restart. */
+bool portal_ota_take_restart(void);
+
 #endif

@@ -20,6 +20,9 @@
 /* Plain ESP32 has no PSRAM, so the AFE path is unusable: its ring buffer is
  * allocated with MALLOC_CAP_SPIRAM and fails at runtime. Drive the selected
  * WakeNet9s model directly from the Voice HAT MEMS PCM stream instead. */
+extern const uint8_t ykv_srmodels_bin_start[] __asm("_binary_srmodels_bin_start");
+extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
+
 #define WAKE_MODEL_NAME "wn9s_hijason"
 #define WAKE_MODEL_DATA_FILE "wn9_data"
 #define WAKE_MODEL_INDEX_FILE "wn9_index"
@@ -91,9 +94,9 @@ static bool wake_info_payload_matches(const char *data, int size)
     return extra == 2U && data[expected] == '\r' && data[expected + 1U] == '\n';
 }
 
-/* Validate the static mapped srmodels image before any vendor model creation.
- * The selected model is packaged by Kconfig, so an unexpected or partial image
- * must never be treated as Hi, Jason. */
+/* Validate the embedded srmodels image in flash before any vendor model
+ * creation. The selected model is packaged by Kconfig into the application
+ * image, so an unexpected or partial image must never be treated as Hi, Jason. */
 static esp_err_t wake_validate_model(srmodel_list_t *models)
 {
 #if !defined(CONFIG_SR_WN_WN9S_HIJASON)
@@ -102,7 +105,6 @@ static esp_err_t wake_validate_model(srmodel_list_t *models)
 #else
     if (models == NULL || models->num <= 0 || models->model_data == NULL ||
         models->model_name == NULL) return ESP_ERR_NOT_FOUND;
-    if (get_model_base_path() != NULL) return ESP_ERR_INVALID_STATE;
     int found = -1;
     for (int i = 0; i < models->num; ++i) {
         if (models->model_name[i] != NULL &&
@@ -344,7 +346,10 @@ static void wake_task(void *argument)
 esp_err_t wake_init(void)
 {
     if (s_task != NULL) return ESP_OK;
-    srmodel_list_t *models = esp_srmodel_init("model");
+    const size_t embedded_bytes =
+        (size_t)(ykv_srmodels_bin_end - ykv_srmodels_bin_start);
+    if (embedded_bytes == 0U) return ESP_ERR_NOT_FOUND;
+    srmodel_list_t *models = srmodel_load(ykv_srmodels_bin_start);
     if (models == NULL) return ESP_ERR_NOT_FOUND;
     const esp_err_t validation = wake_validate_model(models);
     if (validation != ESP_OK) return validation;
@@ -356,8 +361,9 @@ esp_err_t wake_init(void)
         return ESP_ERR_NOT_FOUND;
     }
     s_iface = iface;
-    uart_bridge_logf("WakeNet Hi, Jason model validated in mapped srmodels (direct WakeNet, "
-                     "no AFE); heap free=%lu largest=%lu",
+    uart_bridge_logf("WakeNet Hi, Jason model validated in embedded srmodels (direct WakeNet, "
+                     "no AFE); bytes=%lu heap free=%lu largest=%lu",
+                     (unsigned long)embedded_bytes,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     if (xTaskCreate(wake_task, "wake", 8192, NULL, 5, &s_task) != pdPASS) {

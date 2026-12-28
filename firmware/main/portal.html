@@ -114,6 +114,19 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 </fieldset>
 <p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası normal ayar görünümlerinden geri okunmaz; yalnızca bu sayfadaki açık “Yedeği indir” düğmesi düz metin yedek dosyası üretir. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
 <p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. Kayıt yolu 36 katsayılı FIR süzgeç ve 3:1 seyreltme ile 16 kHz mono PCM üretir; VAD, AEC ve oturum/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli (“Hi, Jason”) ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Hi, Jason” kabulü anlamına gelmez.</p>
+<fieldset id="ota"><legend>Yazılım güncelleme (OTA)</legend>
+<p class="muted">Yalnızca güvendiğiniz ağda kullanın. Yükleme, uygulama yazılımını ve gömülü “Hi, Jason” uyanma modelini birlikte günceller; işlem sırasında cihaz meşgul edilir ve başarılı yüklemeden sonra yeniden başlatılır. Mevcut yapılandırma ve test kayıtları korunur.</p>
+<dl>
+<dt>Çalışan yuva</dt><dd id="ota-slot">—</dd>
+<dt>Sürüm</dt><dd id="ota-version">—</dd>
+<dt>Sonraki yuva</dt><dd id="ota-next">—</dd>
+<dt>Yuva boyutu</dt><dd id="ota-size">—</dd>
+</dl>
+<label for="ota-file">Yüklenecek yazılım dosyası (.bin)</label><input id="ota-file" type="file" accept=".bin,application/octet-stream">
+<div><button type="button" id="ota-upload">Yazılımı yükle</button></div>
+<progress id="ota-progress" max="100" value="0" hidden></progress>
+<div id="ota-status" class="muted" role="status"></div>
+</fieldset>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -746,6 +759,46 @@ $('backup-restore').addEventListener('click',async()=>{
  }catch(e){backupStatus('Yedek geri yüklenemedi; önceki kayıtlar korunuyor: '+e.message,true);}
  finally{button.disabled=false;}
 });
+function otaStatus(s,bad=false){const el=$('ota-status');el.textContent=s;el.className=bad?'error':'muted';}
+function otaError(v,status){
+ const map={empty_body:'Dosya gövdesi boş.',invalid_content_type:'Yükleme application/octet-stream olmalı.',too_large:'Dosya pasif OTA yuvasına sığmıyor.',pending_verify:'Cihaz doğrulama bekleyen bir yazılımla açıldı; önce yeniden başlatıp doğrulayın.',turn_busy:'Cihazda etkin bir ses turu sürüyor; sonra tekrar deneyin.',busy:'Cihazda etkin bir kayıt veya oynatma sürüyor; sonra tekrar deneyin.',invalid_image:'Dosya geçerli bir ESP yazılım imajı değil.',short_body:'Yükleme tamamlanmadan kesildi; önceki yazılım korunuyor.',memory:'Cihazda yeterli bellek yok.',ota_begin_failed:'OTA başlatılamadı; önceki yazılım korunuyor.'};
+ return map[v.error]||(v.error?v.error+' (HTTP '+status+')':('HTTP '+status));
+}
+async function loadOta(){
+ try{
+  const r=await fetch('/api/ota/status',{cache:'no-store'});const d=await r.json();
+  if(!r.ok)throw Error(d.error||('HTTP '+r.status));
+  $('ota-slot').textContent=text(d.slot||'-');
+  $('ota-version').textContent=text(d.version||'-');
+  $('ota-next').textContent=text(d.next_slot||'-');
+  $('ota-size').textContent=Number(d.slot_size||0)+' bayt';
+  otaStatus('Çalışan imaj durumu: '+text(d.state||'-')+(d.rollback_possible?'; geri dönüş yuvası hazır':''),false);
+ }catch(e){otaStatus('OTA durumu okunamadı: '+e.message,true);}
+}
+$('ota-upload').addEventListener('click',()=>{
+ const input=$('ota-file');const file=input.files&&input.files[0];
+ if(!file){otaStatus('Önce bir yazılım dosyası seçin.',true);return;}
+ if(!file.size){otaStatus('Dosya boş.',true);return;}
+ const button=$('ota-upload');const progress=$('ota-progress');
+ button.disabled=true;progress.hidden=false;progress.value=0;
+ otaStatus('Yazılım yükleniyor… cihaz meşgul ediliyor, sayfayı kapatmayın.');
+ const xhr=new XMLHttpRequest();
+ xhr.open('POST','/api/ota');
+ xhr.setRequestHeader('Content-Type','application/octet-stream');
+ xhr.upload.onprogress=e=>{if(e.lengthComputable&&e.total>0){const p=Math.round(e.loaded*100/e.total);progress.value=p;otaStatus('Yükleniyor… '+p+'%');}};
+ xhr.onload=()=>{
+  let v={};try{v=JSON.parse(xhr.responseText);}catch(_){}
+  if(xhr.status>=200&&xhr.status<300&&v.saved){
+   progress.value=100;input.value='';
+   otaStatus('Yazılım kaydedildi ('+Number(v.bytes||0)+' bayt, '+text(v.slot||'')+'). Cihaz yeniden başlatılıyor; sayfa birkaç saniye sonra yenilenmelidir.',false);
+   button.disabled=false;return;
+  }
+  otaStatus('Yükleme başarısız; önceki yazılım korunuyor: '+otaError(v,xhr.status),true);
+  button.disabled=false;
+ };
+ xhr.onerror=()=>{otaStatus('Bağlantı koptu; önceki yazılım korunuyor. Cihaz erişilebilir olunca yeniden deneyin.',true);button.disabled=false;};
+ xhr.send(file);
+});
 $('stt-device-record').addEventListener('click',async()=>{
  const button=$('stt-device-record');
  if(sttDevState==='capturing'){
@@ -817,6 +870,7 @@ $('stt-record').addEventListener('click',async()=>{
  }catch(e){button.disabled=false;sttStatus('Mikrofon açılamadı: '+e.message,true);}
 });
 load().then(()=>{loadLlmTest();loadTtsTest();loadSttTest();});
+loadOta();
 sttDevPoll();
 setInterval(()=>{if(sttDevState==='idle'&&!sttDevTimer&&!document.hidden)sttDevPoll();},2000);
 setInterval(()=>loadDiagnostics(true),2000);

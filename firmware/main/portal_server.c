@@ -7,6 +7,7 @@
 #include "llm_test_store.h"
 #include "turn.h"
 #include "uart_bridge.h"
+#include "ota_support.h"
 #include "wake.h"
 #include "wav.h"
 #include "wifi_mgmt.h"
@@ -14,6 +15,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_ota_ops.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
@@ -42,6 +44,7 @@ static volatile bool s_allow_insecure;
 static bool portal_exclusive_begin(void);
 static void portal_exclusive_release(void);
 static volatile bool s_restart_pending_published;
+static bool portal_ota_restart_requested(void);
 static void stt_test_ready_refresh(bool allow_insecure_http);
 
 static const char CONTENT_SECURITY_POLICY[] =
@@ -873,7 +876,10 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
     generation = s_generation;
     (void)xSemaphoreGive(s_lock);
     const esp_app_desc_t *description = esp_app_get_description();
-    char json[640];
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+    if (running != NULL) (void)esp_ota_get_state_partition(running, &ota_state);
+    char json[768];
     const bool ok = ykv_provision_diagnostics_json(
         json, sizeof(json),
         description != NULL ? description->version : "unknown",
@@ -882,7 +888,10 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
         wifi_mgmt_join_state(), wifi_mgmt_last_error(),
         generation,
         (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-        (size_t)(portal_html_end - portal_html_start));
+        (size_t)(portal_html_end - portal_html_start),
+        running != NULL ? running->label : "none",
+        ykv_ota_state_name((unsigned)ota_state),
+        esp_ota_check_rollback_is_possible());
     if (!ok) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
     }
@@ -1926,9 +1935,11 @@ static void portal_exclusive_release(void)
     turn_exclusive_release();
     if (s_record_lock != NULL) {
         (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-        /* A successful publish/restore arms the deferred restart; keep wake
+        /* A successful publish/restore/OTA arms the deferred restart; keep wake
          * and new recordings blocked until main resets the device. */
-        if (!s_restart_pending_published) s_portal_exclusive = false;
+        if (!s_restart_pending_published && !portal_ota_restart_requested()) {
+            s_portal_exclusive = false;
+        }
         (void)xSemaphoreGive(s_record_lock);
     }
 }
@@ -2703,6 +2714,210 @@ bool portal_pipeline_busy(void)
                       s_pipeline.state == PIPELINE_TTS;
     (void)xSemaphoreGive(s_record_lock);
     return busy;
+}
+
+/* OTA firmware upload. The application image embeds the selected WakeNet
+ * model, so a successful application OTA updates firmware and wake model
+ * together. The upload body is streamed in 4 KiB chunks to the passive OTA
+ * slot; it is never buffered in RAM. */
+#define PORTAL_OTA_CHUNK_BYTES 4096U
+#define PORTAL_OTA_RESTART_DELAY_MS 1500U
+
+static volatile bool s_ota_restart_requested;
+static volatile TickType_t s_ota_restart_at;
+
+static bool portal_ota_restart_requested(void)
+{
+    return s_ota_restart_requested;
+}
+
+/* The HTTP worker only arms the OTA restart flag. Main polls this helper so
+ * the HTTP response has time to drain; no reset happens inside the handler.
+ * Returns true once the deferred restart may run; main then restarts. */
+bool portal_ota_take_restart(void)
+{
+    if (!s_ota_restart_requested) return false;
+    if (s_ota_restart_at == 0) {
+        s_ota_restart_at = xTaskGetTickCount();
+        if (s_ota_restart_at == 0) s_ota_restart_at = 1;
+        return false;
+    }
+    const TickType_t elapsed = xTaskGetTickCount() - s_ota_restart_at;
+    if (elapsed < (TickType_t)pdMS_TO_TICKS(PORTAL_OTA_RESTART_DELAY_MS)) {
+        return false;
+    }
+    s_ota_restart_requested = false;
+    return true;
+}
+
+static esp_err_t ota_status_get(httpd_req_t *request)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    const esp_partition_t *last_invalid = esp_ota_get_last_invalid_partition();
+    const esp_app_desc_t *description = esp_app_get_description();
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    if (running != NULL) (void)esp_ota_get_state_partition(running, &state);
+    char json[384];
+    if (!ykv_ota_status_json(
+            json, sizeof(json),
+            running != NULL ? running->label : "none",
+            description != NULL ? description->version : "",
+            next != NULL ? next->label : "none",
+            next != NULL ? (size_t)next->size : 0U,
+            ykv_ota_state_name((unsigned)state),
+            state == ESP_OTA_IMG_PENDING_VERIFY,
+            esp_ota_check_rollback_is_possible(),
+            last_invalid != NULL ? last_invalid->label : NULL)) {
+        return send_json(request, "503 Service Unavailable",
+                         "{\"error\":\"serialization\"}");
+    }
+    return send_json(request, "200 OK", json);
+}
+
+static esp_err_t ota_post(httpd_req_t *request)
+{
+    char content_type[64];
+    if (httpd_req_get_hdr_value_str(request, "Content-Type", content_type,
+                                    sizeof(content_type)) != ESP_OK ||
+        !ykv_ota_content_type_valid(content_type)) {
+        return send_json(request, "415 Unsupported Media Type",
+                         "{\"error\":\"invalid_content_type\"}");
+    }
+    if (request->content_len == 0U) {
+        return send_json(request, "411 Length Required",
+                         "{\"error\":\"empty_body\"}");
+    }
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t running_state = ESP_OTA_IMG_UNDEFINED;
+    if (running != NULL) {
+        (void)esp_ota_get_state_partition(running, &running_state);
+    }
+    if (running_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        return send_json(request, "409 Conflict",
+                         "{\"error\":\"pending_verify\"}");
+    }
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    if (target == NULL) {
+        return send_json(request, "503 Service Unavailable",
+                         "{\"error\":\"no_ota_slot\"}");
+    }
+    if (!ykv_ota_image_size_valid((size_t)request->content_len,
+                                  (size_t)target->size)) {
+        return send_json(request, "413 Content Too Large",
+                         "{\"error\":\"too_large\"}");
+    }
+    (void)xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!portal_exclusive_begin()) {
+        const bool pipeline = portal_pipeline_busy();
+        (void)xSemaphoreGive(s_lock);
+        return send_json(request, "409 Conflict",
+                         pipeline ? "{\"error\":\"busy\"}"
+                                  : "{\"error\":\"turn_busy\"}");
+    }
+    esp_err_t result = ESP_OK;
+    const char *reason = NULL;
+    char *chunk = (char *)malloc(PORTAL_OTA_CHUNK_BYTES);
+    esp_ota_handle_t handle = 0U;
+    bool began = false;
+    bool completed = false;
+    size_t received_total = 0U;
+    if (chunk == NULL) {
+        result = ESP_ERR_NO_MEM;
+        reason = "memory";
+    } else {
+        result = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+        if (result == ESP_OK) {
+            began = true;
+        } else {
+            reason = result == ESP_ERR_OTA_ROLLBACK_INVALID_STATE
+                         ? "pending_verify"
+                     : result == ESP_ERR_NO_MEM ? "memory"
+                                              : "ota_begin_failed";
+        }
+    }
+    unsigned timeouts = 0U;
+    while (result == ESP_OK && received_total < (size_t)request->content_len) {
+        size_t wanted = (size_t)request->content_len - received_total;
+        if (wanted > PORTAL_OTA_CHUNK_BYTES) wanted = PORTAL_OTA_CHUNK_BYTES;
+        const int received = httpd_req_recv(request, chunk, wanted);
+        if (received == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 3U) {
+                result = ESP_FAIL;
+                reason = "short_body";
+                break;
+            }
+            continue;
+        }
+        if (received <= 0) {
+            result = ESP_FAIL;
+            reason = "short_body";
+            break;
+        }
+        timeouts = 0U;
+        result = esp_ota_write(handle, chunk, (size_t)received);
+        if (result != ESP_OK) {
+            reason = result == ESP_ERR_OTA_VALIDATE_FAILED
+                         ? "invalid_image"
+                     : result == ESP_ERR_NO_MEM ? "memory"
+                                              : "ota_write_failed";
+            break;
+        }
+        received_total += (size_t)received;
+    }
+    if (result == ESP_OK && received_total != (size_t)request->content_len) {
+        result = ESP_FAIL;
+        reason = "short_body";
+    }
+    if (result == ESP_OK) {
+        result = esp_ota_end(handle);
+        completed = true; /* esp_ota_end frees the handle regardless of result. */
+        if (result != ESP_OK) {
+            reason = result == ESP_ERR_OTA_VALIDATE_FAILED
+                         ? "invalid_image"
+                         : "ota_failed";
+        } else {
+            result = esp_ota_set_boot_partition(target);
+            if (result != ESP_OK) {
+                reason = result == ESP_ERR_OTA_VALIDATE_FAILED
+                             ? "invalid_image"
+                             : "ota_set_boot_failed";
+            }
+        }
+    }
+    if (began && !completed) (void)esp_ota_abort(handle);
+    if (chunk != NULL) {
+        /* The 4 KiB working buffer holds only firmware bytes; release it. */
+        free(chunk);
+    }
+    if (result != ESP_OK) {
+        portal_exclusive_release();
+        (void)xSemaphoreGive(s_lock);
+        char status[48];
+        const char *http_status = "500 Internal Server Error";
+        if (reason != NULL && strcmp(reason, "invalid_image") == 0) {
+            http_status = "400 Bad Request";
+        } else if (reason != NULL && strcmp(reason, "short_body") == 0) {
+            http_status = "400 Bad Request";
+        } else if (reason != NULL && strcmp(reason, "memory") == 0) {
+            http_status = "503 Service Unavailable";
+        } else if (reason != NULL && strcmp(reason, "pending_verify") == 0) {
+            http_status = "409 Conflict";
+        }
+        (void)snprintf(status, sizeof(status), "{\"error\":\"%s\"}",
+                       reason != NULL ? reason : "ota_failed");
+        return send_json(request, http_status, status);
+    }
+    s_restart_pending_published = true;
+    s_ota_restart_requested = true;
+    s_ota_restart_at = 0;
+    char response[160];
+    (void)snprintf(response, sizeof(response),
+                   "{\"saved\":true,\"slot\":\"%s\",\"bytes\":%lu,\"restart\":true}",
+                   target->label, (unsigned long)received_total);
+    portal_exclusive_release();
+    (void)xSemaphoreGive(s_lock);
+    return send_json(request, "200 OK", response);
 }
 
 static esp_err_t stt_test_record_status_get(httpd_req_t *request)
@@ -3785,7 +4000,7 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     s_generation = initial_generation;
     stt_test_ready_refresh(s_allow_insecure);
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
-    configuration.max_uri_handlers = 30U;
+    configuration.max_uri_handlers = 32U;
     /* Reserve lwIP sockets for the LLM/TTS outbound HTTP clients; the default
      * 7 server sessions can exhaust CONFIG_LWIP_MAX_SOCKETS=10. */
     configuration.max_open_sockets = 4U;
@@ -3830,6 +4045,8 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
          .handler = stt_test_record_stop_post},
         {.uri = "/api/stt-test/record/status", .method = HTTP_GET,
          .handler = stt_test_record_status_get},
+        {.uri = "/api/ota/status", .method = HTTP_GET, .handler = ota_status_get},
+        {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_post},
         {.uri = "/*", .method = HTTP_GET, .handler = fallback_get},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {

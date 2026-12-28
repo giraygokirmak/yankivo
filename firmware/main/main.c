@@ -11,6 +11,7 @@
 
 #include "esp_netif_sntp.h"
 #include "esp_heap_caps.h"
+#include "esp_ota_ops.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_sntp.h"
@@ -171,6 +172,32 @@ void app_main(void)
         uart_bridge_logf("Product startup failed: %ld", (long)result);
         (void)board_set_amplifier(false);
     }
+    /* Rollback confirmation: an OTA image boots in PENDING_VERIFY. Only mark
+     * it valid after portal, turn/wake initialization and audio completed and
+     * the embedded WakeNet model validated. A fatal startup failure on a
+     * pending image rolls back to the previous slot. */
+    {
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+        if (running != NULL) {
+            (void)esp_ota_get_state_partition(running, &ota_state);
+        }
+        if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+            if (result == ESP_OK && portal_result == ESP_OK &&
+                audio_result == ESP_OK) {
+                const esp_err_t valid = esp_ota_mark_app_valid_cancel_rollback();
+                uart_bridge_logf("OTA image confirmed valid; slot=%s result=%ld",
+                                 running != NULL ? running->label : "none",
+                                 (long)valid);
+            } else if (esp_ota_check_rollback_is_possible()) {
+                uart_bridge_logf("OTA image failed startup; rolling back");
+                (void)board_set_amplifier(false);
+                (void)esp_ota_mark_app_invalid_rollback_and_reboot();
+            } else {
+                uart_bridge_logf("OTA image failed startup; no rollback slot");
+            }
+        }
+    }
     turn_set_status(turn_status);
     /* A discovered hostname is not a provider host/default credential. It is
      * only the SNTP server for validating public HTTPS certificates. */
@@ -234,6 +261,10 @@ void app_main(void)
         if (g_restart_pending) {
             /* Never reset from inside the HTTP request worker. */
             vTaskDelay(pdMS_TO_TICKS(1000));
+            (void)board_set_amplifier(false);
+            esp_restart();
+        }
+        if (portal_ota_take_restart()) {
             (void)board_set_amplifier(false);
             esp_restart();
         }

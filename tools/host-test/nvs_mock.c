@@ -42,10 +42,8 @@ static bool name_valid(const char *name)
 
 static bool known_partition(const char *partition)
 {
-    /* Mirrors firmware/partitions.csv labels used by production stores. */
-    return partition != NULL &&
-           (strcmp(partition, "nvs") == 0 ||
-            strcmp(partition, "nvs_test") == 0);
+    /* Mirrors firmware/partitions.csv: one shared nvs partition. */
+    return partition != NULL && strcmp(partition, "nvs") == 0;
 }
 
 static void copy_name(char destination[MOCK_LABEL_MAX], const char *source)

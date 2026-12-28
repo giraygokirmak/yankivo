@@ -1,10 +1,10 @@
-# H2c / product image. 2MB flash, no OTA. One app slot + model partition.
-# NVS+phy_init placed before the app so the app and model can share the tail.
+# Product image for 4 MB flash with OTA. The embedded WakeNet model lives in
+# the application image, so there is no separate model partition. A single
+# 128 KiB NVS holds appcfg/testcfg/Wi-Fi data; OTA uses two application slots.
 #
-# Name,    Type, SubType, Offset,   Size,     Flags
-nvs,       data, nvs,     0x9000,   0x6000,
-phy_init,  data, phy,     0xF000,   0x1000,
-factory,   app,  factory, 0x10000,  0x190000,
-model,     data, spiffs,  0x1A0000, 0x20000,
-# Dedicated test-panel record store (64 NVS pages = 256 KiB); erased on BOOT factory reset.
-nvs_test,  data, nvs,     0x1C0000, 0x40000,
+# Name,    Type, SubType, Offset,    Size,     Flags
+nvs,       data, nvs,     0x9000,    0x20000,
+otadata,   data, ota,     0x29000,   0x2000,
+phy_init,  data, phy,     0x2B000,   0x1000,
+ota_0,     app,  ota_0,   0x30000,   0x1E0000,
+ota_1,     app,  ota_1,   0x210000,  0x1E0000,

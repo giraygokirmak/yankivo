@@ -2,9 +2,9 @@
 #define YANKIVO_LLM_TEST_CONFIG_H
 
 /* Device-persisted LLM test-panel endpoint. The record is stored as JSON in
- * the dedicated plaintext nvs_test partition (explicitly accepted for the
- * trusted LAN); GET exposes header names only and never returns a header
- * value. */
+ * the default plaintext NVS partition under the testcfg namespace (explicitly
+ * accepted for the trusted LAN); GET exposes header names only and never
+ * returns a header value. */
 
 #include "app_config.h"
 #include <stdbool.h>
@@ -16,7 +16,6 @@ extern "C" {
 #endif
 
 #define YKV_LLM_TEST_SCHEMA_VERSION 1U
-#define YKV_LLM_TEST_STORE_PARTITION "nvs_test"
 #define YKV_LLM_TEST_STORE_NAMESPACE "testcfg"
 #define YKV_LLM_TEST_STORE_KEY "llmtest"
 #define YKV_TTS_TEST_STORE_KEY "ttstest"
@@ -45,13 +44,14 @@ extern "C" {
 #define YKV_LLM_TEST_SILENCE_MIN_MS 300U
 #define YKV_LLM_TEST_SILENCE_MAX_MS 2000U
 #define YKV_LLM_TEST_SILENCE_DEFAULT_MS 600U
-/* NVS storage budget. partitions.csv gives the dedicated `nvs_test`
- * partition 0x40000 = 256 KiB = sixty-four 4 KiB pages. `llmtest`, `ttstest`
- * and `stttest` share that partition; NVS writes a replacement blob version
- * before erasing the previous one, so one record is budgeted at at most 24 KiB
- * (six data pages plus the blob-index page). Three max-sized records plus one
- * replacement version need at most 28 pages, leaving ample room in the
- * shared partition for namespace entries and NVS's reserved free page.
+/* NVS storage budget. partitions.csv gives the shared `nvs` partition
+ * 0x20000 = 128 KiB = thirty-two 4 KiB pages. `llmtest`, `ttstest` and
+ * `stttest` live in the `testcfg` namespace next to `appcfg` and Wi-Fi NVS
+ * data; NVS writes a replacement blob version before erasing the previous
+ * one, so one record is budgeted at at most 24 KiB (six data pages plus the
+ * blob-index page). Three max-sized records plus one replacement version need
+ * at most 28 pages, leaving room for namespace entries, appcfg/Wi-Fi records
+ * and NVS's reserved free page.
  * There is no separate character limit on system_prompt or the user message:
  * a saved system prompt is bounded only by this JSON/NVS budget and request
  * text by the available heap budget at request time. */

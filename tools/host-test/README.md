@@ -47,7 +47,7 @@ not a successful test.
   rejection, I/O failure rollback, and opening/clearing, using the shared
   `nvs_mock.c` partition-aware mock. This does not prove physical power-cut
   atomicity and never auto-erases NVS.
-- `test_llm_test_store.c` (`llm_test_store_mock`): dedicated `nvs_test`/`testcfg`
+- `test_llm_test_store.c` (`llm_test_store_mock`): shared `nvs`/`testcfg`
   keyed store coverage for `llmtest`/`ttstest`/`stttest`, long system-prompt
   round-trip, oversized-record rejection preserving the committed record,
   `erase_all()` failure handling, `appcfg` isolation, BOOT factory-reset clear

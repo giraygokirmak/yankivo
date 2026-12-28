@@ -1,4 +1,4 @@
-/* HOST-MOCK NVS evidence for the dedicated test-panel config store.
+/* HOST-MOCK NVS evidence for the test-panel config store in the shared nvs partition.
  * This is not physical power-cut or device acceptance evidence. */
 #include "unity.h"
 #include "llm_test_store.h"
@@ -160,13 +160,20 @@ static void test_long_prompt_roundtrip_and_oversized_record(void)
     ykv_alloc_budget_begin(110592U);
     char *panel_prompt_probe = (char *)malloc(prompt_length + 1U);
     TEST_ASSERT_NOT_NULL(panel_prompt_probe);
+    /* Keep the probe allocation observable at -O3 (GCC otherwise elides an
+     * unused malloc/free pair as a dead allocation). */
+    memset(panel_prompt_probe, 'p', prompt_length + 1U);
+    static volatile char *probe_sink;
+    probe_sink = panel_prompt_probe;
+    (void)probe_sink;
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
                       ykv_llm_test_store_save_key(YKV_LLM_TEST_STORE_KEY, &config,
                                                   &error));
     ykv_alloc_budget_end();
     TEST_ASSERT_TRUE(ykv_alloc_budget_peak() >= prompt_length + stored_size);
+    probe_sink = NULL;
     free(panel_prompt_probe);
-    const int entry = ykv_nvs_mock_entry_find(YKV_LLM_TEST_STORE_PARTITION,
+    const int entry = ykv_nvs_mock_entry_find("nvs",
                                               YKV_LLM_TEST_STORE_NAMESPACE,
                                               YKV_LLM_TEST_STORE_KEY);
     TEST_ASSERT_GREATER_THAN(-1, entry);
@@ -190,7 +197,7 @@ static void test_long_prompt_roundtrip_and_oversized_record(void)
     /* A corrupted record must be rejected cleanly and leave defaults. */
     const char *bad_blob = "{\"schema\":1,\"system_prompt\":";
     const int bad_entry = ykv_nvs_mock_entry_find(
-        YKV_LLM_TEST_STORE_PARTITION, YKV_LLM_TEST_STORE_NAMESPACE,
+        "nvs", YKV_LLM_TEST_STORE_NAMESPACE,
         YKV_LLM_TEST_STORE_KEY);
     TEST_ASSERT_GREATER_THAN(-1, bad_entry);
     TEST_ASSERT_EQUAL(ESP_OK, ykv_nvs_mock_entry_write(bad_entry, bad_blob,
@@ -243,7 +250,7 @@ static void test_long_prompt_roundtrip_and_oversized_record(void)
     free(prompt);
 }
 
-static void test_erase_all_clears_test_partition_only(void)
+static void test_erase_all_clears_test_namespace_only(void)
 {
     ykv_app_config_t app_config, app_loaded;
     make_complete_app_config(&app_config);
@@ -261,11 +268,13 @@ static void test_erase_all_clears_test_partition_only(void)
                                                   NULL));
 
     const char *error = NULL;
-    ykv_nvs_mock_set_erase_partition_result(ESP_FAIL);
+    ykv_nvs_mock_reset_write_commits();
+    ykv_nvs_mock_set_fail_write_commit(1);
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_IO,
                       ykv_llm_test_store_erase_all(&error));
     TEST_ASSERT_EQUAL_STRING("store_erase", error);
-    ykv_nvs_mock_set_erase_partition_result(ESP_OK);
+    ykv_nvs_mock_reset_write_commits();
+    ykv_nvs_mock_set_fail_write_commit(-1);
 
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
                       ykv_llm_test_store_erase_all(&error));
@@ -429,13 +438,15 @@ static void test_raw_snapshot_restore_never_erases(void)
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_NOT_FOUND,
         ykv_llm_test_store_load_key(YKV_STT_TEST_STORE_KEY, &tts_loaded, NULL));
     ykv_llm_test_wipe(&tts_loaded);
-    /* Partition erase failure must not affect per-key writes. */
-    ykv_nvs_mock_set_erase_partition_result(ESP_FAIL);
+    /* A failed testcfg erase must not affect per-key writes. */
+    ykv_nvs_mock_set_fail_write_commit(1);
     ykv_llm_test_defaults(&llm_loaded);
     TEST_ASSERT_EQUAL(YKV_LLM_TEST_STORE_OK,
         ykv_llm_test_store_load_key(YKV_LLM_TEST_STORE_KEY, &llm_loaded, NULL));
     TEST_ASSERT_EQUAL_STRING("old-llm", llm_loaded.model_id);
     ykv_llm_test_wipe(&llm_loaded);
+    ykv_nvs_mock_reset_write_commits();
+    ykv_nvs_mock_set_fail_write_commit(-1);
 
     for (int i = 0; i < 3; ++i) {
         if (snap[i] != NULL) {
@@ -453,7 +464,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_keyed_save_load_and_clear);
     RUN_TEST(test_long_prompt_roundtrip_and_oversized_record);
-    RUN_TEST(test_erase_all_clears_test_partition_only);
+    RUN_TEST(test_erase_all_clears_test_namespace_only);
     RUN_TEST(test_raw_snapshot_restore_never_erases);
     puts("HOST-MOCK NVS: no physical power-cut or device acceptance");
     return UNITY_END();

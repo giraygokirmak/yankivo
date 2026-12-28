@@ -47,7 +47,8 @@ bool ykv_provision_diagnostics_json(
     const char *ip_address,
     bool rssi_valid, int rssi,
     const char *join_state, const char *last_error,
-    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes);
+    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible);
 
 #ifdef __cplusplus
 }

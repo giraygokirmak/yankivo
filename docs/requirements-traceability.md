@@ -429,7 +429,7 @@ raw) and served with `Content-Encoding: gzip`; the rebuilt `yankivo.bin` = 0xFF7
 TTS test panel increment (2026-12-16): the portal now has a sibling TTS fieldset with base URL,
 model, voice id, timeout, dedicated full `Authorization: <value>` line, up to 8 custom headers
 excluding `Authorization`, request textarea, and a playable `<audio controls>` result. Endpoint
-configuration is stored as plaintext JSON in the dedicated `nvs_test`/`testcfg` store under
+configuration is stored as plaintext JSON in the shared `nvs`/`testcfg` store under
 `ttstest`; GET returns header names only and no values.
 `POST /api/tts-test/request` accepts `{"input":"..."}` with no fixed character cap (limited only by the 24 KiB request-body/heap budget; TTS input is not rewritten on-device and, since the 2026-12-27 long-answer increment, is sent complete in one streaming provider request; the former ~180-scalar sentence pieces introduced provider waits between pieces), calls
 `{base_url}/audio/speech` with the saved custom headers and CA validation, and streams the
@@ -499,7 +499,7 @@ remains **NOT EXECUTED**.
 
 STT test-panel increment (2026-12-17): the portal adds a separate `STT test paneli` fieldset
 (base URL, model, language, timeout, dedicated full `Authorization: <value>` line, up to 8
-custom headers excluding `Authorization`) stored in the dedicated `nvs_test`/`testcfg` store under `stttest`; GET exposes
+custom headers excluding `Authorization`) stored in the shared `nvs`/`testcfg` store under `stttest`; GET exposes
 header names only and empty POST values retain stored secrets. The shared test-panel record
 carries `language` (default `tr`). Timeout is a positive integer seconds value in the stored
 16-bit field (1-65535 s, default 30 s) for panel/POST, stored records and schema-4 `appcfg`;
@@ -909,7 +909,7 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   `system_prompt` (string, optional; omitting retains, `""` clears, duplicates and non-strings
   rejected), and both `encode_json` (NVS) and `public_json` (GET) include it. Persistence
   is bounded only by the `llmtest` JSON/NVS budget `YKV_LLM_TEST_JSON_MAX` = 24 KiB in the
-  dedicated `nvs_test`/`testcfg` partition (64 pages = 256 KiB; pre-update `appcfg` records are not
+  shared `nvs`/`testcfg` partition (64 pages = 256 KiB; pre-update `appcfg` records are not
   migrated); `YKV_LLM_TEST_PUBLIC_JSON_MAX` = 24 KiB + 256 bytes; prompt/config request bodies
   are bounded by `YKV_LLM_TEST_REQUEST_BODY_MAX` = 24 KiB (HTTP/heap budget).
 - **Request bodies.** `ykv_json_llm_request_size(model, system_prompt, transcript, extras,
@@ -964,7 +964,7 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
   `product_protocol`, `llm_test_config`, `llm_client_bounds`, `llm_client_transport`,
   `config_store_esp_mock`, `llm_test_store_mock`), including the config-store mock
   cases for old-schema rejection, first-setup replacement to generation 1, failed-first-setup
-  retry and corrupt schema-4 non-overwrite, the dedicated `nvs_test`/`testcfg` store test with an
+  retry and corrupt schema-4 non-overwrite, the shared `nvs`/`testcfg` store test with an
   18,606-character system prompt round-trip, oversized-record rejection preserving the committed
   record, `erase_all()` failure handling, `appcfg` isolation, factory-reset clear ordering and
   post-erase reuse, and the exact-budget/18,606-character regressions in `test_llm_test_config`
@@ -1035,13 +1035,13 @@ requirement that names REAL-UPSTREAM or ACOUSTIC, and the full product STT/turn/
 - **Long system prompt storage and save fix (2026-12-19).** An 18,606-character `system_prompt`
   save failed with HTTP 413 `body: too_large` because the shared 24 KiB `nvs` partition left a
   12 KiB one-record JSON budget. Test records (`llmtest`/`ttstest`/`stttest`) now live in the
-  dedicated `nvs_test` partition (`0x1C0000`/`0x40000`, 256 KiB = 64 NVS pages), namespace
+  shared 128 KiB `nvs` partition (`testcfg` namespace) (`0x1C0000`/`0x40000`, 256 KiB = 64 NVS pages), namespace
   `testcfg`, with `factory` `0x10000`/`0x190000`, `model` `0x1A0000`/`0x20000`, `nvs_test`
   `0x1C0000`/`0x40000`; this layout requires a full-layout flash. `YKV_LLM_TEST_JSON_MAX`,
   `YKV_LLM_TEST_REQUEST_BODY_MAX` and the panel config POST ceiling are 24 KiB;
   `YKV_LLM_TEST_PUBLIC_JSON_MAX` is 24 KiB + 256 bytes and GET allocates the response dynamically.
   Pre-update `appcfg` test records are explicitly not migrated; BOOT factory reset calls
-  `ykv_llm_test_store_erase_all()` (`nvs_flash_erase_partition("nvs_test")`) in addition to
+  `ykv_llm_test_store_erase_all()` (`nvs_erase_all` on `testcfg`) in addition to
   `ykv_config_store_clear(NULL)`. Host `ctest` 10/10 PASS including `llm_test_store_mock` and the
   exact-budget/18,606-character regressions. Board rebuild succeeded (`yankivo.bin` `0xfb810` =
   1,030,160 bytes, sha256
@@ -1226,7 +1226,7 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
 `CB3B4A4870F1919C8F108CEF5C9FA70E153CB9AE333873BCA6F5AAB55EE68140` (ESP-IDF v5.4.1
 `-Werror` fresh build, host `ctest` 11/11 PASS, flashed over COM7). Software/device evidence only.
 
-- **Reported bug:** changing Wi-Fi to SSID `unknown` / password `qwerty1234` (typed or selected
+- **Reported bug:** changing Wi-Fi to SSID `unknown` / an invalid test password (typed or selected
   from `/api/wifi/scan`) failed with `Kaydedilmedi; önceki ayarlar korunuyor: config: incomplete`.
   Device state was a staged first-setup `appcfg` (`wifi_ready:true`, `complete:false`, empty
   services) while test records `llmtest`/`ttstest`/`stttest` held the provider values. The portal
@@ -1241,7 +1241,7 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   password retains, `null` clears), `/api/config` still requires completeness, and
   `ykv_app_config_complete()` still gates turns.
 - **Host coverage:** `test_wifi_update_preserves_stage_and_complete` verifies staged
-  `unknown`/`qwerty1234` save keeps `complete=false` and default service fields, while a complete
+  `unknown` / redacted test password save keeps `complete=false` and default service fields, while a complete
   appcfg save keeps services/secrets and `complete=true`; `test_provisioning` asserts the new
   portal routing and absence of the old `fullMode`-only fetch. Host `ctest` 11/11 PASS
   (`-Wall -Wextra -Wpedantic -Werror`, unsanitized MinGW GCC 16.2.0); `design_audio_dsp.py
@@ -1249,7 +1249,7 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
 - **Physical/browser evidence:** COM7 flash and boot on v19 (`portal_asset_bytes:14281`, embedded
   portal SHA-256 `bcc9e87f773ad8555764741c2bf918d4edff7b68dcd7003cb65736c164266666` matching
   source). Headless Chrome CDP against the live portal confirmed staged manual entry and
-  scan-list selection both POST only `{wifi}` to `/api/wifi` with `unknown`/`qwerty1234` in the
+  scan-list selection both POST only `{wifi}` to `/api/wifi` with `unknown` / redacted test password in the
   captured request and show `Wi‑Fi kaydedildi, nesil 5`; complete service input posts
   `{wifi,stt,llm,tts}` to `/api/config`; a complete appcfg keeps `/api/config`. Physical
   `POST /api/wifi` returned `200 {"saved":true,"generation":5,"wifi_ready":true,"complete":false}`;
@@ -1265,3 +1265,48 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
 - **Limits:** `unknown` join success was not observed during the automated run (network absent
   from device scan at that time); full-service appcfg completion was browser-intercepted, not
   physically published. No password or token is recorded.
+
+## Increment 2026-12-28: 4 MB OTA layout, single 128 KiB NVS and embedded WakeNet model
+
+- **Layout:** `partitions.csv` replaces the 2 MB layout with a single `nvs`
+  `0x9000`/`0x20000` (128 KiB, 32 pages), `otadata` `0x29000`/0x2000, `phy_init` `0x2B000`/0x1000,
+  `ota_0` `0x30000`/0x1E0000 and `ota_1` `0x210000`/0x1E0000; `factory`, `model` and `nvs_test`
+  are removed. `sdkconfig.defaults` selects 4 MB flash, enables `BOOTLOADER_APP_ROLLBACK_ENABLE`
+  and preserves the committed lwIP values (`TCP_MSS=1200`, `TCP_RTO_TIME=500`, 16 KiB windows and
+  mailboxes). Test records now use the default `nvs` partition's `testcfg` namespace
+  (`llm_test_store.c`); `erase_all()` uses `nvs_erase_all` on that namespace only, so factory
+  reset clears `appcfg` and `testcfg` without touching Wi-Fi NVS data.
+- **Embedded model:** `srmodels.bin` (125,947 B, `wn9s_hijason`) is generated by `movemodel.py` at
+  build time and embedded in the application image; `wake_init()` calls `srmodel_load()` on the
+  embedded bytes instead of `esp_srmodel_init("model")`. Linker map places it in flash/DROM
+  (`0x3f41aaff`-`0x3f4396fa`) and `flash_args`/`flasher_args.json` contain no separate model write.
+- **OTA:** `POST /api/ota` streams a raw `application/octet-stream` body in 4 KiB chunks through
+  `esp_ota_begin(OTA_WITH_SEQUENTIAL_WRITES)`/`esp_ota_write()`/`esp_ota_end()`/
+  `esp_ota_set_boot_partition()`, rejects 415/411/413/400, aborts the passive slot on failure, never
+  buffers the image, and arms a deferred main-loop restart. `GET /api/ota/status` and
+  `/api/diagnostics` expose slot/version/next slot/state/rollback; `main.c` confirms a
+  `pending_verify` image only after portal, turn/WakeNet and audio startup succeed, otherwise rolls
+  back. The WebUI has a bottom `#ota` fieldset outside `#settings` with status, file input, upload
+  button, progress bar and Turkish errors (`XMLHttpRequest` upload progress).
+- **Host/build evidence:** host `ctest` 12/12 PASS (new `ota_support`; updated NVS mock/store and
+  provisioning/HTML assertions), `design_audio_dsp.py --check` PASS, ESP-IDF v5.4.1 `-Werror`
+  MinSizeRel+LTO build produced `yankivo.bin` 1,113,296 B (SHA-256
+  `E30824A979D2449CB908908B817D614FBB286B03C927F00D262B94F7BEF8647C`), 43% free in the 1,966,080 B
+  slot. Software/build evidence only.
+- **Migration and physical evidence (COM7):** pre-migration `GET /api/backup` was saved outside the
+  repository (`21,211` B, SHA-256 `0deca0cc0bfdc96deb0e64be8610d498699ec2d22eded74080a67e98de630758`;
+  plaintext secrets, never committed) and validated (`appcfg` Wi-Fi stage, `llmtest` 18,277-char
+  system prompt, `ttstest`, `stttest`). After `erase_flash` and full 4 MB layout flash, first boot
+  opened the setup AP with empty NVS; the operator restored the backup and the device joined
+  `corpse` (generation 3, `complete:false`, Wi-Fi-only staged appcfg, all test records intact).
+  Invalid OTA attempts returned 415 (`invalid_content_type`), 411 (`empty_body`), 413
+  (`too_large`), 400 (`invalid_image` after writing non-image bytes, passive slot aborted) and an
+  early connection close left `ota_0`/config untouched. Valid uploads switched
+  `ota_0 -> ota_1 -> ota_0 -> ota_1` with `state:"valid"`, `pending_verify:false`, generation 3
+  and identical `llmtest`/`ttstest`/`stttest` records after every restart. COM7 boot logs after OTA
+  show `WakeNet Hi, Jason model validated in embedded srmodels (direct WakeNet, no AFE);
+  bytes=125947`, `OTA image confirmed valid; slot=ota_1 result=0`, and `WakeNet Hi, Jason direct
+  model ready; runtime chunk=512 samples mono rate=16000; heap free=123224 largest=110592`.
+  Limits: OTA is unauthenticated trusted-LAN HTTP; signed firmware/secure boot and portal auth are
+  out of scope; a deliberately failing startup rollback test and a post-OTA physical audio/provider
+  turn were not executed. No secret values are recorded.
