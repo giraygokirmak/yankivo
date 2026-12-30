@@ -1331,6 +1331,19 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
 - **Playback latency:** the device pipeline/manual streaming player primes an 8 KiB (~170 ms at
   24 kHz mono) initial ring cushion instead of 85% of the ring, so sound starts as soon as the
   stream produces its first sentence while the ring continues filling as a stall cushion.
+- **Larger PSRAM rings:** the device pipeline ring prefers independent 16 KiB blocks in PSRAM, up
+  to 128 blocks = **2 MiB** (~43 s of 24 kHz mono PCM16), keeping a 256 KiB PSRAM reserve; without
+  PSRAM it falls back to the previous internal-RAM 4 KiB blocks (4-24 blocks, 16-96 KiB).
+  `POST /api/tts-test/play` likewise selects a PSRAM `xStreamBufferCreateStatic` ring up to 2 MiB
+  (candidates 2 MiB, 1 MiB, 512 KiB, 256 KiB, 128 KiB, 96 KiB ... 32 KiB) and primes only an
+  8 KiB initial cushion (`TTS_PLAY_PRIME_BYTES`). Device evidence after app-only flash
+  (`yankivo.bin` 1,372,736 B SHA-256
+  `2B9D6ED2DD441A87A69A97D38A55D5282512307C1F2F0F8E9185120276D07FE4`):
+  `PIPE: tts-ring bytes=2097152 psram=1 free=6443251 largest=6160384`,
+  `PIPE: play-feed ring=2097152 prime_ms=510 ...`, `TTS-PLAY-ALLOC: ring=2097152 psram=1 ...`,
+  and a half-second tone upload played with `TTS-PLAY: ms=483 dma_ovf=0 dma_active=0 result=0`.
+  This is log/HTTP evidence; long-duration uninterrupted acoustic playback remains operator
+  verification.
 - **WebUI:** `POST /api/tts-test/request` still returns a chunked streaming WAV to the browser
   (one synthetic 24 kHz mono 16-bit header + PCM). The panel decodes and schedules each arriving
   PCM chunk immediately with Web Audio (no wait for the complete blob), retains the patched WAV

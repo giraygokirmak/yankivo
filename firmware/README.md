@@ -246,9 +246,11 @@ Configuration rules:
   beyond these values caused downstream chunk sends to fail; keep the committed values.
 - The streamed answer pipeline decodes/plays on a dedicated task (`ykv_pipeplay`, core 1,
   priority 19, stack 5120) and the manual TTS player uses `ykv_ttsdec` with the same pinning; the
-  full-duplex RX drainer (`product_rx`) is pinned to core 0, priority 20. The raw provider-WAV
-  answer ring is a segmented ring of independent 4 KiB blocks (4-24 blocks, 16-96 KiB) sized from
-  free heap with a 24 KiB reserve (`PIPELINE_TTS_HEAP_RESERVE_BYTES`) so a fragmented largest free
+  full-duplex RX drainer (`product_rx`) is pinned to core 0, priority 20. The raw provider-stream
+  answer ring is a segmented ring of independent 16 KiB blocks in PSRAM (up to 128 blocks =
+  2 MiB, ~43 s of 24 kHz mono PCM16; 256 KiB PSRAM reserve). It falls back to the original
+  internal-RAM 4 KiB blocks (4-24 blocks, 16-96 KiB) with a 24 KiB reserve
+  (`PIPELINE_TTS_HEAP_RESERVE_BYTES`) only when PSRAM is unavailable, so a fragmented largest free
   block cannot shrink the provider/TLS stall cushion; a single contiguous stream buffer fell back
   to 32 KiB (~0.7 s) when the largest block was 40 KiB and a 0.5-0.7 s provider pause drained it.
   The ring/handles are published before the priority-19 decode/playback task is created. With the
@@ -256,7 +258,7 @@ Configuration rules:
   the first sample plays, then keeps filling the ring behind playback; short answers smaller than
   the cushion start at EOF. The decode loop exits promptly at EOF (0/5 ms receive slices) so the TX
   completion queue is not left idle-filled for a final flush write. Telemetry:
-  `PIPE: tts-ring bytes= free= largest=`, `PIPE: play-feed ring= prime_ms= feed_wait_ms=
+  `PIPE: tts-ring bytes= psram= free= largest=`, `PIPE: play-feed ring= prime_ms= feed_wait_ms=
   feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
   (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts
   only those inside an active `i2s_channel_write`).
@@ -274,12 +276,13 @@ Configuration rules:
   `sdkconfig.defaults.esp32s3` sets `CONFIG_MBEDTLS_HARDWARE_AES=n` to avoid an IDF v5.4.1
   AES-DMA lockup in WPA EAPOL handling, and the PSRAM-less ESP32 wake wrappers are compiled only
   for `esp32`. `esp_system`, `esp_hw_support`, `esp_mm` are non-LTO on S3 for the local
-  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,372,464 B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB ring
-  (`TTS_PLAY_PREFERRED_RING_BYTES`, candidates down to 32 KiB) filled in 4 KiB
-  chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1, priority 19, stack
-  5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes the ring (up to `capacity - 4 KiB`, or the full
-  WAV when shorter), then decodes and writes synchronously via `audio_playback_write` (no second
-  PCM ring/worker).
+  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,374,xxx B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 2 MiB PSRAM
+  ring (`TTS_PLAY_PREFERRED_RING_BYTES`, candidates down to 32 KiB when PSRAM is unavailable)
+  filled in 4 KiB chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1,
+  priority 19, stack 5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes only an 8 KiB initial
+  cushion (`TTS_PLAY_PRIME_BYTES`) while the ring keeps filling behind playback (or the full WAV
+  when shorter), then decodes and writes synchronously via `audio_playback_write` (no second PCM
+  ring/worker).
   The ring storage is a CPU-only jitter buffer, so it is allocated from PSRAM first
   (`heap_caps_malloc(MALLOC_CAP_SPIRAM)`, then internal RAM as fallback) and wrapped in a static
   stream buffer (`xStreamBufferCreateStatic` + caller-owned `StaticStreamBuffer_t`). Earlier

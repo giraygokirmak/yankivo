@@ -3119,7 +3119,11 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
 
 #define TTS_PLAY_MAX_BYTES (8U * 1024U * 1024U)
 #define TTS_PLAY_RX_CHUNK 4096U
-#define TTS_PLAY_PREFERRED_RING_BYTES 98304U
+/* S3 N16R8 has 8 MiB PSRAM; keep a deep CPU-only jitter buffer there so an
+ * upload/provider/Wi-Fi pause cannot drain the playback ring. Internal-RAM
+ * candidates still fall back to the previous 32-96 KiB sizes. */
+#define TTS_PLAY_PREFERRED_RING_BYTES (2U * 1024U * 1024U)
+#define TTS_PLAY_PRIME_BYTES 8192U
 #define TTS_PLAY_MIN_RING_BYTES 32768U
 /* Leave room for the 4 KiB RX chunk, 5 KiB decode stack and allocator/HTTP
  * overhead when choosing a ring that fits the current largest free block. */
@@ -3171,21 +3175,18 @@ static bool hw_audio_sink(const uint8_t *data, size_t length, void *opaque)
 /* Decode/playback runs apart from the HTTP worker so socket receive windows
  * can be drained in multi-kilobyte chunks without being stalled by real-time
  * I2S pacing (which previously caused small-window TCP stalls and DMA gaps).
- * The 96 KiB raw ring holds ~1.0 s of 48 kHz mono S16 source audio, so a rare
- * half-second TCP retransmit stall does not reach the I2S DMA. */
+ * The PSRAM-backed raw ring (up to 2 MiB, ~43 s of 24 kHz mono PCM16) absorbs
+ * upload/TCP retransmit stalls far beyond the old ~1 s cushion. */
 static void tts_play_decode_task(void *argument)
 {
     tts_play_ctx_t *ctx = (tts_play_ctx_t *)argument;
     uint8_t raw[2048];
     uint32_t consumed = 0U;
-    /* Start playback only once the ring is effectively full, so client
-     * start-up/slow start and a later retransmit stall are both absorbed
-     * before the DMA is enabled. The ring falls back to a smaller bound when
-     * earlier TLS/pipeline work has fragmented the largest free block. */
-    const size_t prime_limit = ctx->ring_capacity > TTS_PLAY_RX_CHUNK
-        ? ctx->ring_capacity - TTS_PLAY_RX_CHUNK : ctx->ring_capacity;
-    const size_t prime = (size_t)ctx->total < prime_limit
-                             ? (size_t)ctx->total : prime_limit;
+    /* Start once a short initial cushion has arrived; the ring keeps filling
+     * behind playback instead of waiting for the whole buffer (which would
+     * delay a large upload by many seconds). Short files start at EOF. */
+    const size_t prime = (size_t)ctx->total < TTS_PLAY_PRIME_BYTES
+                             ? (size_t)ctx->total : TTS_PLAY_PRIME_BYTES;
     while (!ctx->stop && xStreamBufferBytesAvailable(ctx->ring) < prime) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -3233,17 +3234,24 @@ static void tts_play_decode_task(void *argument)
  * ownership. */
 #define PIPELINE_TTS_RX_CHUNK 4096U
 #define PIPELINE_TTS_TASK_STACK 5120U
-/* The playback ring is a chain of independent 4 KiB blocks instead of one
- * contiguous stream buffer. After STT/LLM/TLS the largest free block can drop
- * to ~40 KiB even though free heap is ~78 KiB; a contiguous xStreamBuffer then
- * fell back to 32 KiB (~0.7 s of 16 kHz PCM) and a 0.5-0.7 s provider pause
- * drained it and cut the answer. Allocating the same capacity as small blocks
- * restores the ~52-96 KiB jitter cushion (~1.2-2.2 s) regardless of heap
- * fragmentation, while leaving a heap reserve for the decode task and TLS. */
+/* The playback ring is a chain of independent blocks instead of one contiguous
+ * stream buffer. It prefers PSRAM (16 KiB blocks, up to 128 = 2 MiB, ~43 s of
+ * 24 kHz mono PCM16) with a 256 KiB PSRAM reserve, so Wi-Fi/provider pauses far
+ * longer than the old ~1 s cushion do not reach the decoder. Without PSRAM the
+ * original internal-RAM 4 KiB blocks (4-24 blocks, 16-96 KiB) preserve the
+ * previous fragmented-heap cushion and leave a 24 KiB reserve. */
 #define PIPELINE_TTS_RING_BLOCK_BYTES 4096U
 #define PIPELINE_TTS_RING_MAX_BLOCKS 24U
 #define PIPELINE_TTS_RING_MIN_BLOCKS 4U
 #define PIPELINE_TTS_HEAP_RESERVE_BYTES 24576U
+/* S3 N16R8 has 8 MiB PSRAM: use 16 KiB blocks up to 2 MiB (128 blocks,
+ * ~43 s at 24 kHz mono PCM16) from PSRAM first, leaving 256 KiB PSRAM reserve.
+ * A segmented allocation keeps the ring independent of the largest free block.
+ * Boards without PSRAM keep the original internal-RAM 4 KiB-block ring (up to
+ * 96 KiB). */
+#define PIPELINE_TTS_RING_PSRAM_BLOCK_BYTES 16384U
+#define PIPELINE_TTS_RING_PSRAM_MAX_BLOCKS 128U
+#define PIPELINE_TTS_PSRAM_RESERVE_BYTES (256U * 1024U)
 /* Real-time answer decode/playback pacing. A 10 ms I2S block is only ~1330 us
  * at 48 kHz stereo; the TX pointer queue holds three 10 ms descriptors (30 ms)
  * beyond the active one. If this task is preempted for more than ~30 ms the
@@ -3266,14 +3274,16 @@ typedef struct {
 } pipeline_playback_t;
 
 typedef struct {
-    uint8_t *blocks[PIPELINE_TTS_RING_MAX_BLOCKS];
+    uint8_t *blocks[PIPELINE_TTS_RING_PSRAM_MAX_BLOCKS];
     size_t block_count;
+    size_t block_bytes;
     size_t capacity;
     size_t used;
     size_t head_block;
     size_t head_used;
     size_t tail_block;
     size_t tail_used;
+    bool in_psram;
     SemaphoreHandle_t lock;
 } pipeline_ring_t;
 
@@ -3282,6 +3292,37 @@ static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
     memset(ring, 0, sizeof(*ring));
     ring->lock = xSemaphoreCreateMutex();
     if (ring->lock == NULL) return false;
+    /* Prefer a large PSRAM ring on S3 N16R8: 16 KiB blocks up to 128 blocks
+     * (= 2 MiB, ~43 s of 24 kHz mono PCM16), keeping a 256 KiB PSRAM reserve. */
+    const size_t psram_free = heap_caps_get_free_size(
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (psram_free > PIPELINE_TTS_PSRAM_RESERVE_BYTES) {
+        size_t blocks = (psram_free - PIPELINE_TTS_PSRAM_RESERVE_BYTES) /
+                        PIPELINE_TTS_RING_PSRAM_BLOCK_BYTES;
+        if (blocks > PIPELINE_TTS_RING_PSRAM_MAX_BLOCKS) {
+            blocks = PIPELINE_TTS_RING_PSRAM_MAX_BLOCKS;
+        }
+        while (ring->block_count < blocks) {
+            uint8_t *block = (uint8_t *)heap_caps_malloc(
+                PIPELINE_TTS_RING_PSRAM_BLOCK_BYTES,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (block == NULL) break;
+            ring->blocks[ring->block_count++] = block;
+        }
+        if (ring->block_count >= PIPELINE_TTS_RING_MIN_BLOCKS) {
+            ring->block_bytes = PIPELINE_TTS_RING_PSRAM_BLOCK_BYTES;
+            ring->in_psram = true;
+            ring->capacity = ring->block_count * ring->block_bytes;
+            return true;
+        }
+        for (size_t i = 0U; i < ring->block_count; ++i) {
+            free(ring->blocks[i]);
+            ring->blocks[i] = NULL;
+        }
+        ring->block_count = 0U;
+    }
+    /* No PSRAM (or too little left): keep the original internal-RAM segmented
+     * 4 KiB-block ring, sized from free heap with the caller's reserve. */
     const size_t free_bytes = heap_caps_get_free_size(
         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (free_bytes <= reserve) {
@@ -3311,7 +3352,8 @@ static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
         ring->lock = NULL;
         return false;
     }
-    ring->capacity = ring->block_count * PIPELINE_TTS_RING_BLOCK_BYTES;
+    ring->block_bytes = PIPELINE_TTS_RING_BLOCK_BYTES;
+    ring->capacity = ring->block_count * ring->block_bytes;
     return true;
 }
 
@@ -3347,12 +3389,12 @@ static size_t pipeline_ring_send(pipeline_ring_t *ring, const uint8_t *data,
             take = length - sent;
             if (take > space) take = space;
             const size_t tail_left =
-                PIPELINE_TTS_RING_BLOCK_BYTES - ring->tail_used;
+                ring->block_bytes - ring->tail_used;
             if (take > tail_left) take = tail_left;
             memcpy(ring->blocks[ring->tail_block] + ring->tail_used,
                    data + sent, take);
             ring->tail_used += take;
-            if (ring->tail_used == PIPELINE_TTS_RING_BLOCK_BYTES) {
+            if (ring->tail_used == ring->block_bytes) {
                 ring->tail_used = 0U;
                 ++ring->tail_block;
                 if (ring->tail_block == ring->block_count) {
@@ -3381,12 +3423,12 @@ static size_t pipeline_ring_receive(pipeline_ring_t *ring, uint8_t *data,
             size_t take = capacity;
             if (take > ring->used) take = ring->used;
             const size_t head_left =
-                PIPELINE_TTS_RING_BLOCK_BYTES - ring->head_used;
+                ring->block_bytes - ring->head_used;
             if (take > head_left) take = head_left;
             memcpy(data, ring->blocks[ring->head_block] + ring->head_used,
                    take);
             ring->head_used += take;
-            if (ring->head_used == PIPELINE_TTS_RING_BLOCK_BYTES) {
+            if (ring->head_used == ring->block_bytes) {
                 ring->head_used = 0U;
                 ++ring->head_block;
                 if (ring->head_block == ring->block_count) {
@@ -3523,10 +3565,11 @@ static esp_err_t pipeline_tts_start(void *opaque)
         return ESP_FAIL;
     }
     /* The playback ring is the provider/TLS stall cushion: at 48 kHz output a
-     * 16 kHz 16-bit source streams at 32 kB/s (44.1 kB/s for a 22.05 kHz WAV),
-     * while the provider can pause for several hundred ms at stream start or
-     * during a Wi-Fi retransmit. Build the ring from independent 4 KiB blocks
-     * so a fragmented largest free block cannot shrink the cushion. */
+     * 16 kHz 16-bit source streams at 32 kB/s (48 kB/s for the OpenAI 24 kHz
+     * mono PCM stream), while the provider can pause for hundreds of ms or
+     * during a Wi-Fi retransmit. Build the ring from independent blocks and
+     * prefer PSRAM (16 KiB blocks, up to 2 MiB = ~43 s at 24 kHz mono); only
+     * when PSRAM is unavailable fall back to the internal-RAM 4 KiB blocks. */
     ctx->ring_capacity = 0U;
     if (!pipeline_ring_init(&ctx->ring, PIPELINE_TTS_HEAP_RESERVE_BYTES)) {
         return ESP_ERR_NO_MEM;
@@ -3556,8 +3599,9 @@ static esp_err_t pipeline_tts_start(void *opaque)
         pipeline_ring_deinit(&ctx->ring);
         return ESP_ERR_NO_MEM;
     }
-    uart_bridge_logf("PIPE: tts-ring bytes=%u free=%lu largest=%lu",
+    uart_bridge_logf("PIPE: tts-ring bytes=%u psram=%u free=%lu largest=%lu",
                      (unsigned)ctx->ring_capacity,
+                     ctx->ring.in_psram ? 1U : 0U,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     return ESP_OK;
@@ -3978,7 +4022,10 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
      * explicitly from PSRAM first, then internal RAM, and build a static
      * stream buffer around it (xStreamBufferCreateStatic never heap-allocates
      * its storage or control block). */
-    static const size_t ring_sizes[] = { 98304U, 65536U, 49152U, 32768U };
+    static const size_t ring_sizes[] = {
+        TTS_PLAY_PREFERRED_RING_BYTES, 1024U * 1024U, 512U * 1024U,
+        262144U, 131072U, 98304U, 65536U, 49152U, 32768U
+    };
     ctx.ring_capacity = 0U;
     ctx.ring = NULL;
     ctx.ring_storage = NULL;
