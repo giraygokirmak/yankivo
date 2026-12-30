@@ -10,7 +10,7 @@ any new behavior.
 
 > **CURRENT PRODUCT DISPOSITION — ACCEPTED (2026-12-25).** The end user physically tested and
 > accepted the working end-to-end product at `da5d51d`. Product runtime, real upstream STT -> turn
-> -> LLM -> TTS, the OpenClaw `/v1/chat/completions` channel, physical WakeNet9s “Hi, Jason”
+> -> LLM -> TTS, the OpenClaw `/v1/chat/completions` channel, physical WakeNet wake detection (current WakeNet10 `wn10_alexa` “Alexa”; historical WakeNet9s “Hi, Jason”)
 > detection/listening, configuration/credential persistence and backup/restore are complete.
 > **There is no open product test/implementation backlog; the sole named follow-up is unencrypted
 > plaintext credentials in NVS.** See [final physical acceptance](product-acceptance.md).
@@ -194,7 +194,7 @@ The gate order is:
 | H2b | SNTP and CA validation for STT, TTS and LLM; secret-free logs | Wrong/expired certificate fails with no bypass; SNTP blocked case; live-turn log audit clean. Authorized real-provider setup precedes full-turn H4; see section 11 |
 | H2c | Product memory feasibility: ring capacity/placement, sequential TLS, TTS chunks, wake-arena estimate, heap floor | Actual H2C-MEM-001 product memory/connection report. Labelled development mocks may exercise representative upstream stages during that report, but standalone mock traces do not close the gate or provide real-provider acceptance |
 | H3 | Real direct STT contract, error mapping/empty transcript and WER | Real-device STT calls with transient NVS credentials, contract/error evidence, sanitized WER table |
-| H3b | Ready English wake model before E2E; implemented selection is WakeNet9s `wn9s_hijason` | Actual-device wake/non-wake acoustic runs; physical detection/flow is accepted in the final product record |
+| H3b | Ready English wake model before E2E; implemented selection is WakeNet10 `wn10_alexa` (historical WakeNet9s `wn9s_hijason`) | Actual-device wake/non-wake acoustic runs; physical detection/flow is accepted in the final product record |
 | H4 | Wake/capture, real OpenClaw/TTS contracts and speaker path | End-to-end product acceptance; the initially proposed 10/10/timing/LED fields are historical measurement requirements, not claimed new counts |
 | H5 | Recovery, TLS/resource stability, memory and upstream restart | Original soak/fault-matrix procedure; final operator acceptance supersedes its blanket no-product/blocked disposition without inventing a duration or trend |
 
@@ -947,7 +947,7 @@ remain attached to their actual run.
 
 ## 14. H3b: ready English wake model (historical procedure; selection now implemented)
 
-The implemented selection is pre-trained **ESP-SR WakeNet9s `wn9s_hijason`, “Hi, Jason”**, not
+The implemented selection is pre-trained **ESP-SR WakeNet10 `wn10_alexa`, “Alexa”** (historical WakeNet9s `wn9s_hijason`, “Hi, Jason”), not
 microWakeWord. It is packaged from locked `espressif/esp-sr` 2.6.2 in firmware. The end user has
 physically exercised detection, listening, STT forwarding and the full accepted response chain.
 No model training occurred. The original licencing/third-party notice bookkeeping and FAR/FRR
@@ -993,9 +993,9 @@ wrong content type (415), empty body (411), oversized image (413), non-image byt
 slot aborted, running slot/config unchanged) and an early connection close. Real OTA uploads
 switched `ota_0 -> ota_1 -> ota_0 -> ota_1` with `state:"valid"`, `pending_verify:false`,
 `rollback_possible:true` after the first switch, and identical config/test records after each
-restart. Boot logs after OTA show `WakeNet Hi, Jason model validated in embedded srmodels (direct
+restart. Historical WakeNet9s boot logs after OTA show `WakeNet Hi, Jason model validated in embedded srmodels (direct
 WakeNet, no AFE); bytes=125947`, `OTA image confirmed valid; slot=ota_1 result=0`, and
-`WakeNet Hi, Jason direct model ready; runtime chunk=512 samples mono rate=16000` with
+`WakeNet Hi, Jason direct model ready; runtime chunk=512 samples mono rate=16000` with (current WakeNet10 log: `WakeNet Alexa model validated in embedded srmodels (direct WakeNet, no AFE); bytes=757473`, `WakeNet Alexa direct model ready; runtime chunk=...`).
 `free=123224 largest=110592`. Limits: OTA is unauthenticated trusted-LAN HTTP; signed
 firmware/secure boot, rollback of a deliberately corrupted startup image, and a physical
 microphone/LLM/TTS turn after OTA were not asserted by this run. No secret values are recorded.

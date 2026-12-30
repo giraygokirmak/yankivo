@@ -189,7 +189,7 @@ GPIO48'dir; iki pin de bu projede kullanılmaz.
   GND'ler ortak bağlanmalı ve iki 5V kaynağı aynı raya paralel verilmemeli. Bu, `YKV-HW-005`
   gereksinimiyle (regüle 5V ≥3 A) uyumludur. **Dikkat:** HAT'e harici 5V verilirken S3'ün J1-21
   (5V) pini HAT pin 2'den ayrılmalıdır; iki kaynak aynı raya paralel bağlanmamalıdır.
-- **Açık:** Harici 5V ile Voice HAT hoparlör akustik doğrulaması, WakeNet `Hi, Jason` ve
+- **Açık:** Harici 5V ile Voice HAT hoparlör akustik doğrulaması, WakeNet `Alexa` ve
   STT/LLM/TTS fiziksel turu; bunlar aşağıdaki doğrulama listesinde open maddelerdir.
 
 ## 3.1 USB-C soketleri

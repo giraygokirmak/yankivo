@@ -280,7 +280,7 @@ Configuration rules:
 - Current partition layout (`n16r8` branch, 16 MB flash): single `nvs` `0x9000`/`0x20000`
   (128 KiB, 32 NVS pages), `otadata` `0x29000`/0x2000, `phy_init` `0x2B000`/0x1000, `ota_0`
   `0x30000`/0x7E0000 and `ota_1` `0x810000`/`0x7E0000` (7.875 MiB each), with no `factory`,
-  `model` or `nvs_test` partition. The selected WakeNet `srmodels.bin` (125,947 B, `wn9s_hijason`)
+  `model` or `nvs_test` partition. The selected WakeNet `srmodels.bin` (757,473 B, `wn10_alexa`)
   is packed at build time and embedded in the application image (`.rodata`/DROM, symbols
   `_binary_srmodels_bin_start`/`_end`); `wake_init()` uses `srmodel_load()` and no model partition
   exists. A full layout flash (`erase_flash`, bootloader `0x0` for ESP32-S3, partition table

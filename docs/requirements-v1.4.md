@@ -15,7 +15,7 @@ unavailable configuration. Those are dated inception conditions, not the current
 
 > **Current disposition (2026-12-25):** the physical product is **ACCEPTED by the end user** for
 > end-to-end use, at source baseline `da5d51d`. Real STT/turn/OpenClaw LLM/TTS operation, physical
-> WakeNet9s wake/acoustic listening, product runtime, configuration/credential persistence and
+> WakeNet9s wake/acoustic listening (historical; current selection WakeNet10 `wn10_alexa` “Alexa”), product runtime, configuration/credential persistence and
 > backup/restore are complete. See [product acceptance](product-acceptance.md) and
 > [implementation supplement](requirements-v1.4-supplement.md), which govern the implemented
 > OpenClaw HTTP channel and WakeNet selection. The only named open follow-up is plaintext credential
@@ -394,11 +394,11 @@ Complete bounded parsing precedes any TTS call.
 
 | ID | Requirement | Phase | Acceptance criterion |
 |---|---|---|---|
-| YKV-WAKE-001 | H4 requires a ready pre-trained **English** wake model embedded in firmware. **Superseding implementation selection:** ESP-SR WakeNet9s `wn9s_hijason`, replacing the original microWakeWord candidate. No custom Turkish model, no training, no fine-tuning. | H3b | Firmware packages the locked ESP-SR 2.6.2 model, with provenance/notice in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md); physical “Hi, Jason” detection is accepted. |
+| YKV-WAKE-001 | H4 requires a ready pre-trained **English** wake model embedded in firmware. **Superseding implementation selection:** ESP-SR WakeNet10 `wn10_alexa` (“Alexa”), replacing the original microWakeWord candidate and the earlier WakeNet9s `wn9s_hijason` selection. No custom Turkish model, no training, no fine-tuning. | H3b | Firmware packages the locked ESP-SR 2.6.2 model, with provenance/notice in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md); physical wake detection is accepted (historical “Hi, Jason” on WakeNet9s; current “Alexa” on WakeNet10). |
 | YKV-WAKE-002 | Model source and third-party provenance are documented. | H3b | The modeled component/version and source are recorded; redistribution licence obligations require the normal build/package compliance check. |
-| YKV-WAKE-003 | The exact model file and wake phrase are selected and verified by implementation. | H3b | Selected: `wn9s_hijason`, phrase “Hi, Jason”; the packaged model and physical detection have been validated. |
+| YKV-WAKE-003 | The exact model file and wake phrase are selected and verified by implementation. | H3b | Selected: `wn10_alexa`, phrase “Alexa” (superseding historical `wn9s_hijason`/“Hi, Jason”); the packaged model and physical detection have been validated. |
 | YKV-WAKE-004 | Wake detection uses 16 kHz, 10 ms frames consistent with the microphone pipeline. | H3b | Frame timing matches capture. |
-| YKV-WAKE-005 | Physical wake performance is accepted by the end user. Numerical FAR/FRR values are not claimed unless an actual measurement table supplies them. | H3b | Physical “Hi, Jason” detection and following STT chain accepted; no unmeasured rates are invented. |
+| YKV-WAKE-005 | Physical wake performance is accepted by the end user. Numerical FAR/FRR values are not claimed unless an actual measurement table supplies them. | H3b | Physical wake detection and following STT chain accepted (historical “Hi, Jason”; current “Alexa”); no unmeasured rates are invented. |
 | YKV-WAKE-006 | Wake is disabled during playback and during processing. | H3b | No wake event during playback tests. |
 | YKV-WAKE-007 | A controlled test trigger exists for H1–H3 so a turn can be started before wake is integrated. It is not a shipped user feature. | H1 | Trigger documented and removable by build flag. |
 
@@ -556,7 +556,7 @@ an outstanding-work list. See [product acceptance](product-acceptance.md) for co
 | **H2b — TLS and time** | SNTP, CA validation for three upstreams, secret-free logs | Working real connection chain uses STA/time readiness and CA validation for HTTPS; configured HTTP development path remains explicit | Physical integration ACCEPTED 2026-12-25; negative-case fields not populated here |
 | **H2c — Memory feasibility** | Record/upload, sequential upstream requests, streaming TTS, wake arena | Bounded production implementation successfully supports the accepted PSRAM-less device; heap metrics remain separately reported | Physical integration ACCEPTED 2026-12-25; numeric memory fields not populated here |
 | **H3 — STT** | Direct `/v1` STT, multipart/fast streamed body, transcription handling | Real physical speech reaches configured STT within the accepted end-to-end turn; numeric WER is not invented | **ACCEPTED 2026-12-25**; numeric WER not populated by this declaration |
-| **H3b — Wake** | Pre-trained English model (implemented: ESP-SR WakeNet9s `wn9s_hijason`), license notice, FAR/FRR measurement, wake disabled in playback | Physical wake accepted; numeric measurement table uses actual supplied records only | Physical ACCEPTED 2026-12-25; numeric fields not populated by this declaration |
+| **H3b — Wake** | Pre-trained English model (implemented: ESP-SR WakeNet10 `wn10_alexa` “Alexa”; historical WakeNet9s `wn9s_hijason`), license notice, FAR/FRR measurement, wake disabled in playback | Physical wake accepted; numeric measurement table uses actual supplied records only | Physical ACCEPTED 2026-12-25; numeric fields not populated by this declaration |
 | **H4 — End-to-end** | Wake → capture → STT → OpenClaw LLM → TTS → playback, recovery and return to listening | Physical end-to-end product acceptance; precise counts/timings retained only where recorded | **ACCEPTED 2026-12-25**; numeric fields not populated by this declaration |
 | **H5 — Operational resilience** | Original template: 1 h soak, Wi-Fi loss, provider 429/5xx/timeout, LLM restart, memory trend | End user accepted real-world product operation and states no outstanding product item. No exact soak duration or fabricated trend is inferred | **ACCEPTED 2026-12-25**; numeric trend fields not populated by this declaration |
 
@@ -574,7 +574,7 @@ remaining raw-diagnostic/measurement details are not uncompleted product work.
 |---|---|
 | Onboard LED GPIO and active level, or absence of a software-controllable LED | Original board-revision detail; no invented GPIO. Portal state reporting is the accepted product interface. |
 | 32-bit I2S slot alignment / required shift | Fixed representation contract: production input is signed PCM16 in bits 31:16 (`pcm16 << 16`), selected slot filtered by the shared 36-tap Q15 FIR; no external meaningful-bit calibration is claimed. |
-| Wake model file, wake phrase and provenance | **Resolved:** ESP-SR 2.6.2 WakeNet9s `wn9s_hijason`, “Hi, Jason”. |
+| Wake model file, wake phrase and provenance | **Resolved:** ESP-SR 2.6.2 WakeNet10 `wn10_alexa`, “Alexa” (historical selection WakeNet9s `wn9s_hijason`, “Hi, Jason”). |
 | Achieved ring capacity and buffer placement | Original 12 s target. Deployed bounded shared-record capture and 192044-byte product arena are described in the implementation supplement and firmware source. |
 | mDNS hostname collision policy details | Original deterministic-policy requirement; implemented `yankivo.local` with configured hostname/IP fallback remains the documented normal operation. |
 

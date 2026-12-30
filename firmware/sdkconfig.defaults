@@ -1,6 +1,6 @@
 # Product Phase1 runtime: Wi-Fi (STA + fallback AP), NVS, mDNS, plain-HTTP portal,
-# direct OpenAI-compatible STT/LLM/TTS over HTTP on a trusted LAN, WakeNet9s
-# "Hi, Jason" wake word, and bounded play of a WAV response on the MAX98357A.
+# direct OpenAI-compatible STT/LLM/TTS over HTTP on a trusted LAN, WakeNet10
+# "Alexa" wake word, and bounded play of a WAV response on the MAX98357A.
 # HTTPS upstream verifies server certificates with the ESP x509 CA bundle.
 # Plain HTTP is opt-in per installation; the portal itself is trusted-LAN HTTP.
 CONFIG_IDF_TARGET="esp32s3"
@@ -101,11 +101,11 @@ CONFIG_MDNS_PREDEF_NETIF_STA=y
 CONFIG_MDNS_PREDEF_NETIF_AP=n
 CONFIG_MDNS_PREDEF_NETIF_ETH=n
 
-# WakeNet model selection: wn9s_hijason is the ESP-SR WakeNet9s "Hi, Jason"
-# variant. It is embedded in the application image and driven directly by
-# wake.c; the AFE path is not used. On the S3 target the prebuilt ESP-SR
-# libraries and the 8 MB PSRAM are used without the ESP32 PSRAM-less wrappers.
-CONFIG_SR_WN_WN9S_HIJASON=y
+# WakeNet model selection: wn10_alexa is the ESP-SR WakeNet10 "Alexa" variant.
+# It is embedded in the application image and driven directly by wake.c; the
+# AFE path is not used. On the S3 target the prebuilt ESP-SR libraries and the
+# 8 MB PSRAM are used without the ESP32 PSRAM-less wrappers.
+CONFIG_SR_WN_WN10_ALEXA=y
 
 # Keep the common Mozilla CA subset (same esp_crt_bundle_attach path, still
 # mandatory validation) and avoid the ~35 KiB cost of the full bundle.

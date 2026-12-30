@@ -14,7 +14,7 @@
 #include <string.h>
 
 #define WAKE_MODEL_INFO_EXPECTED \
-    "wakenet9_tts2h12v2_Hi,Jason_3_0.630_0.635"
+    "wakenet10_tts4h12q16p1_alexa_3_0.6_0.609"
 #define WAKE_MODEL_INFO_MAX_LINE 48U
 
 /* ABI-compatible with dl_lib_coefgetter_if.h model_info_t (20 bytes). */
@@ -41,7 +41,7 @@ static void wake_model_info_free(wake_model_info_t *info)
 
 /* Copy the first non-comment, non-empty line from the mapped model metadata
  * without trusting its length or NUL termination. Only the fixed packaged
- * Hi,Jason metadata is accepted. */
+ * Alexa metadata is accepted. */
 static bool wake_model_info_line(const char *data, int size, char *line,
                                  size_t line_size, size_t *line_len)
 {

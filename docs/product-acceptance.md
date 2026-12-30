@@ -21,7 +21,7 @@ claim that the accepted device does not work.
 ## Accepted physical flow
 
 ```text
-“Hi, Jason” (ESP-SR WakeNet9s)
+“Alexa” (ESP-SR WakeNet10 `wn10_alexa`; historical acceptance was WakeNet9s “Hi, Jason”)
   -> accepted-wake acknowledgement chime
   -> Voice HAT microphone capture
   -> configured STT transcription
@@ -41,7 +41,7 @@ backend or companion service is needed for a normal turn.
 | --- | --- | --- |
 | Full product STT -> turn -> LLM -> TTS chain | **ACCEPTED** | End-user physical end-to-end testing. |
 | OpenClaw channel integration | **ACCEPTED** | Operation through OpenClaw `/v1/chat/completions`. |
-| Physical wake-word detection and acoustic listening | **ACCEPTED** | WakeNet9s `wn9s_hijason` phrase “Hi, Jason” followed by capture/upstream delivery. |
+| Physical wake-word detection and acoustic listening | **ACCEPTED (historical WakeNet9s); WakeNet10 pending** | Historical acceptance on WakeNet9s `wn9s_hijason` phrase “Hi, Jason” followed by capture/upstream delivery. The current WakeNet10 `wn10_alexa` “Alexa” build validates its embedded model but its model creation/physical wake test is still open (see traceability increment 2026-12-30). |
 | Product runtime, credential/configuration storage and persistence | **ACCEPTED** | End-to-end integration and confirmation of the active stores. |
 | Configuration/test-record backup and restore | **ACCEPTED** | Confirmation of the working tested mechanism. |
 | Overall physical product use | **ACCEPTED** | End-user real-world use confirmation. |
@@ -77,8 +77,8 @@ not a separate new end-user acceptance.
 ## Requirements and evidence reconciliation
 
 The former `microWakeWord` selection and blanket “no OpenClaw integration” baseline statements
-were superseded by operator decision: the implemented wake engine is ESP-SR WakeNet9s
-`wn9s_hijason` and the selected LLM upstream is OpenClaw Chat Completions. The device's ability to
+were superseded by operator decision: the implemented wake engine was ESP-SR WakeNet9s
+`wn9s_hijason` and is now selected as ESP-SR WakeNet10 `wn10_alexa` (“Alexa”); the selected LLM upstream is OpenClaw Chat Completions. The device's ability to
 call an ordinary OpenAI-compatible `/v1` client endpoint is preserved.
 
 No historical negative result is rewritten into a pass. The acceptance is attributed to the end
@@ -87,7 +87,7 @@ Missing measurements are not an outstanding implementation backlog and do not re
 
 ## Component provenance
 
-The locked wake model is ESP-SR 2.6.2 `wn9s_hijason`; source and upstream notice are in
+The current selected wake model is ESP-SR 2.6.2 `wn10_alexa` (historical: `wn9s_hijason`); source and upstream notice are in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). This record does not claim third-party
 ownership or endorsement by a wake-word brand owner.
 

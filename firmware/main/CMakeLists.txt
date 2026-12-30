@@ -2,7 +2,7 @@
 # Content-Encoding: gzip; portal.html stays readable/editable. Reconfigure
 # when the source changes.
 set(YKV_PORTAL_GZ "${CMAKE_CURRENT_BINARY_DIR}/portal.html.gz")
-# The selected ESP-SR WakeNet model (wn9s_hijason) is packed into srmodels.bin
+# The selected ESP-SR WakeNet model (wn10_alexa) is packed into srmodels.bin
 # at build time and embedded in the application image, so an application OTA
 # updates firmware and wake model atomically. There is no model partition.
 set(YKV_ESP_SR_DIR "${CMAKE_CURRENT_LIST_DIR}/../managed_components/espressif__esp-sr")

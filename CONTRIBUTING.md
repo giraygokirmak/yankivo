@@ -1,7 +1,7 @@
 # Contributing to Yankivo
 
 Thank you for your interest! Yankivo is a working, physically accepted ESP32-WROOM voice product
-using a Google AIY Voice HAT V1, ESP-SR WakeNet9s “Hi, Jason” wake detection, configured STT/TTS
+using a Google AIY Voice HAT V1, ESP-SR WakeNet10 “Alexa” wake detection, configured STT/TTS
 services and OpenClaw `/v1/chat/completions`. The current product status and acceptance scope are
 in [docs/product-acceptance.md](docs/product-acceptance.md).
 

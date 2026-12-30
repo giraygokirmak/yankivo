@@ -14,7 +14,7 @@ Yankivo is a working, physically accepted ESP32-WROOM/NodeMCU-32S voice device w
 Voice HAT V1. The accepted flow is:
 
 ```text
-“Hi, Jason” wake -> acknowledgement cue -> Voice HAT capture -> configured STT
+“Alexa” wake (ESP-SR WakeNet10 `wn10_alexa`) -> acknowledgement cue -> Voice HAT capture -> configured STT
  -> OpenClaw /v1/chat/completions -> configured TTS -> Voice HAT playback
  -> idle/listening again
 ```
@@ -57,7 +57,7 @@ Physical extraction can recover them; encryption is not implemented.
 3. The main `#settings` form saves the separate schema-4 `appcfg` product configuration used by
    `turn.c` and `POST /api/turn`. Panel saves do not fill `appcfg`; save the full main settings
    separately if that path is needed.
-4. Say **“Hi, Jason”**, wait for the cue and speak. Recording ends on silence or Stop, then
+4. Say **“Alexa”**, wait for the cue and speak. Recording ends on silence or Stop, then
    STT → LLM → TTS runs automatically. A thinking/heartbeat prompt may play while waiting.
    Microphone and wake listening stay disabled until playback teardown; speaking during the
    shared 6000 ms follow-up window continues the conversation without another wake/chime.
@@ -72,7 +72,7 @@ diagnostics are optional.
 
 ```text
 HAT microphone ──I2S──> ESP32 firmware
-                          ├── ESP-SR WakeNet9s: “Hi, Jason”
+                          ├── ESP-SR WakeNet10: “Alexa”
                           ├── HTTP(S): configured STT (/v1/audio/transcriptions)
                           ├── HTTP(S): OpenClaw channel (/v1/chat/completions, stream:true SSE)
                           └── HTTP(S): configured TTS (/v1/audio/speech, WAV)

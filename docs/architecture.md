@@ -12,8 +12,8 @@ Google AIY Voice HAT V1 microphone
                 ▼
 ESP32-WROOM / NodeMCU-32S firmware
                 │ select slot, 36-tap FIR + 3:1 decimation (<<16 S16-high-word scale)
-                │ direct WakeNet9s at 16 kHz, half duplex without AEC/barge-in
-                │ “Hi, Jason” wake -> 120 ms acknowledgement -> capture
+                │ direct WakeNet10 at 16 kHz, half duplex without AEC/barge-in
+                │ “Alexa” wake -> 120 ms acknowledgement -> capture
                 ├── STT: HTTP(S) {base_url}/audio/transcriptions
                 │           │ streamed multipart PCM16 mono WAV
                 │           ▼
@@ -70,7 +70,7 @@ compensated. The legacy stereo host API remains a thin wrapper over the same loo
 equal-weight `/2^32` stereo average. Measurements are software evidence only; see
 [audio measurements](capture-dsp-measurements.md).
 
-The pre-trained ESP-SR WakeNet9s `wn9s_hijason` model is packed into `srmodels.bin` at build time
+The pre-trained ESP-SR WakeNet10 `wn10_alexa` model is packed into `srmodels.bin` at build time
 and embedded in the application image (`.rodata`/DROM); `wake_init()` loads it with
 `srmodel_load()` and there is no model partition. It confirms both model and phrase at runtime. The ESP32 has no PSRAM; the listener drives WakeNet directly
 without the PSRAM-requiring AFE pipeline. It accumulates 10 ms capture blocks into the model's

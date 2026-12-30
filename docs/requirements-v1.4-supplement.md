@@ -7,7 +7,7 @@ Historical test requirements and evidence are not rewritten into passes.
 
 **The end user accepted the real device as a working end-to-end product.** The accepted source
 baseline is `da5d51d`. Product runtime, real upstream STT -> turn -> LLM -> TTS, OpenClaw
-`/v1/chat/completions`, physical WakeNet9s “Hi, Jason” detection, capture/acoustic listening,
+`/v1/chat/completions`, physical WakeNet9s “Hi, Jason” detection (historical; superseded by WakeNet10 “Alexa”), capture/acoustic listening,
 credential/config persistence and backup/restore are **COMPLETE / ACCEPTED** by end-user physical
 testing. There is no outstanding implementation task in those scopes. The sole follow-up named by
 the operator is the unencrypted plaintext storage of credentials in NVS.
@@ -92,10 +92,10 @@ invent missing numeric measurements.
 
 ## Wake word and acceptance state
 
-- Plain ESP32 uses ready ESP-SR WakeNet9s **`wn9s_hijason`, phrase “Hi, Jason”**, not S3/P4-gated
-  WakeNet9 models. AEC/NS/VAD/AGC are off, wake detection only and mono interleaved PCM.
+- Historical plain-ESP32 selection: ready ESP-SR WakeNet9s **`wn9s_hijason`, phrase “Hi, Jason”**.
+  Current target selection (2026-12-30) is WakeNet10 **`wn10_alexa`, phrase “Alexa”**, packaged into the embedded `srmodels.bin` for ESP32-S3 N16R8; see [requirements-traceability.md](requirements-traceability.md). AEC/NS/VAD/AGC are off, wake detection only and mono interleaved PCM.
   Component/model provenance and upstream notices are in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-- **Implementation update (2026-12-21), now physically accepted:** WakeNet9s “Hi, Jason” detection
+- **Implementation update (2026-12-21), now physically accepted (historical WakeNet9s build):** WakeNet9s “Hi, Jason” detection
   starts the same device recording flow as the STT panel Voice HAT record button
   (`/api/stt-test/record/start`) when `wifi_ready` and audio are available. The shared saved-record
   chain can also operate while the separate product `appcfg` is staged (`complete:false`); this
@@ -114,7 +114,7 @@ invent missing numeric measurements.
   ordering (`TTS-PLAY` → `WAKE-TONE: blocks=12 ... result=0` → `STT-REC` → `THINK` → `PIPE: done`)
   and absence of the cue on panel starts.
 - 48 kHz/10 ms RX blocks provide 16 kHz mono PCM. Because this plain ESP32 has no PSRAM and the
-  ESP-SR AFE path allocates a PSRAM-only ring buffer, the wake task drives WakeNet9s directly
+  ESP-SR AFE path allocates a PSRAM-only ring buffer, the wake task drives the selected WakeNet model directly (currently WakeNet10 `wn10_alexa`, historically WakeNet9s `wn9s_hijason`)
   from the Voice HAT capture callback: it accumulates 160-sample blocks into the model's runtime
   512-sample chunk and keeps the remainder across chunks. The model is created only while
   listening is eligible and destroyed synchronously on disable or detection before the shared

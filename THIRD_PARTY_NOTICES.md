@@ -5,14 +5,13 @@ cover third-party software or model identifiers explicitly used by the firmware 
 transitively resolved components carry their own notices in their installed distributions; retain
 those notices with any binary or component redistribution.
 
-## ESP-SR / WakeNet9s / “Hi, Jason”
+## ESP-SR / WakeNet10 / “Alexa”
 
 - Component: `espressif/esp-sr`, version **2.6.2**, pinned in `firmware/main/idf_component.yml` and
   `firmware/dependencies.lock`.
 - Source: <https://github.com/espressif/esp-sr>
-- Model: **`wn9s_hijason`**, supplied by the ESP-SR model partition for plain ESP32. Runtime code
-  checks the model name, API compatibility and wake phrase rather than accepting an arbitrary model.
-- Wake phrase: **Hi, Jason**. The phrase is an unmodified pre-trained ESP-SR model selection, not
+- Model: **`wn10_alexa`**, supplied by the ESP-SR model package and embedded in the application image (`srmodels.bin`). Historical WakeNet9s selection **`wn9s_hijason`** is no longer selectable by the current configuration. Runtime code checks the model name, API compatibility, the `p1` model metadata and wake phrase rather than accepting an arbitrary model.
+- Wake phrase: **Alexa** (historical WakeNet9s phrase **Hi, Jason**). The phrase is an unmodified pre-trained ESP-SR model selection, not
   Yankivo training, fine-tuning or custom model creation.
 - Component licence notice:
   <https://github.com/espressif/esp-sr/blob/master/LICENSE>
@@ -42,7 +41,7 @@ THE SOFTWARE.
 Espressif's wake-word warning states that wake-word product names, logos and brands belong to
 their respective owners, that examples do not imply affiliation or endorsement, and that relevant
 rightsholder authorization may be necessary for commercial use. This inclusion does not imply an
-endorsement by any wake-word trademark owner. No separate rights assertion about “Hi, Jason” is
+endorsement by any wake-word trademark owner. No separate rights assertion about “Alexa” (or the historical “Hi, Jason” selection) is
 made here beyond the model provenance and that upstream warning.
 
 ## OpenAI-compatible HTTP APIs / OpenClaw

@@ -17,25 +17,28 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Drive the selected WakeNet9s model directly from the Voice HAT MEMS PCM
+/* Drive the selected WakeNet10 model directly from the Voice HAT MEMS PCM
  * stream. On the original PSRAM-less ESP32 the AFE path is unusable (its ring
  * buffer needs MALLOC_CAP_SPIRAM); the ESP32-S3-DevKitC-1 N16R8 keeps the same
  * direct path so the captured PCM and wake behaviour stay bounded and tested. */
 extern const uint8_t ykv_srmodels_bin_start[] __asm("_binary_srmodels_bin_start");
 extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
 
-#define WAKE_MODEL_NAME "wn9s_hijason"
-#define WAKE_MODEL_DATA_FILE "wn9_data"
-#define WAKE_MODEL_INDEX_FILE "wn9_index"
+#define WAKE_MODEL_NAME "wn10_alexa"
+#define WAKE_MODEL_DATA_FILE "wn10_data"
 #define WAKE_MODEL_INFO_FILE "_MODEL_INFO_"
-#define WAKE_MODEL_INFO_TEXT "wakenet9_tts2h12v2_Hi,Jason_3_0.630_0.635"
-#define WAKE_MODEL_DATA_BYTES 124545U
-#define WAKE_MODEL_INDEX_BYTES 1200U
+#define WAKE_MODEL_WORD_NAME "alexa"
+#define WAKE_MODEL_INFO_TEXT "wakenet10_tts4h12q16p1_alexa_3_0.6_0.609"
+#define WAKE_MODEL_DATA_BYTES 757312U
 #define WAKE_MODEL_RATE_HZ 16000
 #define WAKE_MAX_CHUNK_SAMPLES 1024U
 #define WAKE_CAPTURE_DURATION_MS 3600000U
 #define WAKE_RETRY_DELAY_MS 500U
 #define WAKE_IDLE_POLL_MS 50U
+/* WakeNet10 is an ESP-DL/flatbuffers C++ model; creating it uses markedly
+ * deeper call chains than the older C WakeNet9s path. Keep headroom so the
+ * model constructor never overflows the wake task stack. */
+#define WAKE_TASK_STACK_BYTES 24576U
 /* Vendor model_create() has unchecked allocations after its outer malloc.
  * Require enough free/internal largest-block headroom before calling it so a
  * transient low-memory state skips listening instead of partially building a
@@ -97,10 +100,10 @@ static bool wake_info_payload_matches(const char *data, int size)
 
 /* Validate the embedded srmodels image in flash before any vendor model
  * creation. The selected model is packaged by Kconfig into the application
- * image, so an unexpected or partial image must never be treated as Hi, Jason. */
+ * image, so an unexpected or partial image must never be treated as Alexa. */
 static esp_err_t wake_validate_model(srmodel_list_t *models)
 {
-#if !defined(CONFIG_SR_WN_WN9S_HIJASON)
+#if !defined(CONFIG_SR_WN_WN10_ALEXA)
     (void)models;
     return ESP_ERR_NOT_SUPPORTED;
 #else
@@ -121,21 +124,24 @@ static esp_err_t wake_validate_model(srmodel_list_t *models)
     const srmodel_data_t *model = models->model_data[found];
     if (model == NULL || model->num <= 0 || model->files == NULL ||
         model->data == NULL || model->sizes == NULL) return ESP_ERR_NOT_FOUND;
+    /* WakeNet10 packages exactly two files per model: wn10_data and
+     * _MODEL_INFO_ (there is no wn9_index equivalent). */
     bool data_ok = false;
-    bool index_ok = false;
     bool info_ok = false;
+    unsigned matched = 0U;
     for (int i = 0; i < model->num; ++i) {
         const char *name = model->files[i];
         if (name == NULL || model->data[i] == NULL) continue;
         if (strcmp(name, WAKE_MODEL_DATA_FILE) == 0) {
             data_ok = (unsigned)model->sizes[i] == WAKE_MODEL_DATA_BYTES;
-        } else if (strcmp(name, WAKE_MODEL_INDEX_FILE) == 0) {
-            index_ok = (unsigned)model->sizes[i] == WAKE_MODEL_INDEX_BYTES;
+            ++matched;
         } else if (strcmp(name, WAKE_MODEL_INFO_FILE) == 0) {
             info_ok = wake_info_payload_matches(model->data[i], model->sizes[i]);
+            ++matched;
         }
     }
-    return data_ok && index_ok && info_ok ? ESP_OK : ESP_ERR_NOT_FOUND;
+    return matched == 2U && model->num == 2 && data_ok && info_ok
+        ? ESP_OK : ESP_ERR_NOT_FOUND;
 #endif
 }
 
@@ -204,11 +210,11 @@ static model_iface_data_t *wake_create_model(wake_context_t *context,
     const char *word = words > 0 ? s_iface->get_word_name(model, 1) : NULL;
     if (channels != 1 || chunk <= 0 || (unsigned)chunk > WAKE_MAX_CHUNK_SAMPLES ||
         rate != WAKE_MODEL_RATE_HZ || words != 1 || word == NULL ||
-        strcmp(word, "Hi,Jason") != 0) {
+        strcmp(word, WAKE_MODEL_WORD_NAME) != 0) {
         uart_bridge_logf("WakeNet model metadata rejected: chunk=%d channels=%d rate=%d "
                          "words=%d word_match=%u",
                          chunk, channels, rate, words,
-                         word != NULL && strcmp(word, "Hi,Jason") == 0 ? 1U : 0U);
+                         word != NULL && strcmp(word, WAKE_MODEL_WORD_NAME) == 0 ? 1U : 0U);
         s_iface->destroy(model);
         uart_bridge_logf("WakeNet model destroy heap after: free=%lu largest=%lu",
                          (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
@@ -217,7 +223,7 @@ static model_iface_data_t *wake_create_model(wake_context_t *context,
         return NULL;
     }
     context->chunk_samples = chunk;
-    uart_bridge_logf("WakeNet Hi, Jason direct model ready; runtime chunk=%d samples mono "
+    uart_bridge_logf("WakeNet Alexa direct model ready; runtime chunk=%d samples mono "
                      "rate=%d; heap free=%lu largest=%lu",
                      chunk, rate,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
@@ -245,10 +251,11 @@ static bool wake_capture_block(const int16_t *samples, void *opaque)
     for (unsigned i = 0U; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
         context->chunk[context->filled++] = samples[i];
         if (context->filled != context->chunk_samples) continue;
-        /* wn9s_hijason consumes 512 samples per call (32 ms at 16 kHz),
-         * while the Voice HAT capture callback supplies 160-sample blocks.
-         * Accumulate across block boundaries and keep the remainder for the
-         * next chunk instead of assuming the sizes divide evenly. */
+        /* The selected WakeNet model consumes its own chunk size (for
+         * example 512 samples = 32 ms at 16 kHz), while the Voice HAT
+         * capture callback supplies 160-sample blocks. Accumulate across
+         * block boundaries and keep the remainder for the next chunk
+         * instead of assuming the sizes divide evenly. */
         const wakenet_state_t state = s_iface->detect(context->model, context->chunk);
         context->filled = 0;
         if (state == WAKENET_DETECTED || (int)state > 0) {
@@ -326,7 +333,7 @@ static void wake_task(void *argument)
              * re-checks every busy/exclusive/configuration gate, so a lost
              * race is simply ignored and the listener can resume. */
             if (wake_ready()) {
-                uart_bridge_logf("WakeNet Hi, Jason detected; heap free=%lu largest=%lu",
+                uart_bridge_logf("WakeNet Alexa detected; heap free=%lu largest=%lu",
                                  (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
                 if (!portal_wake_record_start()) {
@@ -362,12 +369,12 @@ esp_err_t wake_init(void)
         return ESP_ERR_NOT_FOUND;
     }
     s_iface = iface;
-    uart_bridge_logf("WakeNet Hi, Jason model validated in embedded srmodels (direct WakeNet, "
+    uart_bridge_logf("WakeNet Alexa model validated in embedded srmodels (direct WakeNet, "
                      "no AFE); bytes=%lu heap free=%lu largest=%lu",
                      (unsigned long)embedded_bytes,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    if (xTaskCreate(wake_task, "wake", 8192, NULL, 5, &s_task) != pdPASS) {
+    if (xTaskCreate(wake_task, "wake", WAKE_TASK_STACK_BYTES, NULL, 5, &s_task) != pdPASS) {
         s_iface = NULL;
         s_task = NULL;
         return ESP_ERR_NO_MEM;

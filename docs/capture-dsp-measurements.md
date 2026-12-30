@@ -183,7 +183,7 @@ sizing/prime logic, not by a new long-answer run.
 
 ### Wake-word check on v16 (`wake-test-1798358881314850400`)
 
-WakeNet `Hi, Jason` was detected from the laptop speaker, `WAKE-TONE: blocks=12 ms=181 result=0`,
+Historical WakeNet9s measurement (pre-WakeNet10 switch): WakeNet `Hi, Jason` was detected from the laptop speaker, `WAKE-TONE: blocks=12 ms=181 result=0`,
 `STT-REC: ring bytes=65536 free=43972`, upload HTTP 200 for the 6000 ms silence window (no speech
 after the wake phrase in this run), silent local close and WakeNet re-arm, with no `memory` error.
 Acoustic detection from the fixed laptop speaker is marginal (one detection across several
