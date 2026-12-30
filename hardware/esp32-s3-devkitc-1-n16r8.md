@@ -172,17 +172,25 @@ GPIO48'dir; iki pin de bu projede kullanılmaz.
   `heap_caps_malloc(MALLOC_CAP_SPIRAM)` (yedek: iç RAM) + `xStreamBufferCreateStatic` ile
   ayrılıyor; `TTS-PLAY-ALLOC` ring boyutu, PSRAM kullanımı ve heap durumunu loglar. Arka arkaya
   12/12 `/api/tts-test` + `/api/tts-test/play` isteği 200 döndü (`ring=98304 psram=1`).
-- **Hoparlör tanılaması (2026-12-30, açık):** `/api/tts-test/play` 200 dönerken COM9'da
+- **Hoparlör tanılaması (2026-12-30):** `/api/tts-test/play` 200 dönerken COM9'da
   `TTS-PLAY: ms=2563 dma_ovf=0 dma_active=0 result=0 dma_blocks=257 pcm_blocks=254
   pad_high=7 pad_low=7 amp_high=1 amp_low=0` görüldü. Yani yazılım 32-bit stereo 48 kHz çerçeveleri
   TX DMA'ya yazıyor (`pcm_blocks=254` sıfır olmayan blok), BCLK/LRCLK/DOUT pad'lerinde hem yüksek
   hem düşük seviye ölçülüyor (mask bitleri 2^0=BCLK, 2^1=LRCLK, 2^2=DOUT; 7=üçü de) ve AMP_ENABLE
-  (GPIO21) oynatma boyunca yüksek kalıyor. Yazılım tarafında saat/veri/AMP açık; hoparlörden ses
-  gelmemesi donanım tarafında aranmalı: MAX98357A beslemesi (VIN 5V/3V3), SD_MODE/SD bağlantısı,
-  BCLK-LRCLK-DIN kabloları ve hoparlör BTL bağlantısı. Bu pad gözlemleri elektriksel ölçüm veya
-  akustik kanıt değildir; multimetre ile GPIO21 ve HAT pin 36 / MAX98357A SD_MODE ölçümü gerekir.
-- **Henüz yapılmadı:** Voice HAT bağlıyken hoparlör akustik doğrulaması, WakeNet `Hi, Jason` ve
-  STT/LLM/TTS fiziksel turu; bunlar aşağıdaki doğrulama listesinde açık maddelerdir.
+  (GPIO21) oynatma boyunca yüksek kalıyor. Bu pad gözlemleri elektriksel ölçüm veya akustik kanıt
+  değildir.
+- **5V besleme kök nedeni (2026-12-30, operatör ölçümü):** DevKitC'nin USB-C soketinden 5V/MCU
+  pinine gelen gerilim yalnız ~4,6 V'tur (USB VBUS'a seri diyot düşümü). Voice HAT V1 bu ~4,6 V
+  ile beslenince 5V rayı ~0,45 V'a çöküyor (operatör ölçümü; enerjisiz 5V-GND direnci 40 MΩ'dan
+  düşerek kısa devre göstermiyor, GND sürekliliği ve pin 2/6 kablolaması doğru). Aynı HAT
+  **doğrudan 4,98 V** ile beslenince ray sabit ~4,9 V'ta kalıyor ve çökmüyor. Yani HAT arızalı
+  değil; DevKitC'nin diyotlu USB 5V passthrough'u yetersiz. Çözüm: HAT 5V rayı **harici regüle
+  5V (≥2,5–3 A)** kaynaktan beslenmeli (HAT pin 2 + GND pin 6), S3 ayrı USB'den çalışmalı,
+  GND'ler ortak bağlanmalı ve iki 5V kaynağı aynı raya paralel verilmemeli. Bu, `YKV-HW-005`
+  gereksinimiyle (regüle 5V ≥3 A) uyumludur. **Dikkat:** HAT'e harici 5V verilirken S3'ün J1-21
+  (5V) pini HAT pin 2'den ayrılmalıdır; iki kaynak aynı raya paralel bağlanmamalıdır.
+- **Açık:** Harici 5V ile Voice HAT hoparlör akustik doğrulaması, WakeNet `Hi, Jason` ve
+  STT/LLM/TTS fiziksel turu; bunlar aşağıdaki doğrulama listesinde open maddelerdir.
 
 ## 3.1 USB-C soketleri
 
