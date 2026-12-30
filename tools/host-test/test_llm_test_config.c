@@ -584,6 +584,8 @@ static void test_rejections(void)
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
         "{\"name\":\"stream\",\"type\":\"string\",\"value\":\"x\"}]}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
+        "{\"name\":\"sample_rate\",\"type\":\"number\",\"value\":\"16000\"}]}",
+        "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
         "{\"name\":\"user\",\"type\":\"string\",\"value\":\"a\"},"
         "{\"name\":\"USER\",\"type\":\"string\",\"value\":\"b\"}]}",
         "{\"base_url\":\"https://api.example.com/v1\",\"model_id\":\"m\",\"extras\":["
@@ -1231,7 +1233,8 @@ static void test_long_prompt_allocation_budget(void)
     TEST_ASSERT_EQUAL_UINT32((uint32_t)(tts_size - 1U), (uint32_t)tts_n);
     TEST_ASSERT_NOT_NULL(strstr(tts_request, prompt));
     TEST_ASSERT_NOT_NULL(strstr(tts_request,
-        "\"response_format\":\"wav\",\"speed\":1.05"));
+        "\"response_format\":\"pcm\",\"stream\":true,\"sample_rate\":24000,"
+        "\"speed\":1.05"));
     TEST_ASSERT_NOT_NULL(strstr(tts_request, "\"user\":\"yankivo/esp32/main\""));
     free(tts_request);
     free(stored_json);

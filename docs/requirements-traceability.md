@@ -1310,3 +1310,46 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   Limits: OTA is unauthenticated trusted-LAN HTTP; signed firmware/secure boot and portal auth are
   out of scope; a deliberately failing startup rollback test and a post-OTA physical audio/provider
   turn were not executed. No secret values are recorded.
+
+## Increment 2026-12-30: OpenAI TTS `stream:true` raw PCM and direct streaming playback
+
+- **Request:** TTS calls now send the complete input in one OpenAI-compatible streaming request:
+  `response_format:pcm`, `stream:true`, `sample_rate:24000`, `speed` (plus saved extras and
+  custom headers), and `Accept: audio/pcm, audio/wav`. The explicit `sample_rate` makes an
+  OpenAI-compatible Speaches server resample native Piper rates (for example 22.05 kHz) to the
+  24 kHz declared by the synthetic streaming header. `sample_rate` is reserved like `stream`,
+  `response_format` and `speed` so extras cannot duplicate it.
+- **Stream handling:** `ykv_tts_test_stream()` and the legacy `/api/turn` `ykv_direct_speak()`
+  share `tts_stream_request()`. A 2xx non-RIFF body is treated as raw PCM16 LE mono 24 kHz
+  (`audio/pcm`, chunked; ~0.1-0.4 s first bytes from the tested tiny-voca provider and
+  ~0.8-1.0 s for short text through the configured Speaches endpoint), wrapped in one synthetic
+  unknown-length WAV header (RIFF/data sizes 0xFFFFFFFF) and forwarded
+  immediately through `start/write` callbacks. A provider that ignores `stream:true` and returns
+  a RIFF/WAVE body is still parsed; a RIFF prefix that fails WAV parsing is rejected as
+  `invalid_response` and is never reinterpreted as PCM. Failures before audio start remain JSON;
+  mid-stream failures keep already-forwarded PCM.
+- **Playback latency:** the device pipeline/manual streaming player primes an 8 KiB (~170 ms at
+  24 kHz mono) initial ring cushion instead of 85% of the ring, so sound starts as soon as the
+  stream produces its first sentence while the ring continues filling as a stall cushion.
+- **WebUI:** `POST /api/tts-test/request` still returns a chunked streaming WAV to the browser
+  (one synthetic 24 kHz mono 16-bit header + PCM). The panel decodes and schedules each arriving
+  PCM chunk immediately with Web Audio (no wait for the complete blob), retains the patched WAV
+  blob for replay, and adds **Voice HAT'e akıştan oynat** (`POST /api/tts-test/play-request`,
+  body with the `input` text) which streams the provider PCM through the device ring/real-time
+  player directly to the Voice HAT and returns JSON after playback. The previous
+  **Voice HAT'ten oynat** upload to `POST /api/tts-test/play` remains as replay.
+- **Host/build evidence:** host `ctest` 12/12 PASS (GCC 16.2.0, unsanitized; includes new raw
+  PCM, PCM mid-stream failure and invalid-RIFF TTS transport tests plus updated request JSON
+  assertions). Fresh ESP-IDF v5.4.1 N16R8 build: `yankivo.bin` 1,372,496 B, SHA-256
+  `2C4ED3EA6A25420E2FBDB0C0D6ECDE15E5393D7A56680C5177901D8CEE1CBC19`, 83% free in the 8,257,536 B
+  OTA slot.
+- **Live device evidence (192.168.2.117, COM9 app-only flash, NVS preserved):** diagnostics
+  `portal_asset_bytes:16773`, new portal UI present; `POST /api/tts-test/request` for
+  `Merhaba.` returned `200 audio/wav` chunked, first bytes ~0.80 s, 26,236 B total
+  (synthetic header rate 24000, mono, 16-bit, RIFF/data 0xFFFFFFFF); `Kisa bir cumle.` first
+  ~1.03 s, 49,084 B. `POST /api/tts-test/play-request` for `Merhaba.` returned
+  `200 {"ok":true,"bytes":25120,"samples":25076}` in 0.91 s
+  through the pipeline ring/player (TTS-PLAY diagnostics `dma_ovf=0` in prior tone check). This
+  is command-level/HTTP and host evidence; physical speaker intelligibility and a full
+  WakeNet->STT->LLM->TTS turn remain to be verified by the operator. No secret values are
+  recorded.

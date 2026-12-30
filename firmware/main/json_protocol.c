@@ -582,7 +582,9 @@ static void write_tts_request_json(const char *model, const char *voice,
     request_json_string(writer, voice);
     request_json_text(writer, ",\"input\":");
     request_json_string(writer, text);
-    request_json_text(writer, ",\"response_format\":\"wav\",\"speed\":");
+    request_json_text(writer,
+                      ",\"response_format\":\"pcm\",\"stream\":true,"
+                      "\"sample_rate\":24000,\"speed\":");
     request_json_speed(writer, speed_x100);
     for (size_t i = 0U; i < extra_count && writer->ok; ++i) {
         request_json_extra(writer, &extras[i]);

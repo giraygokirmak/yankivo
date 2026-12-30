@@ -161,26 +161,35 @@ Configuration rules:
   `{"role":"system","content":...}` message in the panel request, device STT→LLM→TTS pipeline and
   product `turn.c` path; an empty value sends no system message. `DELETE /api/llm-test/config`
   clears the record without mutating `appcfg`.
-- **TTS panel:** `POST /api/tts-test/request` accepts `{"input":"..."}` up to the 24 KiB body/heap
-  budget, sends the complete input unchanged in one streaming request (the former ~180-scalar
-  sentence splitting was retired on 2026-12-27 because each piece was a separate HTTP request and
-  the provider's 0.5-2.4 s time-to-first-byte per piece drained the playback ring and stuttered
-  long answers; the installed Turkish Piper provider streams a 559-character answer as 38.9 s of
-  audio in 3.8-4.9 s and a 3927-character input as 272 s in 28.9 s). There is still no piece-count
-  or character cap beyond the request/heap budget and provider-specific text guidance belongs in
-  the LLM system prompt. The device calls `{base_url}/audio/speech` with custom headers and CA
-  validation, and
-  streams the chunked WAV response incrementally through `httpd_resp_send_chunk` without retaining
-  the full audio in RAM. Non-2xx is `upstream_status`; a 2xx body without a RIFF/WAVE prefix is
-  `invalid_response`; errors before streaming are JSON and failures after streaming start abort the
-  connection. The LLM panel can copy its response into the TTS input. Browser audio playback uses a
-  CSP `media-src 'self' blob:` entry; the UI validates RIFF/data lengths against the received blob
-  before creating the audio URL. The panel’s **Voice HAT'ten oynat** button uploads the WAV to
-  `POST /api/tts-test/play`; the device validates/decodes incrementally, converts to 48 kHz 32-bit
-  stereo I2S and plays through the MAX98357 amplifier via `audio_playback_start/write/finish`.
-  `audio_init()` does not require the 192 KiB capture arena for playback to succeed; capture/turn
-  remain gated when that allocation is unavailable. Manual `POST /api/tts-test/play` does not open
-  an automatic follow-up conversation.
+- **TTS panel (OpenAI `stream:true`):** `POST /api/tts-test/request` accepts `{"input":"..."}` up to
+  the 24 KiB body/heap budget, sends the complete input unchanged in one OpenAI-compatible streaming
+  request: `{base_url}/audio/speech` body `{"model":...,"voice":...,"input":...,"response_format":"pcm","stream":true,"sample_rate":24000,"speed":...}`
+  (custom headers and CA validation; extra saved fields follow the managed ones). The explicit
+  `sample_rate` asks OpenAI-compatible servers such as Speaches to resample native Piper rates to
+  the 24 kHz the synthetic WAV header declares. The former
+  ~180-scalar sentence splitting was retired on
+  2026-12-27 because each piece was a separate HTTP request and the provider's 0.5-2.4 s
+  time-to-first-byte per piece drained the playback ring and stuttered long answers; there is still
+  no piece-count or character cap beyond the request/heap budget and provider-specific text
+  guidance belongs in the LLM system prompt. The installed provider answers with
+  `Content-Type: audio/pcm`, `Transfer-Encoding: chunked`, `X-Stream-Mode: sentence-chunked`, raw
+  PCM16 LE mono 24 kHz (no container header) and the first bytes in ~0.1-0.4 s. If a provider ignores
+  `stream:true` and returns a RIFF/WAVE body, that is accepted too. The device wraps the raw PCM in
+  one synthetic unknown-length WAV header (fmt 24 kHz mono 16-bit, RIFF/data sizes 0xFFFFFFFF) and
+  forwards every chunk immediately through `httpd_resp_send_chunk` without retaining the full audio
+  in RAM. Non-2xx is `upstream_status`; a 2xx body before audio or an invalid WAV/format is
+  `invalid_response`; errors before streaming are JSON and failures after streaming start deliver
+  the already-arrived audio. The LLM panel can copy its response into the TTS input. In the browser
+  the same stream is decoded and scheduled immediately as Web Audio PCM (not after the full blob);
+  the patched WAV blob is retained for replay and validated before creating the audio element. The
+  panel's **Voice HAT'e akıştan oynat** button posts `{"input":"..."}` to
+  `POST /api/tts-test/play-request`; the device runs the same streaming ring/real-time player as the
+  STT->LLM->TTS pipeline and returns JSON after playback. The **Voice HAT'ten oynat** replay button
+  still uploads the completed WAV to `POST /api/tts-test/play`; the device validates/decodes
+  incrementally, converts to 48 kHz 32-bit stereo I2S and plays through the MAX98357 amplifier via
+  `audio_playback_start/write/finish`. `audio_init()` does not require the 192 KiB capture arena for
+  playback to succeed; capture/turn remain gated when that allocation is unavailable. Manual
+  `POST /api/tts-test/play` and `play-request` do not open an automatic follow-up conversation.
 - **STT panel:** `POST /api/stt-test/request` accepts raw `audio/wav` (44 bytes to 1 MiB), validates
   the RIFF/WAVE prefix and streams the WAV in 2048-byte chunks as multipart `form-data` to
   `{base_url}/audio/transcriptions` (`model`, `language`, `response_format=json`,
@@ -242,10 +251,11 @@ Configuration rules:
   free heap with a 24 KiB reserve (`PIPELINE_TTS_HEAP_RESERVE_BYTES`) so a fragmented largest free
   block cannot shrink the provider/TLS stall cushion; a single contiguous stream buffer fell back
   to 32 KiB (~0.7 s) when the largest block was 40 KiB and a 0.5-0.7 s provider pause drained it.
-  The ring/handles are published before the priority-19 decode/playback task is created and it
-  primes to `capacity - capacity/7` (~85%) before the first sample plays. The decode loop exits
-  promptly at EOF (0/5 ms receive slices) so the TX completion queue is not left idle-filled for a
-  final flush write. Telemetry:
+  The ring/handles are published before the priority-19 decode/playback task is created. With the
+  OpenAI PCM stream the player primes only an 8 KiB (~170 ms at 24 kHz mono) initial cushion before
+  the first sample plays, then keeps filling the ring behind playback; short answers smaller than
+  the cushion start at EOF. The decode loop exits promptly at EOF (0/5 ms receive slices) so the TX
+  completion queue is not left idle-filled for a final flush write. Telemetry:
   `PIPE: tts-ring bytes= free= largest=`, `PIPE: play-feed ring= prime_ms= feed_wait_ms=
   feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
   (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts
@@ -264,7 +274,7 @@ Configuration rules:
   `sdkconfig.defaults.esp32s3` sets `CONFIG_MBEDTLS_HARDWARE_AES=n` to avoid an IDF v5.4.1
   AES-DMA lockup in WPA EAPOL handling, and the PSRAM-less ESP32 wake wrappers are compiled only
   for `esp32`. `esp_system`, `esp_hw_support`, `esp_mm` are non-LTO on S3 for the local
-  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,367,936 B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB ring
+  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,372,464 B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB ring
   (`TTS_PLAY_PREFERRED_RING_BYTES`, candidates down to 32 KiB) filled in 4 KiB
   chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1, priority 19, stack
   5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes the ring (up to `capacity - 4 KiB`, or the full

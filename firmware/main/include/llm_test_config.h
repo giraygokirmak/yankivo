@@ -31,8 +31,9 @@ extern "C" {
 #define YKV_LLM_TEST_TIMEOUT_MAX UINT16_MAX
 #define YKV_LLM_TEST_TIMEOUT_DEFAULT 30U
 /* Extra request-body fields. The panel-managed keys (model, messages, stream,
- * input, voice, file, language, response_format, speed, temperature) are
- * rejected so a saved record cannot duplicate or override them. Values are
+ * input, voice, file, language, response_format, sample_rate, speed,
+ * temperature) are rejected so a saved record cannot duplicate or override
+ * them. Values are
  * typed: string, number, boolean or a raw JSON value. */
 #define YKV_LLM_TEST_MAX_EXTRAS 8U
 #define YKV_LLM_TEST_EXTRA_NAME_MAX 48U

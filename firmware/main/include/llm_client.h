@@ -36,10 +36,13 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
                             bool allow_insecure_http, const char *input,
                             char *answer, size_t answer_size, int *status_out);
 
-/* TTS test-panel streaming call: POST {base_url}/audio/speech and forward the
- * chunked WAV body to start()/write() without retaining the full audio in RAM.
- * start() is invoked after a 2xx status and RIFF/WAVE prefix are verified, so
- * pre-start failures can still be reported as JSON. */
+/* TTS test-panel streaming call: POST {base_url}/audio/speech with
+ * response_format:"pcm" and stream:true, and forward the incoming stream to
+ * start()/write() without retaining the full audio in RAM. OpenAI raw PCM
+ * (24 kHz mono PCM16 LE, audio/pcm) is wrapped in one synthetic unknown-length
+ * WAV header; a WAV body from a provider that ignores stream:true is also
+ * accepted. start() is invoked after a 2xx status and the first audio bytes are
+ * available, so pre-start failures can still be reported as JSON. */
 /* STT test-panel streaming call: POST a multipart/form-data body to
  * {base_url}/audio/transcriptions while reading the WAV bytes incrementally
  * from read_audio(), so the recording is never buffered on the device. The

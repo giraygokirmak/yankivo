@@ -750,6 +750,115 @@ static void test_tts_stream_single_piece(void)
     TEST_ASSERT_EQUAL_UINT8(0x21U, sink.first[44]);
 }
 
+/* OpenAI stream:true + response_format:"pcm" returns raw PCM16 LE mono at
+ * 24 kHz with no RIFF header. The firmware must wrap it in the synthetic
+ * streaming WAV header, start immediately, and forward every PCM byte. */
+static void test_tts_stream_openai_pcm(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static const uint8_t pcm[8] = {
+        0x10U, 0xf0U, 0x20U, 0xe0U, 0x30U, 0xd0U, 0x40U, 0xc0U,
+    };
+    s_client.response = (const char *)pcm;
+    s_client.response_length = sizeof(pcm);
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + sizeof(pcm), sink.bytes);
+    TEST_ASSERT_NOT_NULL(strstr((const char *)s_client.body,
+                                "\"response_format\":\"pcm\",\"stream\":true,"
+                                "\"sample_rate\":24000"));
+    TEST_ASSERT_EQUAL_STRING("audio/pcm, audio/wav", find_header("Accept"));
+    TEST_ASSERT_EQUAL_UINT8('R', sink.first[0]);
+    TEST_ASSERT_EQUAL_UINT8('I', sink.first[1]);
+    TEST_ASSERT_EQUAL_UINT8('F', sink.first[2]);
+    TEST_ASSERT_EQUAL_UINT8('F', sink.first[3]);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, sink.first[4]);
+    TEST_ASSERT_EQUAL_UINT8(0xFFU, sink.first[40]);
+    TEST_ASSERT_EQUAL_UINT8(1U, sink.first[20]);
+    TEST_ASSERT_EQUAL_UINT8(0U, sink.first[21]);
+    TEST_ASSERT_EQUAL_UINT8(1U, sink.first[22]);
+    TEST_ASSERT_EQUAL_UINT8(0U, sink.first[23]);
+    TEST_ASSERT_EQUAL_UINT8(0xc0U, sink.first[24]);
+    TEST_ASSERT_EQUAL_UINT8(0x5dU, sink.first[25]);
+    TEST_ASSERT_EQUAL_UINT8(0x00U, sink.first[26]);
+    TEST_ASSERT_EQUAL_UINT8(0x00U, sink.first[27]);
+    TEST_ASSERT_EQUAL_UINT8(0x80U, sink.first[28]);
+    TEST_ASSERT_EQUAL_UINT8(0xbbU, sink.first[29]);
+    TEST_ASSERT_EQUAL_UINT8(2U, sink.first[32]);
+    TEST_ASSERT_EQUAL_UINT8(16U, sink.first[34]);
+    TEST_ASSERT_EQUAL_MEMORY(pcm, sink.first + 44U, sizeof(pcm));
+    ykv_llm_test_wipe(&config);
+}
+
+/* A mid-stream provider read failure after PCM bytes arrived must keep the
+ * already-forwarded audio and report failure to the caller (portal ends the
+ * chunked body cleanly; the decoder finishes the unknown-length WAV). */
+static void test_tts_stream_pcm_midstream_failure(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static uint8_t pcm[16];
+    for (size_t i = 0U; i < sizeof(pcm); ++i) pcm[i] = (uint8_t)(0x40U + i);
+    s_client.piece_count = 1U;
+    s_client.piece_bodies[0] = (const char *)pcm;
+    s_client.piece_lengths[0] = sizeof(pcm);
+    s_client.piece_status[0] = 200;
+    s_client.piece_fail_read_after[0] = 8;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + 8U, sink.bytes);
+    TEST_ASSERT_EQUAL_MEMORY(pcm, sink.first + 44U, 8U);
+    ykv_llm_test_wipe(&config);
+}
+
+/* A WAV-looking body that is not a valid RIFF/WAVE stream is rejected as an
+ * invalid response, never reinterpreted as raw PCM. */
+static void test_tts_stream_invalid_riff_is_rejected(void)
+{
+    ykv_llm_test_config_t config;
+    make_tts_config(&config);
+    static const char bad_wav[] = "RIFF1234notA";
+    s_client.piece_count = 2U;
+    s_client.piece_bodies[0] = bad_wav;
+    s_client.piece_lengths[0] = sizeof(bad_wav) - 1U;
+    s_client.piece_status[0] = 200;
+    s_client.piece_bodies[1] = bad_wav;
+    s_client.piece_lengths[1] = sizeof(bad_wav) - 1U;
+    s_client.piece_status[1] = 200;
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    int status = 0;
+
+    const esp_err_t result = ykv_tts_test_stream(
+        &config, true, "Merhaba Giray.", &status,
+        sink_start, sink_write, &sink);
+
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_UINT(0U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(0U, sink.bytes);
+    ykv_llm_test_wipe(&config);
+}
+
 /* Provider input is sent without speech-model text rewriting: Markdown, a
  * parenthesized prefix, braces, an emoji, currency and digits reach the TTS
  * request as written instead of being converted to spoken Turkish. */
@@ -1094,6 +1203,9 @@ int main(void)
     RUN_TEST(test_tts_streamed_request_and_write_failure);
     RUN_TEST(test_stt_extra_form_field_in_body);
     RUN_TEST(test_tts_stream_single_piece);
+    RUN_TEST(test_tts_stream_openai_pcm);
+    RUN_TEST(test_tts_stream_pcm_midstream_failure);
+    RUN_TEST(test_tts_stream_invalid_riff_is_rejected);
     RUN_TEST(test_tts_stream_raw_input_is_not_rewritten);
     RUN_TEST(test_tts_stream_keeps_started_stream_on_midstream_failure);
     RUN_TEST(test_tts_stream_sends_whole_answer_in_one_request);

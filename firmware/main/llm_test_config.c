@@ -219,7 +219,7 @@ bool ykv_llm_test_extra_reserved(const char *name)
 {
     static const char *const managed[] = {
         "model", "messages", "stream", "input", "voice", "file",
-        "language", "response_format", "speed", "temperature",
+        "language", "response_format", "sample_rate", "speed", "temperature",
     };
     if (name == NULL) return false;
     for (size_t i = 0U; i < sizeof(managed) / sizeof(managed[0]); ++i) {

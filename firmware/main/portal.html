@@ -47,7 +47,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="llm-response">Yanıt</label><div id="llm-response" class="muted" role="log"></div>
 </fieldset>
 <fieldset id="tts-test" hidden disabled><legend>TTS test paneli (OpenAI uyumlu /v1)</legend>
-<p class="muted">Ses isteği cihaz üzerinden <code>/audio/speech</code> adresine gönderilir; yanıt WAV akışı olarak alınır. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
+<p class="muted">Ses isteği cihaz üzerinden <code>/audio/speech</code> adresine OpenAI uyumlu <code>stream:true</code> ve <code>response_format:pcm</code> ile gönderilir; gelen PCM akışı tarayıcıda gelirken oynatılır, WAV olarak da saklanır. “Voice HAT’e akıştan oynat” aynı akışı cihazda doğrudan Voice HAT’ten çalar. Endpoint ayarları JSON olarak NVS’de saklanır, başlık değerleri geri okunmaz.</p>
 <label for="turl">Temel URL</label><input form="settings" id="turl" placeholder="https://sağlayıcı.example/v1">
 <label for="tmodel">Model</label><input form="settings" id="tmodel" autocomplete="off">
 <label for="tauth">Tam Authorization başlık satırı</label><input form="settings" id="tauth" type="password" placeholder="Authorization: Bearer …" autocomplete="off">
@@ -64,7 +64,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <div><button type="button" id="tts-save">TTS ayarlarını kaydet</button><button type="button" id="tts-clear">Ayarları temizle</button></div>
 <div id="tts-save-status" class="muted" role="status"></div>
 <label for="tts-input">İstek metni</label><textarea id="tts-input" rows="3"></textarea>
-<div><button type="button" id="tts-from-llm">LLM yanıtını TTS’e gönder</button><button type="button" id="tts-send">Ses isteği gönder</button><button type="button" id="tts-play-hw" disabled>Voice HAT’ten oynat</button></div>
+<div><button type="button" id="tts-from-llm">LLM yanıtını TTS’e gönder</button><button type="button" id="tts-send">Ses isteği gönder</button><button type="button" id="tts-play-hw-stream">Voice HAT’e akıştan oynat</button><button type="button" id="tts-play-hw" disabled>Voice HAT’ten oynat</button></div>
 <div id="tts-request-status" class="muted" role="status"></div>
 <label for="tts-audio">Sesli yanıt</label><audio id="tts-audio" controls hidden></audio>
 </fieldset>
@@ -179,7 +179,7 @@ function renderDiagnostics(d){
  if(d.sta_connected&&d.ap_active===false)joinedSeen=true;
 }
 async function loadDiagnostics(silent){
- if(ttsStreaming)return null;
+ if(ttsStreaming||ttsHatPlaying)return null;
  try{
   const r=await fetch('/api/diagnostics',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
   const d=await r.json();renderDiagnostics(d);return d;
@@ -407,6 +407,8 @@ $('llm-send').addEventListener('click',async()=>{
 let ttsAudioUrl='';
 let ttsBlob=null;
 let ttsStreaming=false;
+let ttsHatPlaying=false;
+let ttsStreamPlayer=null;
 async function loadTtsTest(){
  try{
   const r=await fetch('/api/tts-test/config',{cache:'no-store'});const c=await r.json();
@@ -490,24 +492,106 @@ async function wavPatchStreamingSizes(blob){
  view.setUint32(40,pcm,true);
  return new Blob([head,blob.slice(44,44+pcm)],{type:'audio/wav'});
 }
+// Play the streaming WAV's raw PCM16 payload as it arrives with Web Audio.
+// The device wraps OpenAI audio/pcm (24 kHz mono PCM16 LE) in one synthetic
+// streaming WAV header; each received chunk is scheduled immediately instead
+// of waiting for the whole blob.
+function stopTtsStreamPlayer(){
+ if(ttsStreamPlayer){try{ttsStreamPlayer.stop();}catch(_){}ttsStreamPlayer=null;}
+}
+function createTtsStreamPlayer(){
+ const AC=window.AudioContext||window.webkitAudioContext;
+ if(!AC)return null;
+ let actx;
+ try{actx=new AC();}catch(_){return null;}
+ try{if(actx.state==='suspended'&&actx.resume)actx.resume().catch(()=>{});}catch(_){}
+ let header=new Uint8Array(0),fmt=null,carry=null,nextTime=0,played=false,failed=false;
+ const sources=[];
+ function stop(){
+  for(const s of sources){try{s.stop();}catch(_){}}
+  sources.length=0;
+  try{if(actx.close)actx.close().catch(()=>{});}catch(_){}
+ }
+ function feedPcm(bytes){
+  if(failed||!fmt||!bytes||!bytes.length)return;
+  let data=bytes;
+  if(carry!==null&&carry.length){
+   const joined=new Uint8Array(carry.length+data.length);
+   joined.set(carry,0);joined.set(data,carry.length);data=joined;carry=null;
+  }
+  const frameBytes=2*fmt.channels;
+  const usable=data.length-(data.length%frameBytes);
+  if(usable<data.length)carry=data.slice(usable);
+  if(usable===0)return;
+  const frames=usable/frameBytes;
+  const buffer=actx.createBuffer(fmt.channels,frames,fmt.sampleRate);
+  for(let c=0;c<fmt.channels;c++){
+   const out=buffer.getChannelData(c);
+   let p=c*2;
+   for(let i=0;i<frames;i++){
+    let v=data[p]|(data[p+1]<<8);p+=frameBytes;
+    if(v>=32768)v-=65536;
+    out[i]=v/32768;
+   }
+  }
+  const src=actx.createBufferSource();
+  src.buffer=buffer;src.connect(actx.destination);
+  const when=Math.max(actx.currentTime+0.03,nextTime);
+  src.start(when);nextTime=when+buffer.duration;played=true;
+  sources.push(src);
+  src.onended=()=>{const i=sources.indexOf(src);if(i>=0)sources.splice(i,1);};
+ }
+ function feed(bytes){
+  if(failed||!bytes||!bytes.length)return;
+  try{
+   if(!fmt){
+    const joined=new Uint8Array(header.length+bytes.length);
+    joined.set(header,0);joined.set(bytes,header.length);header=joined;
+    if(header.length<44)return;
+    const tag=o=>String.fromCharCode(header[o],header[o+1],header[o+2],header[o+3]);
+    const u32=o=>(header[o]|(header[o+1]<<8)|(header[o+2]<<16)|(header[o+3]<<24))>>>0;
+    const u16=o=>header[o]|(header[o+1]<<8);
+    if(tag(0)!=='RIFF'||tag(8)!=='WAVE'||tag(12)!=='fmt '||tag(36)!=='data'){failed=true;return;}
+    const channels=u16(22),rate=u32(24),bits=u16(34);
+    if((channels!==1&&channels!==2)||bits!==16||rate<8000||rate>96000){failed=true;return;}
+    fmt={channels,sampleRate:rate};
+    const rest=header.slice(44);header=new Uint8Array(0);
+    feedPcm(rest);
+   }else feedPcm(bytes);
+  }catch(_){failed=true;stop();}
+ }
+ return {feed,stop,get played(){return played;},get failed(){return failed;}};
+}
 // Read the streamed WAV keeping every byte that arrived. If the device
 // connection drops before the final chunk, fetch() would reject with a bare
 // "Failed to fetch"; the bytes received so far still form a playable prefix.
-async function readWavStream(response){
- if(!response.body||!response.body.getReader)return {blob:await response.blob(),complete:true};
+async function readWavStream(response,onChunk){
+ if(!response.body||!response.body.getReader){
+  const blob=await response.blob();
+  if(onChunk){try{onChunk(new Uint8Array(await blob.arrayBuffer()));}catch(_){}}
+  return {blob,complete:true};
+ }
  const reader=response.body.getReader(),parts=[];
  let complete=true;
  try{
-  for(;;){const {done,value}=await reader.read();if(done)break;if(value&&value.length)parts.push(value);}
+  for(;;){
+   const {done,value}=await reader.read();if(done)break;
+   if(value&&value.length){parts.push(value);if(onChunk){try{onChunk(value);}catch(_){}}}
+  }
  }catch(_){complete=false;}
  return {blob:new Blob(parts,{type:'audio/wav'}),complete};
 }
 async function sendTts(input){
  if(!input.trim()){llmStatus('tts-request-status','İstek metni boş olamaz.',true);return;}
- const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw');b1.disabled=true;b2.disabled=true;hw.disabled=true;
+ const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw'),hs=$('tts-play-hw-stream');
+ b1.disabled=true;b2.disabled=true;hw.disabled=true;hs.disabled=true;
  ttsBlob=null;
  const audio=$('tts-audio');audio.pause();audio.hidden=true;audio.removeAttribute('src');audio.load();
  if(ttsAudioUrl){URL.revokeObjectURL(ttsAudioUrl);ttsAudioUrl='';}
+ stopTtsStreamPlayer();
+ const streamPlayer=createTtsStreamPlayer();
+ ttsStreamPlayer=streamPlayer;
+ let streamed=false;
  llmStatus('tts-request-status','Ses isteği gönderiliyor…');
  ttsStreaming=true;
  try{
@@ -517,11 +601,16 @@ async function sendTts(input){
    if(v.error==='sta_down')throw Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
    if(v.error==='not_configured')throw Error('Önce TTS endpoint ayarlarını kaydedin.');
    if(v.error==='upstream_status')throw Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
-   if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı WAV akışı olarak ayrıştırılamadı.');
+   if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı PCM/WAV akışı olarak ayrıştırılamadı.');
    if(v.error==='request_failed')throw Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
    throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
   }
-  const received=await readWavStream(r);
+  llmStatus('tts-request-status','Ses akışı geliyor; gelen ses oynatılıyor…');
+  const received=await readWavStream(r,value=>{
+   if(!streamPlayer)return;
+   streamPlayer.feed(value);
+   if(streamPlayer.played)streamed=true;
+  });
   const blob=await wavPatchStreamingSizes(received.blob);
   if(!blob.size)throw Error('Sağlayıcı boş ses yanıtı döndürdü.');
   if(!await wavBlobComplete(blob))throw Error('Sağlayıcı yanıtı eksik veya geçersiz WAV; oynatılamıyor.');
@@ -530,12 +619,14 @@ async function sendTts(input){
   audio.onerror=()=>llmStatus('tts-request-status','Tarayıcı ses yanıtını çözemedi.',true);
   audio.src=ttsAudioUrl;audio.hidden=false;audio.load();
   if(received.complete){
-   llmStatus('tts-request-status','Ses yanıtı alındı ('+blob.size+' bayt). Oynatmak için oynat düğmesini kullanın.');
+   llmStatus('tts-request-status',streamed
+    ?'Ses yanıtı alındı ve akıştan oynatıldı ('+blob.size+' bayt).'
+    :'Ses yanıtı alındı ('+blob.size+' bayt). Oynatmak için oynat düğmesini kullanın.');
   }else{
-   llmStatus('tts-request-status','Bağlantı ses akışı bitmeden kesildi; gelen kısım alındı ('+blob.size+' bayt). Eksik olabilir, tekrar deneyin.',true);
+   llmStatus('tts-request-status',(streamed?'Bağlantı kesildi; gelen kısım akıştan oynatıldı (':'Bağlantı ses akışı bitmeden kesildi; gelen kısım alındı (')+blob.size+' bayt). Eksik olabilir, tekrar deneyin.',true);
   }
- }catch(e){llmStatus('tts-request-status','Ses isteği başarısız: '+e.message,true);}
- finally{ttsStreaming=false;b1.disabled=false;b2.disabled=false;}
+ }catch(e){stopTtsStreamPlayer();llmStatus('tts-request-status','Ses isteği başarısız: '+e.message,true);}
+ finally{ttsStreaming=false;b1.disabled=false;b2.disabled=false;hw.disabled=!ttsBlob;hs.disabled=false;}
 }
 $('tts-from-llm').addEventListener('click',()=>{
  const answer=$('llm-response').textContent;
@@ -545,8 +636,8 @@ $('tts-from-llm').addEventListener('click',()=>{
 $('tts-send').addEventListener('click',()=>sendTts($('tts-input').value));
 $('tts-play-hw').addEventListener('click',async()=>{
  if(!ttsBlob){llmStatus('tts-request-status','Önce sesli yanıt alın.',true);return;}
- const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw');
- b1.disabled=true;b2.disabled=true;hw.disabled=true;
+ const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw'),hs=$('tts-play-hw-stream');
+ b1.disabled=true;b2.disabled=true;hw.disabled=true;hs.disabled=true;
  llmStatus('tts-request-status','Ses yanıtı Voice HAT üzerinden oynatılıyor…');
  try{
   const r=await fetch('/api/tts-test/play',{method:'POST',headers:{'Content-Type':'audio/wav'},body:ttsBlob});
@@ -561,7 +652,34 @@ $('tts-play-hw').addEventListener('click',async()=>{
   }
   llmStatus('tts-request-status','Ses yanıtı Voice HAT üzerinden oynatıldı.');
  }catch(e){llmStatus('tts-request-status','Donanımdan oynatma başarısız: '+e.message,true);}
- finally{b1.disabled=false;b2.disabled=false;hw.disabled=!ttsBlob;}
+ finally{b1.disabled=false;b2.disabled=false;hw.disabled=!ttsBlob;hs.disabled=false;}
+});
+$('tts-play-hw-stream').addEventListener('click',async()=>{
+ const input=$('tts-input').value;
+ if(!input.trim()){llmStatus('tts-request-status','İstek metni boş olamaz.',true);return;}
+ const b1=$('tts-from-llm'),b2=$('tts-send'),hw=$('tts-play-hw'),hs=$('tts-play-hw-stream');
+ b1.disabled=true;b2.disabled=true;hw.disabled=true;hs.disabled=true;
+ stopTtsStreamPlayer();
+ ttsHatPlaying=true;
+ llmStatus('tts-request-status','Ses akışı Voice HAT üzerinden oynatılıyor…');
+ try{
+  const r=await fetch('/api/tts-test/play-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input})});
+  let v={};try{v=await r.json();}catch(_){}
+  if(!r.ok){
+   if(v.error==='busy')throw Error('Cihaz başka bir işlemle meşgul.');
+   if(v.error==='sta_down')throw Error('Cihazın STA Wi‑Fi bağlantısı yok; istek gönderilemedi.');
+   if(v.error==='not_configured')throw Error('Önce TTS endpoint ayarlarını kaydedin.');
+   if(v.error==='audio_unavailable')throw Error('Cihaz ses donanımı hazır değil.');
+   if(v.error==='upstream_status')throw Error('Sağlayıcı HTTP '+v.status+' döndürdü.');
+   if(v.error==='invalid_response')throw Error('Sağlayıcı yanıtı PCM/WAV akışı olarak ayrıştırılamadı.');
+   if(v.error==='request_failed')throw Error('Sağlayıcıya bağlanılamadı veya istek zaman aşımına uğradı.');
+   if(v.error==='audio_failed')throw Error('Ses donanımına yazılamadı.');
+   if(v.field)throw Error(v.field+': '+v.error);
+   throw Error(v.error||'HTTP '+r.status);
+  }
+  llmStatus('tts-request-status','Ses akışı Voice HAT üzerinden oynatıldı ('+v.bytes+' bayt).');
+ }catch(e){llmStatus('tts-request-status','Akıştan donanım oynatma başarısız: '+e.message,true);}
+ finally{ttsHatPlaying=false;b1.disabled=false;b2.disabled=false;hw.disabled=!ttsBlob;hs.disabled=false;}
 });
 let sttRecorder=null,sttStream=null,sttChunks=[],sttTimer=null;
 function sttStatus(s,bad=false){const el=$('stt-request-status');el.textContent=s;el.className=bad?'error':'muted';}

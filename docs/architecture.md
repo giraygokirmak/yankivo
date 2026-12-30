@@ -23,8 +23,8 @@ ESP32-WROOM / NodeMCU-32S firmware
                 │ OpenClaw: HTTP(S) {base_url}/chat/completions, non-streaming
                 │           │ configured model/messages, optional user field
                 │           ▼
-                │ TTS: HTTP(S) {base_url}/audio/speech
-                │           │ bounded streaming WAV parse and sample conversion
+                │ TTS: HTTP(S) {base_url}/audio/speech (OpenAI stream:true, PCM)
+                │           │ streaming raw PCM wrapped in a WAV header, sample conversion
                 └───────────┘
                             ▼ I2S to MAX98357A, then BTL speaker
 ```
@@ -78,8 +78,11 @@ runtime chunks. Detection leads to the wake-only acknowledgement cue and then Vo
 The acknowledgement cue is played before the heap-aware STT ring is sized so the persistent RX
 drain task is accounted for; the capture ring is chosen from the current heap, the answer ring is
 built from 4 KiB segments sized from free heap so fragmentation cannot shrink the provider-stall
-cushion, the complete answer is fetched as one streaming TTS request (no sentence-piece HTTP
-boundaries), and decode/playback runs on a pinned core-1 task above the network priorities (see
+cushion, the complete answer is fetched as one OpenAI-compatible streaming TTS request
+(`response_format:"pcm"`, `stream:true`, `sample_rate:24000`; no sentence-piece HTTP boundaries), raw PCM is wrapped in
+one streaming WAV header for the existing incremental decoder, playback starts after a short 8 KiB
+cushion while the ring keeps filling, and decode/playback runs on a pinned core-1 task above the
+network priorities (see
 `firmware/README.md` and [audio measurements](capture-dsp-measurements.md)).
 Microphone/wake ownership is released and restored around STT/LLM/TTS processing, playback,
 configuration and backup/restore. Continuous listening is suspended during playback and processing.

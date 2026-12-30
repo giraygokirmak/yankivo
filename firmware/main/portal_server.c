@@ -3448,14 +3448,14 @@ static void pipeline_play_task(void *argument)
 {
     pipeline_play_ctx_t *ctx = (pipeline_play_ctx_t *)argument;
     uint8_t raw[2048];
-    /* Fill the ring as far as the provider stream allows before starting
-     * playback: the whole ring is the jitter cushion against provider/TLS/Wi-Fi
-     * stalls. Waiting for ~85% instead of 66% gives ~1.1 s of 16 kHz PCM in a
-     * 48 KiB ring. Short answers that fit are buffered completely before the
-     * first sample plays, so a network stall cannot stutter them. */
+    /* Start playback as soon as a short initial cushion has arrived instead of
+     * waiting for ~85% of the ring. The provider streams OpenAI raw PCM
+     * (24 kHz mono, 48 kB/s) sentence by sentence; 8 KiB is ~170 ms and keeps
+     * the time-to-first-sound low while the ring continues filling behind
+     * playback and still absorbs later provider/Wi-Fi stalls. Short answers
+     * smaller than the cushion start at EOF. */
     const int64_t prime_started = esp_timer_get_time();
-    size_t prime = ctx->ring_capacity - ctx->ring_capacity / 7U;
-    if (prime < PIPELINE_TTS_RX_CHUNK) prime = PIPELINE_TTS_RX_CHUNK;
+    size_t prime = 8192U;
     if (prime > ctx->ring_capacity) prime = ctx->ring_capacity;
     while (!ctx->stop && !ctx->eof &&
            pipeline_ring_available(&ctx->ring) < prime) {
@@ -3823,6 +3823,113 @@ static void pipeline_run(char *transcript)
                      (unsigned long)decode.samples);
 }
 
+/* WebUI direct-to-HAT streaming test: send {"input":"..."} to the saved TTS
+ * endpoint with OpenAI stream:true (raw PCM), decode in the same real-time
+ * ring/player used by the device STT->LLM->TTS pipeline, and return JSON after
+ * the Voice HAT playback has finished. */
+static esp_err_t tts_test_play_request_post_impl(httpd_req_t *request)
+{
+    char *body = NULL;
+    size_t used = 0U;
+    if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
+    const size_t prompt_size = used + 1U;
+    char *prompt = (char *)malloc(prompt_size);
+    if (prompt == NULL) {
+        memset(body, 0, used);
+        free(body);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    const bool parsed_prompt = ykv_tts_test_parse_prompt(body, used, prompt,
+                                                         prompt_size);
+    memset(body, 0, used);
+    free(body);
+    if (!parsed_prompt) {
+        memset(prompt, 0, prompt_size);
+        free(prompt);
+        return request_error(request, "400 Bad Request", "invalid_input", "input");
+    }
+    if (!wifi_mgmt_sta_connected()) {
+        memset(prompt, 0, prompt_size);
+        free(prompt);
+        return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
+    }
+    if (!audio_is_ready()) {
+        memset(prompt, 0, prompt_size);
+        free(prompt);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"audio_unavailable\"}");
+    }
+    ykv_llm_test_config_t *config =
+        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    if (config == NULL) {
+        memset(prompt, 0, prompt_size);
+        free(prompt);
+        return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
+    }
+    ykv_llm_test_defaults(config);
+    const ykv_llm_test_store_status_t loaded =
+        ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, config, NULL);
+    const bool allow = current_legacy_insecure_http();
+    if (loaded != YKV_LLM_TEST_STORE_OK ||
+        !ykv_tts_test_config_valid(config, allow)) {
+        memset(prompt, 0, prompt_size);
+        ykv_llm_test_wipe(config);
+        free(prompt);
+        free(config);
+        return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
+    }
+    wake_set_enabled(false);
+    pipeline_play_ctx_t decode;
+    memset(&decode, 0, sizeof(decode));
+    int tts_status = 0;
+    const esp_err_t result = ykv_tts_test_stream(
+        config, allow, prompt, &tts_status, pipeline_tts_start,
+        pipeline_stream_write, &decode);
+    memset(prompt, 0, prompt_size);
+    free(prompt);
+    ykv_llm_test_wipe(config);
+    free(config);
+    esp_err_t finish_error = ESP_OK;
+    bool decode_failed = false;
+    size_t decode_samples = 0U;
+    pipeline_tts_finish(&decode, &finish_error, &decode_failed, &decode_samples);
+    const size_t consumed = decode.stream.consumed;
+    if (finish_error != ESP_OK ||
+        (decode_failed && decode.playback.started)) {
+        return send_json(request, "500 Internal Server Error",
+                         "{\"error\":\"audio_failed\"}");
+    }
+    if (decode_failed) {
+        return tts_status >= 200 && tts_status < 300
+            ? send_json(request, "502 Bad Gateway",
+                        "{\"ok\":false,\"error\":\"invalid_response\"}")
+            : send_upstream_error(request, tts_status);
+    }
+    if (result == ESP_OK && !decode.playback.started) {
+        return send_json(request, "502 Bad Gateway",
+                         "{\"ok\":false,\"error\":\"invalid_response\"}");
+    }
+    if (result != ESP_OK) {
+        return result == ESP_ERR_NO_MEM
+            ? send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}")
+            : send_upstream_error(request, tts_status);
+    }
+    char response[128];
+    (void)snprintf(response, sizeof(response),
+                   "{\"ok\":true,\"bytes\":%lu,\"samples\":%lu}",
+                   (unsigned long)consumed, (unsigned long)decode_samples);
+    return send_json(request, "200 OK", response);
+}
+
+static esp_err_t tts_test_play_request_post(httpd_req_t *request)
+{
+    if (!portal_exclusive_begin()) {
+        return send_json(request, "409 Conflict", "{\"error\":\"busy\"}");
+    }
+    const esp_err_t result = tts_test_play_request_post_impl(request);
+    portal_exclusive_release();
+    return result;
+}
+
 static esp_err_t tts_test_play_post(httpd_req_t *request)
 {
     if (!audio_is_ready()) {
@@ -4103,6 +4210,8 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
         {.uri = "/api/tts-test/config", .method = HTTP_DELETE, .handler = tts_test_config_delete},
         {.uri = "/api/tts-test/request", .method = HTTP_POST, .handler = tts_test_request_post},
         {.uri = "/api/tts-test/play", .method = HTTP_POST, .handler = tts_test_play_post},
+        {.uri = "/api/tts-test/play-request", .method = HTTP_POST,
+         .handler = tts_test_play_request_post},
         {.uri = "/api/stt-test/config", .method = HTTP_GET, .handler = stt_test_config_get},
         {.uri = "/api/stt-test/config", .method = HTTP_POST, .handler = stt_test_config_post},
         {.uri = "/api/stt-test/config", .method = HTTP_DELETE, .handler = stt_test_config_delete},

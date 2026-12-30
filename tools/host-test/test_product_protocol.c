@@ -657,7 +657,8 @@ static void test_tts_and_multipart(void)
     CHECK(tts_needed > 0U && tts_needed <= sizeof(text));
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, NULL, 0U,
                                      text, sizeof(text)) > 0U);
-    CHECK(strstr(text, "\"response_format\":\"wav\"") != NULL);
+    CHECK(strstr(text,
+                 "\"response_format\":\"pcm\",\"stream\":true") != NULL);
     CHECK(strstr(text, "\"speed\":1") != NULL);
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, NULL, 0U,
                                      text, tts_needed - 1U) == 0U);
