@@ -135,7 +135,7 @@ provider responses; that does not mitigate physical extraction or LAN traffic ex
 
 - `firmware/` — ESP-IDF product source, retained H1 diagnostics and target configuration
 - `hardware/` — NodeMCU/Voice HAT V1 pin mapping, ESP32-S3-DevKitC-1 N16R8 target wiring
-  (`n16r8` branch), power choices and BTL constraints
+  (`n16r8` branch, ported/flashed), power choices and BTL constraints
 - `hardware/references/` — third-party reference images and provenance/use limits
 - `openclaw/` — `/v1/chat/completions` channel contract; OpenClaw is external
 - `docs/` — acceptance, requirements, architecture, H1 diagnostics, test plan and traceability
@@ -153,8 +153,8 @@ provider responses; that does not mitigate physical extraction or LAN traffic ex
 - [Hardware wiring](hardware/README.md) — read before powering the board; use one approved power
   path and never ground the BTL speaker negative terminal.
 - [ESP32-S3-DevKitC-1 N16R8 target wiring](hardware/esp32-s3-devkitc-1-n16r8.md) and
-  [pinout SVG](hardware/esp32-s3-devkitc-1-n16r8-pinout.svg) — `n16r8` target; firmware pin
-  constants are not ported yet.
+  [pinout SVG](hardware/esp32-s3-devkitc-1-n16r8-pinout.svg) — `n16r8` target; firmware ported
+  and flashed, physical audio/wake validation open.
 
 ## License and contributions
 

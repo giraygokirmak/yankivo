@@ -1,0 +1,8 @@
+# ESP32-S3-DevKitC-1 N16R8 target overrides (loaded after sdkconfig.defaults).
+#
+# Work around an ESP-IDF v5.4.1 mbedTLS AES-DMA lockup seen on this board:
+# during WPA EAPOL key unwrap the wifi task spins forever in
+# esp_aes_wait_dma_done() (task_wdt triggers on IDLE0/CPU0, backtrace
+# wpa_sm_rx_eapol -> esp_aes_crypt_ecb -> esp_aes_process_dma), so the STA
+# never joins an encrypted AP. Use mbedTLS software AES on the S3 port.
+CONFIG_MBEDTLS_HARDWARE_AES=n

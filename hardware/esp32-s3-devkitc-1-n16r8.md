@@ -127,25 +127,52 @@ soketi ise GPIO19/20 (USB_D-/USB_D+) hattını kullanır; bu pinlere kablo takı
 GPIO33–37 flash/PSRAM'e ayrılmıştır. Kart revizyon farkı: RGB LED v1.1'de GPIO38, ilk revizyonda
 GPIO48'dir; iki pin de bu projede kullanılmaz.
 
-## 3. Yazılım durumu (bu branch'te henüz yapılmadı)
+## 3. Yazılım durumu (S3 portu — 2026-12-30)
 
-Bu branch yalnızca donanım planı/şemasını ekler. S3'e geçiş için sonraki adımlarda gerekenler:
+`n16r8` branch'inde firmware S3 hedefine port edildi ve N16R8 karta flashlandı:
 
-- `firmware/main/include/board.h`: `YANKIVO_GPIO_BCLK=15`, `LRCLK=16`, `DOUT=17`, `DIN=18`,
-  `AMP_ENABLE=21` olarak güncellenmeli.
-- `firmware/sdkconfig.defaults`: hedef `esp32s3`, 16 MB flash (N16R8), Octal PSRAM etkinleştirme
-  ve platforma göre flash/PSRAM ayarları; `partitions.csv` 16 MB'a göre gözden geçirilmeli.
-- `firmware/main/wake.c`, `wake_heap_compat.c` ve `wake_model_info.c`: S3'te PSRAM mevcut olduğu
-  için ESP32'ye özgü PSRAM yok sayan uyumluluk sarmalayıcıları yeniden değerlendirilmeli; WakeNet
-  modeli ve AFE/PSRAM yolu S3 için test edilmeli.
-- `firmware/main/audio.c`: I2S 48 kHz stereo 32-bit Philips formatı S3 I2S'te de aynıdır; AMP_ENABLE
-  aktif seviyesi ve `board_is_boot_pressed()` GPIO0 davranışı doğrulanmalı.
-- USB-C soketleri: S3 DevKitC-1'de "USB" soketi GPIO19/20 (USB-Serial/JTAG) ve "UART" soketi
-  USB-UART köprüsüdür; seri log/programlama için hangi soketin kullanıldığı test edilmeli.
+- `firmware/main/include/board.h`: `BCLK=15`, `LRCLK=16`, `DOUT=17`, `DIN=18`, `AMP_ENABLE=21`,
+  `BOOT=0`, LED adayı `GPIO38` (v1.1).
+- `firmware/sdkconfig.defaults`: `CONFIG_IDF_TARGET="esp32s3"`, 240 MHz, 16 MB flash, Octal
+  PSRAM 80 MHz (`SPIRAM_USE_MALLOC`, `SPIRAM_BOOT_INIT`), `WIFI_RX_BA_WIN=6` (S3 kuralı),
+  mDNS ETH ön tanımı kapalı.
+- `firmware/sdkconfig.defaults.esp32s3`: S3'e özel `CONFIG_MBEDTLS_HARDWARE_AES=n`. Bu kartta
+  IDF v5.4.1 mbedTLS AES-DMA, WPA EAPOL anahtar çözme sırasında `esp_aes_wait_dma_done()`
+  içinde sonsuz döngüye girip task watchdog tetikliyordu (COM9: `CPU 0: wifi`, backtrace
+  `wpa_sm_rx_eapol → esp_aes_crypt_ecb → esp_aes_process_dma`); yazılım AES ile STA `corpse`
+  ağına bağlandı.
+- `firmware/partitions.csv`: 16 MB layout — `nvs` `0x9000`/`0x20000`, `otadata` `0x29000`/`0x2000`,
+  `phy_init` `0x2B000`/`0x1000`, `ota_0` `0x30000`/`0x7E0000`, `ota_1` `0x810000`/`0x7E0000`
+  (7,86 MiB'lık iki OTA slotu).
+- ESP32'ye özgü PSRAM'sız uyumluluk sarmalayıcıları (`wake_model_info.c`, `wake_heap_compat.c`
+  ve linker `--wrap=flash_model_info` / `--wrap=heap_caps_aligned_alloc`) yalnız
+  `CONFIG_IDF_TARGET_ESP32` altında derlenir; S3'te ESP-SR gerçek 8 MB PSRAM'i kullanır.
+- LTO: IDF `esp_system`, `esp_hw_support`, `esp_mm` S3'te `-fno-lto` (IDF `DRAM_CONST_ATTR`
+  yamasının `.dram1c` bölüm çakışması); ürün kodu LTO kalır.
+- Flash: `erase_flash` + 16 MB layout, bootloader `0x0`, partition table `0x8000`, `otadata`
+  `0x29000`, uygulama `0x30000`; dört bölgenin geri okuması SHA-256 birebir doğrulandı.
+  Uygulama imajı 1,367,936 B (yazılım AES), OTA slotunun %83'ü boş.
+- Cihaz doğrulaması (COM9 / `corpse`): `sta_connected:true`, `ap_active:false`,
+  `ip:"192.168.2.117"`, `rssi:-63`, `free_heap≈8.49 MB` (Octal PSRAM heap'te),
+  `ota_slot:"ota_0"`, `ota_state:"valid"`, `slot_size:8257536`.
+- **Henüz yapılmadı:** Voice HAT bağlıyken I2S/mikrofon/hoparlör, WakeNet `Hi, Jason` ve
+  STT/LLM/TTS fiziksel turu; bunlar aşağıdaki doğrulama listesinde açık maddelerdir.
+
+## 3.1 USB-C soketleri
+
+- **"USB" soketi:** yerel USB-Serial/JTAG (GPIO19/20). Flash ve ROM/acil mesajları buradan
+  gelir (`esptool --port COMx`, `VID 303A:1001`). Kart ROM indirme modundayken port numarası
+  değişebilir (bu koşuda COM8 → COM9).
+- **"UART" soketi:** USB-UART köprüsü (GPIO43/44). Uygulama logları `uart_bridge_init()` ile
+  UART0'a **1.500.000 baud**'a yönlendirilir; uygulama loglarını (IP, heap, WakeNet) görmek için
+  bu köprü COM portu 1.5 M'de dinlenir. Boot ROM mesajları 115200 baud'dadır.
 
 ## 4. Doğrulama listesi
 
-- [ ] Kart üzerindeki silkscreen ile J1/J3 pin numaraları doğrulandı (v1.1 belgesiyle).
+- [x] Kart üzerindeki silkscreen ile J1/J3 pin numaraları doğrulandı (v1.1 belgesiyle).
+- [x] 16 MB flash/flash boyutu, 8 MB Octal PSRAM ve OTA slotu `esptool`/`/api/ota/status` ile doğrulandı.
+- [x] Firmware flashlandı (COM9 USB-Serial/JTAG), geri okuma SHA-256 eşleşti.
+- [x] `corpse` STA bağlantısı ve portal API yanıtı (`sta_connected:true`, `free_heap≈8.49 MB`).
 - [ ] Güç kapalıyken tüm kablolar kontrol edildi; 5V-GND ve 3V3-GND kısa devresi yok.
 - [ ] `SPKR_L-` GND'ye bağlı değil; hoparlör BTL çıkışlarına ayrı bağlandı.
 - [ ] I2S BCLK/LRCLK/DOUT/DIN ve AMP_ENABLE pinleri yukarıdaki tabloyla uyumlu.

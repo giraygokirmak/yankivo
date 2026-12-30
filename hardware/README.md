@@ -14,8 +14,8 @@ or acoustic pass.
 
 - NodeMCU-32S based on the ESP32-WROOM
 - Google AIY Voice HAT V1
-- ESP32-S3-DevKitC-1 N16R8 (planned `n16r8` hardware target; firmware pin constants are not
-  ported yet)
+- ESP32-S3-DevKitC-1 N16R8 (`n16r8` branch: firmware ported/flashed, physical audio/wake
+  validation still open)
 
 The `n16r8` branch adds a separate target pin map and SVG diagram:
 [esp32-s3-devkitc-1-n16r8.md](esp32-s3-devkitc-1-n16r8.md) and

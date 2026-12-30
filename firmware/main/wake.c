@@ -17,9 +17,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Plain ESP32 has no PSRAM, so the AFE path is unusable: its ring buffer is
- * allocated with MALLOC_CAP_SPIRAM and fails at runtime. Drive the selected
- * WakeNet9s model directly from the Voice HAT MEMS PCM stream instead. */
+/* Drive the selected WakeNet9s model directly from the Voice HAT MEMS PCM
+ * stream. On the original PSRAM-less ESP32 the AFE path is unusable (its ring
+ * buffer needs MALLOC_CAP_SPIRAM); the ESP32-S3-DevKitC-1 N16R8 keeps the same
+ * direct path so the captured PCM and wake behaviour stay bounded and tested. */
 extern const uint8_t ykv_srmodels_bin_start[] __asm("_binary_srmodels_bin_start");
 extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
 

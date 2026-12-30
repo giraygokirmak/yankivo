@@ -5,14 +5,18 @@
 #include "driver/gpio.h"
 #include "esp_err.h"
 
-#define YANKIVO_GPIO_BCLK 26
-#define YANKIVO_GPIO_LRCLK 25
-#define YANKIVO_GPIO_DOUT 22
-#define YANKIVO_GPIO_DIN 34
-#define YANKIVO_GPIO_AMP_ENABLE 27
+/* ESP32-S3-DevKitC-1 N16R8 target pin map (hardware/esp32-s3-devkitc-1-n16r8.md).
+ * Bootloader flash/Octal-PSRAM pins GPIO26-37, strapping pins GPIO3/45/46 and
+ * the USB pins GPIO19/20 are intentionally unused here. */
+#define YANKIVO_GPIO_BCLK 15
+#define YANKIVO_GPIO_LRCLK 16
+#define YANKIVO_GPIO_DOUT 17
+#define YANKIVO_GPIO_DIN 18
+#define YANKIVO_GPIO_AMP_ENABLE 21
 #define YANKIVO_GPIO_BOOT 0
-// NODE MCU boards commonly expose an LED on GPIO2. Never drive it until verified.
-#define YANKIVO_GPIO_LED_CANDIDATE 2
+// DevKitC-1 v1.1 has an addressable RGB LED on GPIO38 (v1.0: GPIO48).
+// It is not driven by this firmware until its own driver is verified.
+#define YANKIVO_GPIO_LED_CANDIDATE 38
 
 void board_init_safety(void);
 esp_err_t board_set_amplifier(bool enabled);

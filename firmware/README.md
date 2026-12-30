@@ -250,15 +250,21 @@ Configuration rules:
   feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
   (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts
   only those inside an active `i2s_channel_write`).
-- Current partition layout (4 MB flash): single `nvs` `0x9000`/`0x20000` (128 KiB, 32 NVS
-  pages), `otadata` `0x29000`/0x2000, `phy_init` `0x2B000`/0x1000, `ota_0`
-  `0x30000`/0x1E0000 and `ota_1` `0x210000`/0x1E0000 (1.875 MiB each), with no `factory`,
+- Current partition layout (`n16r8` branch, 16 MB flash): single `nvs` `0x9000`/`0x20000`
+  (128 KiB, 32 NVS pages), `otadata` `0x29000`/0x2000, `phy_init` `0x2B000`/0x1000, `ota_0`
+  `0x30000`/0x7E0000 and `ota_1` `0x810000`/`0x7E0000` (7.875 MiB each), with no `factory`,
   `model` or `nvs_test` partition. The selected WakeNet `srmodels.bin` (125,947 B, `wn9s_hijason`)
   is packed at build time and embedded in the application image (`.rodata`/DROM, symbols
   `_binary_srmodels_bin_start`/`_end`); `wake_init()` uses `srmodel_load()` and no model partition
-  exists. A full layout flash (`erase_flash`, bootloader `0x1000`, partition table `0x8000`,
-  `otadata` `0x29000`, app `0x30000`, `--flash_size 4MB`) is required once on migration;
-  subsequent updates use `POST /api/ota`. `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB stream
+  exists. A full layout flash (`erase_flash`, bootloader `0x0` for ESP32-S3, partition table
+  `0x8000`, `otadata` `0x29000`, app `0x30000`, `--flash_size 16MB`) is required once on migration;
+  subsequent updates use `POST /api/ota`.
+- ESP32-S3-DevKitC-1 N16R8 port (`n16r8`): pins BCLK/ LRCLK/DOUT/DIN/AMP_ENABLE = GPIO15/16/17/18/21
+  (`hardware/esp32-s3-devkitc-1-n16r8.md`), 16 MB flash, Octal PSRAM 80 MHz,
+  `sdkconfig.defaults.esp32s3` sets `CONFIG_MBEDTLS_HARDWARE_AES=n` to avoid an IDF v5.4.1
+  AES-DMA lockup in WPA EAPOL handling, and the PSRAM-less ESP32 wake wrappers are compiled only
+  for `esp32`. `esp_system`, `esp_hw_support`, `esp_mm` are non-LTO on S3 for the local
+  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,367,936 B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB stream
   buffer (`TTS_PLAY_PREFERRED_RING_BYTES`, heap-aware candidates down to 32 KiB) filled in 4 KiB
   chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1, priority 19, stack
   5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes the ring (up to `capacity - 4 KiB`, or the full

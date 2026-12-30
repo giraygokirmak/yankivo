@@ -111,12 +111,32 @@ endif()
 # IDF adds -fno-lto in its root. Do not remove it: this opt-in must put -flto
 # after that existing option on the actual application ELF link command.
 target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-flto")
-# The prebuilt ESP-SR hufzip flash_model_info() allocates info_str from
-# MALLOC_CAP_SPIRAM, which cannot work on this PSRAM-less ESP32. Redirect its
-# calls to the product internal-heap parser in wake_model_info.c.
-target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=flash_model_info"
-    "-Wl,--undefined=__wrap_flash_model_info")
-# ESP-SR MFCC options request PSRAM-first aligned buffers; on this PSRAM-less
-# ESP32 redirect that allocation capability to internal heap (wake_heap_compat.c).
-target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=heap_caps_aligned_alloc"
-    "-Wl,--undefined=__wrap_heap_caps_aligned_alloc")
+# IDF v5.4.1 + the local DRAM_CONST_ATTR/DRAM_STR patch leaves a few IDF
+# translation units with writable const-pointer variables in .dram1c.0 next to
+# read-only DRAM_STR arrays. GCC 14 global LTO merges them into one LTRANS
+# object and rejects the section type conflict on ESP32-S3 (task_wdt.c and
+# flash_ops.c failures). Keep these IDF components non-LTO on S3 only; product
+# code and the remaining components still use LTO.
+if(CONFIG_IDF_TARGET_ESP32S3)
+    foreach(ykv_no_lto_component IN ITEMS esp_system esp_hw_support esp_mm)
+        idf_component_get_property(ykv_no_lto_lib ${ykv_no_lto_component} COMPONENT_LIB)
+        if(TARGET ${ykv_no_lto_lib})
+            set_property(TARGET ${ykv_no_lto_lib} PROPERTY INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL OFF)
+            target_compile_options(${ykv_no_lto_lib} PRIVATE "-fno-lto")
+        endif()
+    endforeach()
+endif()
+# The PSRAM-less ESP32 compatibility wrappers are not linked on the
+# ESP32-S3-DevKitC-1 N16R8 target: its 8 MB Octal PSRAM satisfies ESP-SR's
+# MALLOC_CAP_SPIRAM allocations directly. Keep them for an esp32 build only.
+if(CONFIG_IDF_TARGET_ESP32)
+    # The prebuilt ESP-SR hufzip flash_model_info() allocates info_str from
+    # MALLOC_CAP_SPIRAM, which cannot work on this PSRAM-less ESP32. Redirect its
+    # calls to the product internal-heap parser in wake_model_info.c.
+    target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=flash_model_info"
+        "-Wl,--undefined=__wrap_flash_model_info")
+    # ESP-SR MFCC options request PSRAM-first aligned buffers; on this PSRAM-less
+    # ESP32 redirect that allocation capability to internal heap (wake_heap_compat.c).
+    target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=heap_caps_aligned_alloc"
+        "-Wl,--undefined=__wrap_heap_caps_aligned_alloc")
+endif()

@@ -1,10 +1,11 @@
-# Product image for 4 MB flash with OTA. The embedded WakeNet model lives in
-# the application image, so there is no separate model partition. A single
-# 128 KiB NVS holds appcfg/testcfg/Wi-Fi data; OTA uses two application slots.
+# Product image for 16 MB flash (ESP32-S3-DevKitC-1 N16R8) with OTA. The
+# embedded WakeNet model lives in the application image, so there is no
+# separate model partition. A single 128 KiB NVS holds appcfg/testcfg/Wi-Fi
+# data; OTA uses two 7.875 MiB application slots.
 #
 # Name,    Type, SubType, Offset,    Size,     Flags
 nvs,       data, nvs,     0x9000,    0x20000,
 otadata,   data, ota,     0x29000,   0x2000,
 phy_init,  data, phy,     0x2B000,   0x1000,
-ota_0,     app,  ota_0,   0x30000,   0x1E0000,
-ota_1,     app,  ota_1,   0x210000,  0x1E0000,
+ota_0,     app,  ota_0,   0x30000,   0x7E0000,
+ota_1,     app,  ota_1,   0x810000,  0x7E0000,

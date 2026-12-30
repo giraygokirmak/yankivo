@@ -42,14 +42,20 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         VERBATIM)
 endif()
 
+set(YKV_WAKE_COMPAT_SRCS)
+if(CONFIG_IDF_TARGET_ESP32)
+    # PSRAM-less original ESP32 only; the S3 N16R8 target uses hardware PSRAM
+    # and ESP-SR's prebuilt PSRAM allocations directly.
+    list(APPEND YKV_WAKE_COMPAT_SRCS "wake_model_info.c" "wake_heap_compat.c")
+endif()
 idf_component_register(
     SRCS "main.c" "board.c" "audio.c" "audio_dsp.c" "uart_bridge.c"
          "app_config.c" "config_store.c" "config_store_esp.c"
          "wifi_mgmt.c" "captive_portal.c" "provisioning.c"
          "portal_server.c" "llm_client.c" "turn.c"
          "llm_test_config.c" "llm_test_store.c"
-         "json_protocol.c" "ota_support.c" "wav.c" "wake.c" "wake_model_info.c"
-         "wake_heap_compat.c"
+         "json_protocol.c" "ota_support.c" "wav.c" "wake.c"
+         ${YKV_WAKE_COMPAT_SRCS}
          "thinking_loop.c" "thinking_loop_data.c" "audio_thinking.c"
          "wake_tone.c" "wake_tone_data.c"
     INCLUDE_DIRS "include"
