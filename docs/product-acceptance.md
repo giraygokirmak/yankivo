@@ -41,7 +41,7 @@ backend or companion service is needed for a normal turn.
 | --- | --- | --- |
 | Full product STT -> turn -> LLM -> TTS chain | **ACCEPTED** | End-user physical end-to-end testing. |
 | OpenClaw channel integration | **ACCEPTED** | Operation through OpenClaw `/v1/chat/completions`. |
-| Physical wake-word detection and acoustic listening | **ACCEPTED (historical WakeNet9s); WakeNet10 pending** | Historical acceptance on WakeNet9s `wn9s_hijason` phrase “Hi, Jason” followed by capture/upstream delivery. The current WakeNet10 `wn10_alexa` “Alexa” build validates its embedded model but its model creation/physical wake test is still open (see traceability increment 2026-12-30). |
+| Physical wake-word detection and acoustic listening | **ACCEPTED (historical WakeNet9s; current WakeNet10 verified 2026-12-30)** | Historical acceptance on WakeNet9s `wn9s_hijason` phrase “Hi, Jason” followed by capture/upstream delivery. The current WakeNet10 `wn10_alexa` “Alexa” build validates and creates its embedded model and passed a live acoustic “Alexa” wake -> wake-tone -> STT -> LLM -> TTS -> playback turn on 2026-12-30 (see traceability increment). |
 | Product runtime, credential/configuration storage and persistence | **ACCEPTED** | End-to-end integration and confirmation of the active stores. |
 | Configuration/test-record backup and restore | **ACCEPTED** | Confirmation of the working tested mechanism. |
 | Overall physical product use | **ACCEPTED** | End-user real-world use confirmation. |

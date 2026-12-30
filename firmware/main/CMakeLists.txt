@@ -48,6 +48,12 @@ if(CONFIG_IDF_TARGET_ESP32)
     # and ESP-SR's prebuilt PSRAM allocations directly.
     list(APPEND YKV_WAKE_COMPAT_SRCS "wake_model_info.c" "wake_heap_compat.c")
 endif()
+if(CONFIG_IDF_TARGET_ESP32S3)
+    # ESP-SR's WakeNet10 loader calls the IDF AES DMA backend directly; route
+    # CTR to software AES because the S3 AES-DMA engine locks up during EAPOL
+    # and during model decryption.
+    list(APPEND YKV_WAKE_COMPAT_SRCS "esp_aes_soft_compat.c")
+endif()
 idf_component_register(
     SRCS "main.c" "board.c" "audio.c" "audio_dsp.c" "uart_bridge.c"
          "app_config.c" "config_store.c" "config_store_esp.c"

@@ -140,3 +140,10 @@ if(CONFIG_IDF_TARGET_ESP32)
     target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=heap_caps_aligned_alloc"
         "-Wl,--undefined=__wrap_heap_caps_aligned_alloc")
 endif()
+if(CONFIG_IDF_TARGET_ESP32S3)
+    # ESP-SR's WakeNet10 model loader calls esp_aes_crypt_ctr() directly. IDF's
+    # S3 AES-DMA backend locks up in esp_aes_wait_dma_done(); use the mbedTLS
+    # software CTR implementation for model decryption (esp_aes_soft_compat.c).
+    target_link_options(${CMAKE_PROJECT_NAME}.elf PRIVATE "-Wl,--wrap=esp_aes_crypt_ctr"
+        "-Wl,--undefined=__wrap_esp_aes_crypt_ctr")
+endif()

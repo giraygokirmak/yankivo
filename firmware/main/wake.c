@@ -42,11 +42,12 @@ extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
 /* Vendor model_create() has unchecked allocations after its outer malloc.
  * Require enough free/internal largest-block headroom before calling it so a
  * transient low-memory state skips listening instead of partially building a
- * model. WakeNet consumes about 26 KiB on this no-PSRAM board: after it is
- * created, the largest free internal block must still leave room for a manual
- * Voice HAT playback ring (96 KiB) plus portal/HTTP overhead. In current runs
- * model creation leaves the largest block at ~40-70 KiB, so wake throttles
- * itself while other listeners can still start. */
+ * model. On the S3 N16R8 board WakeNet10 decrypts and creates its ESP-DL model
+ * (about 757 KiB of decrypted model/parameter data); after creation the
+ * largest free internal block must still leave room for a manual Voice HAT
+ * playback ring (96 KiB) plus portal/HTTP overhead. In current runs model
+ * creation leaves ~7.79 MB free and a ~7.60 MB largest block, so wake keeps
+ * listening while other listeners remain possible. */
 #define WAKE_CREATE_MIN_FREE_BYTES 98304U
 #define WAKE_CREATE_MIN_LARGEST_BYTES 49152U
 #define WAKE_POST_CREATE_MIN_FREE_BYTES 98304U

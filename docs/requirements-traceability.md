@@ -15,7 +15,7 @@ or retired gateway design.
 
 > **CURRENT PRODUCT DISPOSITION — PHYSICAL ACCEPTANCE (2026-12-25).** The end user accepted the
 > physical product as working end to end at source baseline `da5d51d`. Real product STT/turn/LLM/TTS,
-> OpenClaw `/v1/chat/completions`, physical wake detection/listening (historical WakeNet9s “Hi, Jason”; current WakeNet10 “Alexa” verification pending), runtime,
+> OpenClaw `/v1/chat/completions`, physical wake detection/listening (current WakeNet10 “Alexa” live acoustic wake/flow verified 2026-12-30; historical WakeNet9s “Hi, Jason”), runtime,
 > configuration/credential persistence and backup/restore are **COMPLETE / ACCEPTED**. The sole
 > open product-risk follow-up is plaintext credential storage in NVS. See
 > [product acceptance](product-acceptance.md).
@@ -74,7 +74,7 @@ The v1.5 gate table is authoritative:
 | H2b | SNTP, CA validation for the three upstreams, secret-free logs | TLS/time/log privacy only. It does **not** own STA, mDNS, portal settings or BOOT30. |
 | H2c | Ring capacity/placement, sequential TLS, chunked TTS playback, wake arena estimate, heap floor | Memory feasibility only. Downstream mocks may support pre-H4 product exercises, but are not real-service or H4 acceptance evidence. |
 | H3 | Direct `/v1` STT, multipart/`Content-Length`, error mapping, empty transcript, WER | STT only. Real TTS/LLM service checks are H4-phase evidence. |
-| H3b | Ready English wake model; current implementation selection is ESP-SR WakeNet10 `wn10_alexa` “Alexa” (historical WakeNet9s `wn9s_hijason`) | Supersedes the old microWakeWord candidate; source/notice and historical WakeNet9s physical detection accepted. WakeNet10 model validation passes; model creation/physical wake verification on the S3 N16R8 build is recorded as pending below. |
+| H3b | Ready English wake model; current implementation selection is ESP-SR WakeNet10 `wn10_alexa` “Alexa” (historical WakeNet9s `wn9s_hijason`) | Supersedes the old microWakeWord candidate; source/notice and historical WakeNet9s physical detection accepted. WakeNet10 model validation and creation pass on the S3 N16R8 build; live acoustic “Alexa” wake detection and the wake-tone/STT/LLM/TTS flow passed on 2026-12-30 (see traceability increment below). |
 | H4 | Wake/trigger through capture, STT, LLM, TTS, playback, cancel, no-speech, LED states | Includes real TTS and LLM service contracts. |
 | H5 | One-hour soak, Wi-Fi loss, provider 429/5xx/timeout, upstream restart, memory trend | Original resilience procedure; current external OpenClaw HTTP upstream is distinct from the retired `oc.*` Gateway-agent contract. |
 
@@ -1428,24 +1428,41 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   turns with provider/ring stalls while `dma_active=0` and `result=0`. This remains acoustic
   loopback/command evidence, not long-soak H4/H5 acceptance.
 
-## 2026-12-30 WakeNet10 `wn10_alexa` model selection and open S3 model-create investigation
+## 2026-12-30 WakeNet10 `wn10_alexa` model selection and S3 AES-DMA model-create fix
 
 - **Source/configuration update:** `firmware/sdkconfig.defaults` selects
   `CONFIG_SR_WN_WN10_ALEXA=y`; `wake.c` validates model name `wn10_alexa`, the two packaged
   files (`wn10_data` 757,312 B and `_MODEL_INFO_` `wakenet10_tts4h12q16p1_alexa_3_0.6_0.609`)
   and runtime phrase `alexa`. `portal.html` and host provisioning test use “Alexa”.
   WakeNet10 packages `p1` for ESP32-S3 (757,312 B model data) and no `wn9_index` file.
-- **Build and boot evidence:** host tests PASS (`HOST_FAIL=0`, GCC `-Wall -Wextra -Wpedantic
-  -Werror`). Fresh N16R8 build produces `srmodels.bin` 757,473 B and app with the embedded
-  model; COM9 app-only flash (`0x30000`, NVS preserved) boots and logs
-  `WakeNet Alexa model validated in embedded srmodels (direct WakeNet, no AFE); bytes=757473`.
-- **Open issue (not accepted):** after SNTP synchronization becomes eligible, the wake task
-  logs `WakeNet model create heap before: free=8548xxx largest=8257536` and then stops before
-  `WakeNet Alexa direct model ready` or an error log. HTTP diagnostics stay responsive and
-  `free_heap` drops by ~757 KiB (the decrypted model buffer), i.e. the vendor WakeNet10
-  model create path does not complete on this build. The temporary wake-task stack increase
-  (24 KiB) did not change the behavior. Physical “Alexa” wake detection, wake-tone/STT/LLM/TTS
-  flow and 10-turn acoustic acceptance for WakeNet10 remain **NOT EXECUTED / pending**; the
-  earlier 10/10 acoustic acceptance remains historical WakeNet9s evidence (`06ae9ba`).
+  The wake task stack is 24 KiB for the deeper ESP-DL/flatbuffers WakeNet10 create path.
+- **Root cause and fix (S3):** ESP-SR 2.6.2's WakeNet10 loader (`libdl_lib.a`) calls
+  `esp_aes_crypt_ctr` directly. IDF v5.4.1 still compiles the S3 AES DMA backend even with
+  `CONFIG_MBEDTLS_HARDWARE_AES=n`, and `esp_aes_wait_dma_done()` spins forever on this board
+  (the same AES-DMA lockup previously avoided for WPA EAPOL). `firmware/main/esp_aes_soft_compat.c`
+  adds `__wrap_esp_aes_crypt_ctr` using the mbedTLS software AES-CTR path; the S3 build links
+  `-Wl,--wrap=esp_aes_crypt_ctr` plus `--undefined=__wrap_esp_aes_crypt_ctr`
+  (`firmware/CMakeLists.txt`, `firmware/main/CMakeLists.txt`). Only the CTR operation is
+  redirected; init/setkey/free remain the IDF hardware-free context helpers.
+- **Build and boot evidence:** host tests PASS (12/12, GCC `-Wall -Wextra -Wpedantic -Werror`).
+  Fresh N16R8 build produces `srmodels.bin` 757,473 B and app `yankivo.bin` 2,008,672 B
+  (SHA-256 `5BC8F879E612145526B4A0A5BE0FA618307A7CF12EA9B433754BE4A8C2E9EDB2`; the
+  AES-wrap development image was `6595282C67CD65D646F8B71D2C68EFAF65C38B80D82408C8E4C7C9D42E584CD0`);
+  COM9 app-only flash (`0x30000`, NVS preserved) boots and logs
+  `WakeNet Alexa model validated in embedded srmodels (direct WakeNet, no AFE); bytes=757473`,
+  `WakeNet model create heap after: free=7795151 largest=7602176 model=ok`, and
+  `WakeNet Alexa direct model ready; runtime chunk=512 samples mono rate=16000`.
+- **Live acoustic evidence (2026-12-30, device STA `192.168.2.103`, COM9, saved NVS
+  STT/LLM/TTS records; laptop speaker Senary Audio WASAPI 48 kHz stereo):** “Alexa” played from
+  `alexa.wav` triggered `WakeNet Alexa detected`, `WAKE-TONE: blocks=12 ms=191 result=0`, and the
+  wake flow. The subsequent question played after the tone captured 2790 ms (89,280 bytes,
+  `peak=943 level_max=390 speech=1 dropped=0`), produced `STT-REC: transcript chars=30`,
+  `PIPE: llm done status=200 chars=10 early=1`, `TTS-PLAY: ms=853 dma_ovf=14 dma_active=0
+  result=0`, `PIPE: done llm=200 tts=200 bytes=34860 samples=34816`, then the silent
+  follow-up closed with `FOLLOWUP: closed without speech` and WakeNet re-created its model.
+  Evidence log: `D:\yanviko-work\ykv-wn10-20261230\wake-e2e-20261230.log`.
+- **Scope note:** this is one live acoustic WakeNet10 end-to-end turn, not a new 10-turn or
+  long-soak H4/H5 run; the earlier 10/10 acoustic acceptance remains dated WakeNet9s evidence
+  (`06ae9ba`). No secret values are recorded.
 - **Historical records:** WakeNet9s `wn9s_hijason` / “Hi, Jason” entries in earlier increments
   are retained as dated evidence and are not rewritten as WakeNet10 measurements.

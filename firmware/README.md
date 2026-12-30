@@ -289,8 +289,10 @@ Configuration rules:
 - ESP32-S3-DevKitC-1 N16R8 port (`n16r8`): pins BCLK/ LRCLK/DOUT/DIN/AMP_ENABLE = GPIO15/16/17/18/21
   (`hardware/esp32-s3-devkitc-1-n16r8.md`), 16 MB flash, Octal PSRAM 80 MHz,
   `sdkconfig.defaults.esp32s3` sets `CONFIG_MBEDTLS_HARDWARE_AES=n` to avoid an IDF v5.4.1
-  AES-DMA lockup in WPA EAPOL handling, and the PSRAM-less ESP32 wake wrappers are compiled only
-  for `esp32`. `esp_system`, `esp_hw_support`, `esp_mm` are non-LTO on S3 for the local
+  AES-DMA lockup in WPA EAPOL handling; ESP-SR's WakeNet10 loader still calls
+  `esp_aes_crypt_ctr` directly, so S3 links `-Wl,--wrap=esp_aes_crypt_ctr`
+  (`esp_aes_soft_compat.c`, software mbedTLS CTR) to avoid the same lockup during model
+  decryption, and the PSRAM-less ESP32 wake wrappers are compiled only for `esp32`. `esp_system`, `esp_hw_support`, `esp_mm` are non-LTO on S3 for the local
   `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,374,xxx B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 2 MiB PSRAM
   ring (`TTS_PLAY_PREFERRED_RING_BYTES`, candidates down to 32 KiB when PSRAM is unavailable)
   filled in 4 KiB chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1,
