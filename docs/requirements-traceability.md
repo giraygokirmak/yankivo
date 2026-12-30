@@ -1399,3 +1399,31 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   turn itself completed without reset/panic. The turn used the configured `manas` STT,
   `openclaw/main` LLM and `oddadmix/tiny-voca-turkish` TTS (`tr_female`) records; no credentials
   are recorded. This is command/serial evidence, not full acoustic acceptance or long-soak H4/H5.
+
+## 2026-12-30 ten-turn acoustic content acceptance run
+
+- **Host-side protocol test (speaker->ESP32 HAT microphone->STT->LLM->TTS->HAT):** 10/10 turns
+  completed and passed with the saved `manas` STT, `openclaw/main` LLM and
+  `oddadmix/tiny-voca-turkish` (`tr_female`) TTS records (GET `/api/tts-test/config` confirmed
+  `http://192.168.2.10:2102/v1`; header values are not recorded). Prompt WAVs were generated
+  through the device `/api/tts-test/request` endpoint using those NVS TTS settings, then played
+  acoustically from the laptop speaker (Senary Audio WASAPI, 48 kHz stereo, mono duplicated to
+  both channels after confirming a 1-channel WASAPI stream produced garbled acoustic pickup).
+  Turn 1 was API-started (`/api/stt-test/record/start`); turns 2..10 were automatic firmware
+  follow-ups. Evidence run: `D:\yanviko-work\ykv-10turn-20261230\content-ten-turn-1798653425455494800`
+  (`report.json`, `report.txt`, `serial.log`, `events.jsonl`).
+  Results: every STT transcript matched the expected prompt after Turkish case/punctuation
+  normalization (10/10 exact, 0 dropped capture blocks, lossless PCM upload), every LLM status
+  UI answer was non-empty, matched expected-answer keywords (10/10), and had `PIPE: llm done`
+  chars equal to the UTF-8 answer length; every turn logged `PIPE: early llm first delta`,
+  `PIPE: early llm reused=1 mismatch=0 log=1`, `PIPE: early tts first delta tts=1`,
+  `TTS-PLAY result=0`, `PIPE: tts bytes/samples failed=0 error=none`, and
+  `PIPE: done llm=200 tts=200`; the final silent follow-up window closed locally at 6000 ms
+  with no STT upload (`FOLLOWUP: closed without speech`). Answer audio samples ranged from
+  30,720 to 279,040 samples (0.6 s to 5.8 s at 24 kHz mono) and all were played to completion.
+- **Environmental notes:** the device Wi-Fi link was intermittently disrupted during the run
+  (STA `disconnected`/`ap_not_found`/`auth_failed` reconnects, DHCP lease changed from
+  `192.168.2.117` to `192.168.2.103`, mDNS `yankivo.local`); failed trials were discarded and
+  the final passing run had no reset/panic. TX DMA idle-eviction counts (`dma_ovf`) rose on
+  turns with provider/ring stalls while `dma_active=0` and `result=0`. This remains acoustic
+  loopback/command evidence, not long-soak H4/H5 acceptance.
