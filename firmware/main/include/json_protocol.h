@@ -5,11 +5,12 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* JSON-only testable protocol helpers. Returned text has no request history and
  * is never a log source. Failure never publishes a partial answer. */
 /* Request envelope: model + optional leading system message (NULL or empty
- * sends none) + exactly one current user message + stream:false, plus the
+ * sends none) + exactly one current user message + stream:true, plus the
  * panel's extra request-body fields (may be NULL/0). Return 0 on invalid
  * input/bound. Output remains NUL-terminated on success but JSON/WAV byte
  * lengths include no trailing NUL. */
@@ -33,25 +34,75 @@ size_t ykv_json_stream_llm_request(const char *model,
                                    const ykv_llm_test_extra_t *extras,
                                    size_t extra_count,
                                    ykv_json_sink_fn sink, void *ctx);
+/* Incremental stream:true request pieces. Concatenation equals the whole
+ * request writer for the final text. */
+size_t ykv_json_stream_llm_head(const char *model,
+                                const char *system_prompt,
+                                ykv_json_sink_fn sink, void *ctx);
+size_t ykv_json_stream_llm_text(const char *text,
+                                ykv_json_sink_fn sink, void *ctx);
+size_t ykv_json_stream_llm_tail(const ykv_llm_test_extra_t *extras,
+                                size_t extra_count,
+                                ykv_json_sink_fn sink, void *ctx);
 bool ykv_json_extract_stt_text(const char *input, size_t length,
                                char *output, size_t capacity);
 bool ykv_json_extract_llm_answer(const char *input, size_t length,
                                  char *output, size_t capacity);
-/* Bounded OpenAI-compatible SSE (`data: {...}` / `data: [DONE]`) extraction:
- * concatenates choices[0].delta.content strings. Used only when a provider
- * streams despite stream:false. Failure never publishes a partial answer. */
+/* OpenAI-compatible SSE (`data: {...}` / `data: [DONE]`) extraction:
+ * concatenates choices[0].delta.content strings. */
 bool ykv_json_extract_llm_sse_answer(const char *input, size_t length,
                                      char *output, size_t capacity);
 typedef enum {
     YKV_LLM_SSE_INVALID = 0,
     YKV_LLM_SSE_IGNORE,
     YKV_LLM_SSE_EVENT,
-    YKV_LLM_SSE_DONE
+    YKV_LLM_SSE_DONE,
+    YKV_LLM_SSE_ABORT
 } ykv_llm_sse_line_status_t;
+#ifndef YKV_TEXT_DELTA_FN_DEFINED
+#define YKV_TEXT_DELTA_FN_DEFINED
+typedef bool (*ykv_text_delta_fn)(const char *text, size_t length, void *ctx);
+#endif
+typedef bool (*ykv_bytes_sink_fn)(const uint8_t *data, size_t length, void *ctx);
 /* Incremental SSE line feed for bounded streaming reads; line excludes CR/LF.
  * output must start as "" with *used == 0. */
 ykv_llm_sse_line_status_t ykv_json_feed_llm_sse_line(
     const char *line, size_t length, char *output, size_t capacity, size_t *used);
+/* Callback variant: content fragments are appended to output and passed to
+ * on_delta; false from on_delta returns YKV_LLM_SSE_ABORT. */
+ykv_llm_sse_line_status_t ykv_json_feed_llm_sse_delta_line(
+    const char *line, size_t length, char *output, size_t capacity,
+    size_t *used, ykv_text_delta_fn on_delta, void *ctx);
+/* Incremental STT SSE (`transcript.text.delta` / `transcript.text.done` /
+ * `[DONE]`); on_delta receives each appended fragment. */
+void ykv_json_trim_stream_trailing_space(char *output, size_t *used);
+/* Applies the non-streaming transcript hygiene (strict UTF-8, one line,
+ * trimmed, invisible controls removed) to the accumulated SSE transcript. */
+bool ykv_json_stt_finish_stream(char *output, size_t capacity, size_t *used);
+ykv_llm_sse_line_status_t ykv_json_feed_stt_sse_line(
+    const char *line, size_t length, char *output, size_t capacity,
+    size_t *used, ykv_text_delta_fn on_delta, void *ctx);
+/* Incremental TTS SSE (`speech.audio.delta` base64 PCM; `speech.audio.done`). */
+ykv_llm_sse_line_status_t ykv_json_feed_tts_sse_line(
+    const char *line, size_t length, ykv_bytes_sink_fn on_audio, void *ctx);
+/* Byte-streaming TTS SSE parser: bounded prefix only, base64 audio is decoded
+ * as it arrives and never retained as a line. */
+typedef struct {
+    uint8_t mode;
+    char prefix[1024];
+    size_t prefix_used;
+    char b64[4];
+    size_t b64_used;
+    uint8_t pcm[1020];
+    size_t pcm_used;
+    bool saw_padding;
+    bool value_started;
+    bool finished;
+} ykv_json_tts_sse_t;
+void ykv_json_tts_sse_init(ykv_json_tts_sse_t *parser);
+ykv_llm_sse_line_status_t ykv_json_tts_sse_feed(
+    ykv_json_tts_sse_t *parser, const char *data, size_t length,
+    ykv_bytes_sink_fn on_audio, void *ctx);
 bool ykv_json_llm_text_valid(const char *text);
 /* Chooses JSON or SSE from the first non-whitespace byte. */
 bool ykv_json_extract_llm_answer_auto(const char *input, size_t length,
@@ -70,6 +121,14 @@ size_t ykv_json_stream_tts_request(const char *model, const char *voice,
                                    const ykv_llm_test_extra_t *extras,
                                    size_t extra_count,
                                    ykv_json_sink_fn sink, void *ctx);
+/* Incremental stream:true SSE TTS request pieces (stream_format:"sse"). */
+size_t ykv_json_stream_tts_head(const char *model, const char *voice,
+                                ykv_json_sink_fn sink, void *ctx);
+size_t ykv_json_stream_tts_text(const char *text, ykv_json_sink_fn sink,
+                                void *ctx);
+size_t ykv_json_stream_tts_tail(const ykv_llm_test_extra_t *extras,
+                                size_t extra_count, unsigned speed_x100,
+                                ykv_json_sink_fn sink, void *ctx);
 size_t ykv_json_append_stt_part(void *output, size_t capacity, size_t index,
                                 const void *wav, size_t wav_length,
                                 const char *model, const char *language);

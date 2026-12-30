@@ -15,6 +15,14 @@
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U
 #define YKV_STT_TEST_MAX_WAV_BYTES (1024U * 1024U)
 
+#ifndef YKV_TEXT_DELTA_FN_DEFINED
+#define YKV_TEXT_DELTA_FN_DEFINED
+typedef bool (*ykv_text_delta_fn)(const char *text, size_t length, void *ctx);
+#endif
+typedef struct ykv_llm_stream_request_s ykv_llm_stream_request_t;
+typedef struct ykv_tts_stream_request_s ykv_tts_stream_request_t;
+typedef struct ykv_stt_stream_s ykv_stt_stream_request_t;
+
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                const uint8_t *wav, size_t wav_length,
                                char *text, size_t text_size);
@@ -67,6 +75,27 @@ esp_err_t ykv_stt_test_transcribe_stream(
     void *read_ctx, char *text, size_t text_size, int *status_out,
     size_t *pcm_bytes_out);
 
+/* Delta-callback variants: the callback receives each newly appended
+ * transcript/answer fragment before the provider stream ends. */
+esp_err_t ykv_stt_test_transcribe_ex(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t wav_length,
+    bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
+                       size_t *received),
+    void *read_ctx, char *text, size_t text_size, int *status_out,
+    ykv_text_delta_fn on_delta, void *delta_ctx);
+esp_err_t ykv_stt_test_transcribe_stream_ex(
+    const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
+                     size_t *received),
+    void *read_ctx, char *text, size_t text_size, int *status_out,
+    size_t *pcm_bytes_out, ykv_text_delta_fn on_delta, void *delta_ctx);
+esp_err_t ykv_llm_test_chat_ex(const ykv_llm_test_config_t *config,
+                               bool allow_insecure_http, const char *input,
+                               char *answer, size_t answer_size,
+                               int *status_out, ykv_text_delta_fn on_delta,
+                               void *delta_ctx);
+
 esp_err_t ykv_tts_test_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
     const char *input, int *status_out,
@@ -74,4 +103,41 @@ esp_err_t ykv_tts_test_stream(
     esp_err_t (*write)(void *ctx, const uint8_t *data, size_t length),
     void *ctx);
 
+/* Early pipeline streaming: the first STT SSE delta opens the LLM request
+ * body (chunked stream:true), the first LLM SSE content delta opens the TTS
+ * request body (stream:true SSE); the final JSON tail of each body is written
+ * before that provider's response is read. */
+ykv_stt_stream_request_t *ykv_stt_stream_begin(
+    const ykv_llm_test_config_t *config, int *status_out);
+void ykv_stt_stream_free(ykv_stt_stream_request_t *stream);
+esp_err_t ykv_stt_stream_run(
+    ykv_stt_stream_request_t *stream, const char *wav_bytes, size_t wav_length,
+    char *text, size_t text_size, ykv_text_delta_fn on_delta, void *ctx);
+
+ykv_llm_stream_request_t *ykv_llm_stream_begin(
+    const ykv_llm_test_config_t *config, const char *transcript,
+    int *status_out, ykv_text_delta_fn on_delta, void *ctx);
+void ykv_llm_stream_free(ykv_llm_stream_request_t *stream);
+esp_err_t ykv_llm_stream_text(ykv_llm_stream_request_t *stream,
+                              const char *text, size_t length);
+esp_err_t ykv_llm_stream_run(ykv_llm_stream_request_t *stream,
+                             char *answer, size_t answer_size,
+                             ykv_text_delta_fn on_delta, void *ctx);
+
+ykv_tts_stream_request_t *ykv_tts_stream_begin(
+    const ykv_llm_test_config_t *config, int *status_out,
+    esp_err_t (*start)(void *ctx),
+    esp_err_t (*write)(void *ctx, const uint8_t *data, size_t length),
+    void *ctx);
+void ykv_tts_stream_free(ykv_tts_stream_request_t *stream);
+esp_err_t ykv_tts_stream_text(ykv_tts_stream_request_t *stream,
+                              const char *text, size_t length);
+esp_err_t ykv_tts_stream_run(ykv_tts_stream_request_t *stream);
+
+esp_err_t ykv_pipeline_llm_tts_stream(
+    const ykv_llm_test_config_t *llm_config,
+    const ykv_tts_stream_request_t *tts_template,
+    const char *transcript, char *answer, size_t answer_size,
+    int *llm_status_out, ykv_text_delta_fn on_llm_delta, void *llm_ctx,
+    ykv_tts_stream_request_t *tts_stream);
 #endif

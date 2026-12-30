@@ -335,7 +335,7 @@ static void test_wav_rejection(void)
 static void test_json(void)
 {
     char output[4096];
-    const char llm[] = "{\"model\":\"model\",\"messages\":[{\"role\":\"user\",\"content\":\"Merhaba d\u00fcnya\"}],\"stream\":false}";
+    const char llm[] = "{\"model\":\"model\",\"messages\":[{\"role\":\"user\",\"content\":\"Merhaba d\u00fcnya\"}],\"stream\":true}";
     const size_t n = ykv_json_write_llm_request("model", NULL, "Merhaba d\u00fcnya", NULL, 0U,
                                                 output, sizeof(output));
     CHECK(n == strlen(llm));
@@ -350,7 +350,7 @@ static void test_json(void)
     const char with_system[] =
         "{\"model\":\"model\",\"messages\":["
         "{\"role\":\"system\",\"content\":\"K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.\"},"
-        "{\"role\":\"user\",\"content\":\"Merhaba\"}],\"stream\":false}";
+        "{\"role\":\"user\",\"content\":\"Merhaba\"}],\"stream\":true}";
     const size_t sys_n = ykv_json_write_llm_request(
         "model", "K\u0131sa ve T\u00fcrk\u00e7e yan\u0131t ver.", "Merhaba", NULL, 0U,
         output, sizeof(output));
@@ -416,7 +416,7 @@ static void test_json(void)
     CHECK(strstr(output, "\"user\":\"yankivo/esp32/main\"") != NULL);
     CHECK(strstr(output, "\"max_completion_tokens\":900") != NULL);
     CHECK(strstr(output, "\"stream_options\":{\"include_usage\":false}") != NULL);
-    CHECK(strstr(output, "\"stream\":false") != NULL);
+    CHECK(strstr(output, "\"stream\":true") != NULL);
     CHECK(strstr(output, "\"role\":\"system\",\"content\":\"Sistem\"") != NULL);
     CHECK(strstr(output, "\"role\":\"user\",\"content\":\"Merhaba\"") != NULL);
     /* Escaping in model/name/value matches the prior cJSON writer, and an
@@ -659,6 +659,7 @@ static void test_tts_and_multipart(void)
                                      text, sizeof(text)) > 0U);
     CHECK(strstr(text,
                  "\"response_format\":\"pcm\",\"stream\":true") != NULL);
+    CHECK(strstr(text, "\"stream_format\":\"sse\"") != NULL);
     CHECK(strstr(text, "\"speed\":1") != NULL);
     CHECK(ykv_json_write_tts_request("tts", "voice", "Merhaba", 100, NULL, 0U,
                                      text, tts_needed - 1U) == 0U);
@@ -1073,6 +1074,150 @@ static void test_thinking_loop_render(void)
     CHECK(ykv_thinking_level_percent(levels, 4U, 7U, 8U) == 25U);
 }
 
+
+typedef struct {
+    char text[256];
+    size_t used;
+    size_t calls;
+    bool abort_after;
+    uint8_t bytes[256];
+    size_t byte_used;
+    size_t byte_calls;
+} sse_capture_t;
+
+static bool sse_text_delta(const char *text, size_t length, void *ctx)
+{
+    sse_capture_t *capture = (sse_capture_t *)ctx;
+    if (capture->used + length >= sizeof(capture->text)) return false;
+    memcpy(capture->text + capture->used, text, length);
+    capture->used += length;
+    capture->text[capture->used] = '\0';
+    ++capture->calls;
+    if (capture->abort_after) return false;
+    return true;
+}
+
+static bool sse_bytes_delta(const uint8_t *data, size_t length, void *ctx)
+{
+    sse_capture_t *capture = (sse_capture_t *)ctx;
+    if (capture->byte_used + length > sizeof(capture->bytes)) return false;
+    memcpy(capture->bytes + capture->byte_used, data, length);
+    capture->byte_used += length;
+    ++capture->byte_calls;
+    return true;
+}
+
+/* STT SSE deltas feed the callback before the stream ends; final hygiene
+ * trims invisible whitespace and rejoins split text without duplication. */
+static void test_stream_delta_protocols(void)
+{
+    char text[256] = "";
+    size_t used = 0U;
+    sse_capture_t capture;
+    memset(&capture, 0, sizeof(capture));
+    const char *line1 = "data: {\"type\":\"transcript.text.delta\",\"delta\":\"Mer\"}";
+    const char *line2 = "data: {\"type\":\"transcript.text.delta\",\"delta\":\"haba\"}";
+    const char *line_space = "data: {\"type\":\"transcript.text.delta\",\"delta\":\" \"}";
+    CHECK(ykv_json_feed_stt_sse_line(line1, strlen(line1), text, sizeof(text),
+                                     &used, sse_text_delta, &capture) ==
+          YKV_LLM_SSE_EVENT);
+    CHECK(capture.calls == 1U);
+    CHECK(strcmp(capture.text, "Mer") == 0);
+    CHECK(ykv_json_feed_stt_sse_line(line2, strlen(line2), text, sizeof(text),
+                                     &used, sse_text_delta, &capture) ==
+          YKV_LLM_SSE_EVENT);
+    CHECK(strcmp(capture.text, "Merhaba") == 0);
+    CHECK(capture.calls == 2U);
+    /* Trailing space makes the raw stream differ from the final trimmed text;
+     * hygiene runs at the end instead of rejecting the delta. */
+    CHECK(ykv_json_feed_stt_sse_line(line_space, strlen(line_space), text,
+                                     sizeof(text), &used, sse_text_delta,
+                                     &capture) == YKV_LLM_SSE_EVENT);
+    CHECK(strcmp(text, "Merhaba ") == 0);
+    CHECK(ykv_json_stt_finish_stream(text, sizeof(text), &used));
+    CHECK(strcmp(text, "Merhaba") == 0);
+    CHECK(used == strlen("Merhaba"));
+    const char *done = "data: {\"type\":\"transcript.text.done\",\"text\":\"Merhaba\"}";
+    CHECK(ykv_json_feed_stt_sse_line(done, strlen(done), text, sizeof(text),
+                                     &used, sse_text_delta, &capture) ==
+          YKV_LLM_SSE_EVENT);
+    CHECK(strcmp(text, "Merhaba") == 0);
+    const char *sse_done = "data: [DONE]";
+    CHECK(ykv_json_feed_stt_sse_line(sse_done, strlen(sse_done), text,
+                                     sizeof(text), &used, sse_text_delta,
+                                     &capture) == YKV_LLM_SSE_DONE);
+    /* A failing callback aborts without corrupting the accumulated text. */
+    capture.abort_after = true;
+    CHECK(ykv_json_feed_stt_sse_line(line1, strlen(line1), text, sizeof(text),
+                                     &used, sse_text_delta, &capture) ==
+          YKV_LLM_SSE_ABORT);
+    CHECK(strcmp(text, "MerhabaMer") == 0);
+
+    /* LLM content deltas are reported incrementally with the same append. */
+    char answer[64] = "";
+    size_t answer_used = 0U;
+    memset(&capture, 0, sizeof(capture));
+    const char *llm1 = "data: {\"choices\":[{\"delta\":{\"content\":\"Yan\"}}]}";
+    const char *llm2 = "data: {\"choices\":[{\"delta\":{\"content\":\"it\"}}]}";
+    CHECK(ykv_json_feed_llm_sse_delta_line(llm1, strlen(llm1), answer,
+                                           sizeof(answer), &answer_used,
+                                           sse_text_delta, &capture) ==
+          YKV_LLM_SSE_EVENT);
+    CHECK(strcmp(capture.text, "Yan") == 0);
+    CHECK(ykv_json_feed_llm_sse_delta_line(llm2, strlen(llm2), answer,
+                                           sizeof(answer), &answer_used,
+                                           sse_text_delta, &capture) ==
+          YKV_LLM_SSE_EVENT);
+    CHECK(strcmp(capture.text, "Yanit") == 0);
+    CHECK(strcmp(answer, "Yanit") == 0);
+    CHECK(capture.calls == 2U);
+
+    /* TTS SSE base64 decoded in arbitrary chunk splits, including splits inside
+     * a base64 quantum and inside the field name/JSON prefix. */
+    const char audio[] =
+        "event: speech.audio.delta\n"
+        "data: {\"type\":\"speech.audio.delta\",\"audio\":\"EPAg4DDQQMA=\",\"x\":1}\n\n"
+        "event: speech.audio.done\n"
+        "data: {\"type\":\"speech.audio.done\"}\n\n";
+    const uint8_t expected_pcm[8] = {0x10U, 0xf0U, 0x20U, 0xe0U, 0x30U, 0xd0U,
+                                     0x40U, 0xc0U};
+    for (size_t split = 1U; split < 16U; ++split) {
+        ykv_json_tts_sse_t parser;
+        ykv_json_tts_sse_init(&parser);
+        memset(&capture, 0, sizeof(capture));
+        ykv_llm_sse_line_status_t status = YKV_LLM_SSE_EVENT;
+        for (size_t pos = 0U; pos < sizeof(audio) - 1U && status == YKV_LLM_SSE_EVENT;
+             pos += split) {
+            size_t take = sizeof(audio) - 1U - pos;
+            if (take > split) take = split;
+            status = ykv_json_tts_sse_feed(&parser, audio + pos, take,
+                                           sse_bytes_delta, &capture);
+        }
+        CHECK(status == YKV_LLM_SSE_EVENT || status == YKV_LLM_SSE_DONE);
+        if (status == YKV_LLM_SSE_EVENT) {
+            status = ykv_json_tts_sse_feed(&parser, "", 0U, sse_bytes_delta,
+                                           &capture);
+        }
+        CHECK(status == YKV_LLM_SSE_DONE);
+        CHECK(capture.byte_used == sizeof(expected_pcm));
+        CHECK(memcmp(capture.bytes, expected_pcm, sizeof(expected_pcm)) == 0);
+        CHECK(ykv_json_tts_sse_feed(&parser, "x", 1U, sse_bytes_delta,
+                                    &capture) == YKV_LLM_SSE_DONE);
+    }
+    /* Non-audio SSE lines (event:) are ignored; bad JSON fails. */
+    ykv_json_tts_sse_t parser;
+    ykv_json_tts_sse_init(&parser);
+    memset(&capture, 0, sizeof(capture));
+    CHECK(ykv_json_tts_sse_feed(&parser, "event: speech.audio.delta\n",
+                                strlen("event: speech.audio.delta\n"),
+                                sse_bytes_delta, &capture) ==
+          YKV_LLM_SSE_EVENT);
+    CHECK(ykv_json_tts_sse_feed(&parser, "data: not-json\n",
+                                strlen("data: not-json\n"),
+                                sse_bytes_delta, &capture) ==
+          YKV_LLM_SSE_INVALID);
+}
+
 int main(void)
 {
     test_wake_tone_render();
@@ -1085,6 +1230,7 @@ int main(void)
     test_json();
     test_stream_request_writer();
     test_tts_and_multipart();
+    test_stream_delta_protocols();
     if (s_failures != 0) {
         (void)fprintf(stderr, "%d host product-protocol assertions failed\n", s_failures);
         return 1;

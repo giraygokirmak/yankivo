@@ -13,8 +13,9 @@ acceptance is recorded in [the acceptance record](../docs/product-acceptance.md)
 
 - The configured LLM base URL identifies the external OpenClaw service; the client requests its
   `/chat/completions` suffix, using the saved model and `Authorization` configuration.
-- Requests use non-streaming JSON, `stream:false`, an optional saved system message and the current
-  user text. Saved test-record `extras` support OpenClaw's top-level `user` field.
+- Requests use OpenAI-compatible streaming JSON, `stream:true`, an optional saved system message
+  and the current user text; responses are incremental SSE `data:` deltas ending in `[DONE]`.
+  Saved test-record `extras` support OpenClaw's top-level `user` field.
 - Responses are bounded and validated before answer text reaches TTS. HTTP/authentication/TLS
   errors use the device error path; validation is not disabled for HTTPS endpoints.
 - OpenClaw session behavior is external to the device. Yankivo does not persist transcripts or

@@ -150,12 +150,11 @@ Configuration rules:
 ## LLM, TTS and STT test panels
 
 - **LLM panel:** `POST /api/llm-test/request` calls `{base_url}/chat/completions` with
-  `stream:false`, saved model, custom headers and CA bundle validation. It returns `409 sta_down`
+  `stream:true`, saved model, custom headers and CA bundle validation. It returns `409 sta_down`
   when STA is down and `not_configured` before settings exist. The test-panel reader accepts both
-  normal JSON completions and OpenAI-compatible SSE streams (`text/event-stream`, `data: {...}` /
-  `data: [DONE]`) even if a provider streams despite `stream:false`; SSE is parsed incrementally
-  without retaining the raw stream. Non-2xx upstream status is `upstream_status`; malformed 2xx
-  body is `invalid_response`. The panel’s user prompt box is the user message; an optional
+  OpenAI-compatible SSE (`text/event-stream`, `data: {...}` / `data: [DONE]`) and a normal JSON
+  completion fallback; SSE is parsed incrementally without retaining the raw stream. Non-2xx
+  upstream status is `upstream_status`; malformed 2xx body is `invalid_response`. The panel’s user prompt box is the user message; an optional
   `system_prompt` (`#llm-system`, validated strict UTF-8 with only TAB/LF/CR as C0 controls) is
   stored in `llmtest`, returned by GET (not a secret), and sent as the leading
   `{"role":"system","content":...}` message in the panel request, device STT→LLM→TTS pipeline and
@@ -163,7 +162,7 @@ Configuration rules:
   clears the record without mutating `appcfg`.
 - **TTS panel (OpenAI `stream:true`):** `POST /api/tts-test/request` accepts `{"input":"..."}` up to
   the 24 KiB body/heap budget, sends the complete input unchanged in one OpenAI-compatible streaming
-  request: `{base_url}/audio/speech` body `{"model":...,"voice":...,"input":...,"response_format":"pcm","stream":true,"sample_rate":24000,"speed":...}`
+  request: `{base_url}/audio/speech` body `{"model":...,"voice":...,"input":...,"response_format":"pcm","stream":true,"sample_rate":24000,"speed":...,"stream_format":"sse"}`
   (custom headers and CA validation; extra saved fields follow the managed ones). The explicit
   `sample_rate` asks OpenAI-compatible servers such as Speaches to resample native Piper rates to
   the 24 kHz the synthetic WAV header declares. The former
@@ -171,10 +170,11 @@ Configuration rules:
   2026-12-27 because each piece was a separate HTTP request and the provider's 0.5-2.4 s
   time-to-first-byte per piece drained the playback ring and stuttered long answers; there is still
   no piece-count or character cap beyond the request/heap budget and provider-specific text
-  guidance belongs in the LLM system prompt. The installed provider answers with
-  `Content-Type: audio/pcm`, `Transfer-Encoding: chunked`, `X-Stream-Mode: sentence-chunked`, raw
-  PCM16 LE mono 24 kHz (no container header) and the first bytes in ~0.1-0.4 s. If a provider ignores
-  `stream:true` and returns a RIFF/WAVE body, that is accepted too. The device wraps the raw PCM in
+  guidance belongs in the LLM system prompt. With `stream_format:"sse"` the provider answers with
+  `Content-Type: text/event-stream`: `speech.audio.delta` events carry base64 PCM16 LE mono 24 kHz
+  in `audio`, ended by `speech.audio.done` (no `[DONE]`). The parser decodes base64 incrementally
+  without retaining the audio line. A raw `audio/pcm` body, or a RIFF/WAVE body from a provider that
+  ignores the streaming format, is accepted too. The device wraps the decoded/raw PCM in
   one synthetic unknown-length WAV header (fmt 24 kHz mono 16-bit, RIFF/data sizes 0xFFFFFFFF) and
   forwards every chunk immediately through `httpd_resp_send_chunk` without retaining the full audio
   in RAM. Non-2xx is `upstream_status`; a 2xx body before audio or an invalid WAV/format is
@@ -193,7 +193,9 @@ Configuration rules:
 - **STT panel:** `POST /api/stt-test/request` accepts raw `audio/wav` (44 bytes to 1 MiB), validates
   the RIFF/WAVE prefix and streams the WAV in 2048-byte chunks as multipart `form-data` to
   `{base_url}/audio/transcriptions` (`model`, `language`, `response_format=json`,
-  `temperature=0`, file `turn.wav`) without buffering the full recording in RAM; the JSON `text`
+  `temperature=0`, `stream=true`, file `turn.wav`) without buffering the full recording in RAM; the
+  provider may answer as SSE (`transcript.text.delta` / `transcript.text.done` / `[DONE]`) or JSON
+  fallback, and the JSON `text`
   field is normalized to one generic safe UTF-8 line (invalid bytes, controls and invisible format
   characters dropped, whitespace collapsed) and returned as `{"ok":true,"status":200,"text":"..."}`
   with printable content unchanged. Error mapping matches the other panels
@@ -201,6 +203,19 @@ Configuration rules:
   `invalid_wav`, `too_large`). In the browser, `MediaRecorder` plus Web Audio converts microphone
   audio to 16 kHz mono 16-bit WAV (max 30 s); `getUserMedia` requires a secure context (HTTPS or
   localhost), so the plain-HTTP LAN portal reports that limitation instead of recording.
+
+- **Early STT→LLM→TTS streaming (device pipeline):** the STT SSE delta callback opens the LLM
+  `stream:true` request body (chunked `Transfer-Encoding`) on the first transcript delta and appends
+  each escaped delta; after STT the final JSON tail is sent and the LLM SSE response is read. The
+  first LLM content delta opens the TTS `stream:true`/`stream_format:"sse"` request body and appends
+  the escaped answer; after the LLM SSE ends the TTS tail is sent and the existing Synthetic WAV +
+  real-time PSRAM ring path plays its `speech.audio.delta` audio. The early LLM body is reused only
+  when its raw deltas match the published hygienic transcript byte-for-byte; otherwise the early
+  connection is closed and one normal LLM request is sent. Providers that only produce output after
+  the complete request body receive that body at that point; the gain is connection/socket setup
+  overlap on the first delta. A non-SSE JSON LLM fallback feeds the complete answer to TTS before
+  the TTS tail. The TTS stage remains the existing ring/prime/`audio_playback_finish` path, and
+  `PIPE: done` follows the same successful playback/done ordering.
 
 ## Capture, wake and follow-up contract
 

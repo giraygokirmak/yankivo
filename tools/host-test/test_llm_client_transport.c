@@ -364,7 +364,7 @@ static void test_stt_headers_and_streaming_body(void)
     (void)snprintf(expected_type, sizeof(expected_type),
                    "multipart/form-data; boundary=%s", ykv_stt_multipart_boundary);
     TEST_ASSERT_EQUAL_STRING(expected_type, content_type);
-    TEST_ASSERT_EQUAL_STRING("application/json", accept);
+    TEST_ASSERT_EQUAL_STRING("text/event-stream, application/json", accept);
     TEST_ASSERT_EQUAL_STRING("/stt-test-token", find_header("Authorization"));
 
     TEST_ASSERT_EQUAL_INT((int)expected_body_length(sizeof(s_wav)), s_client.open_length);
@@ -554,7 +554,7 @@ static void test_llm_extra_fields_in_body(void)
     const char *body = (const char *)s_client.body;
     TEST_ASSERT_NOT_NULL(strstr(body, "\"user\":\"yankivo/esp32/main\""));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"max_completion_tokens\":900"));
-    TEST_ASSERT_NOT_NULL(strstr(body, "\"stream\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"stream\":true"));
     TEST_ASSERT_NOT_NULL(strstr(body, "\"content\":\"Merhaba\""));
     TEST_ASSERT_NULL(strstr(body, "\"role\":\"system\""));
 
@@ -760,8 +760,14 @@ static void test_tts_stream_openai_pcm(void)
     static const uint8_t pcm[8] = {
         0x10U, 0xf0U, 0x20U, 0xe0U, 0x30U, 0xd0U, 0x40U, 0xc0U,
     };
-    s_client.response = (const char *)pcm;
-    s_client.response_length = sizeof(pcm);
+    /* The request asks for stream_format:"sse"; base64 of the 8 PCM bytes. */
+    static const char sse[] =
+        "event: speech.audio.delta\r\n"
+        "data: {\"type\":\"speech.audio.delta\",\"audio\":\"EPAg4DDQQMA=\"}\r\n\r\n"
+        "event: speech.audio.done\r\n"
+        "data: {\"type\":\"speech.audio.done\"}\r\n\r\n";
+    s_client.response = sse;
+    s_client.response_length = strlen(sse);
     tts_sink_t sink;
     memset(&sink, 0, sizeof(sink));
     int status = 0;
@@ -777,7 +783,9 @@ static void test_tts_stream_openai_pcm(void)
     TEST_ASSERT_NOT_NULL(strstr((const char *)s_client.body,
                                 "\"response_format\":\"pcm\",\"stream\":true,"
                                 "\"sample_rate\":24000"));
-    TEST_ASSERT_EQUAL_STRING("audio/pcm, audio/wav", find_header("Accept"));
+    TEST_ASSERT_NOT_NULL(strstr((const char *)s_client.body,
+                                "\"stream_format\":\"sse\""));
+    TEST_ASSERT_EQUAL_STRING("text/event-stream, audio/pcm, audio/wav", find_header("Accept"));
     TEST_ASSERT_EQUAL_UINT8('R', sink.first[0]);
     TEST_ASSERT_EQUAL_UINT8('I', sink.first[1]);
     TEST_ASSERT_EQUAL_UINT8('F', sink.first[2]);
@@ -1188,6 +1196,169 @@ static void test_tts_streamed_request_and_write_failure(void)
     ykv_llm_test_wipe(&config);
 }
 
+
+
+typedef struct {
+    char text[128];
+    size_t used;
+    size_t calls;
+} delta_capture_t;
+
+static bool capture_delta(const char *text, size_t length, void *ctx)
+{
+    delta_capture_t *capture = (delta_capture_t *)ctx;
+    if (capture->used + length >= sizeof(capture->text)) return false;
+    memcpy(capture->text + capture->used, text, length);
+    capture->used += length;
+    capture->text[capture->used] = '\0';
+    ++capture->calls;
+    return true;
+}
+
+/* STT SSE fixture: transcript deltas reach the callback as they arrive, the
+ * final text matches the JSON path hygiene, and the multipart body carries the
+ * stream=true text field. */
+static void test_stt_sse_stream_delta(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    wav_reader_t reader = {s_wav, sizeof(s_wav), 0U, 0U, 0U};
+    static const char sse[] =
+        "event: transcript.text.delta\r\n"
+        "data: {\"type\":\"transcript.text.delta\",\"delta\":\"Mer\"}\r\n\r\n"
+        "event: transcript.text.delta\r\n"
+        "data: {\"type\":\"transcript.text.delta\",\"delta\":\"haba \"}\r\n\r\n"
+        "event: transcript.text.done\r\n"
+        "data: {\"type\":\"transcript.text.done\",\"text\":\"Merhaba\"}\r\n\r\n"
+        "data: [DONE]\r\n\r\n";
+    s_client.response = sse;
+    s_client.response_length = strlen(sse);
+    char text[64] = "";
+    int status = 0;
+    size_t pcm_bytes = 0U;
+    delta_capture_t capture;
+    memset(&capture, 0, sizeof(capture));
+    const esp_err_t result = ykv_stt_test_transcribe_stream_ex(
+        &config, true, read_wav, &reader, text, sizeof(text), &status,
+        &pcm_bytes, capture_delta, &capture);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_INT(200, status);
+    TEST_ASSERT_EQUAL_STRING("Merhaba", text);
+    TEST_ASSERT_EQUAL_STRING("Merhaba ", capture.text);
+    TEST_ASSERT_EQUAL_UINT(2U, capture.calls);
+    uint8_t payload[2048];
+    bool terminated = false;
+    const size_t payload_length = decode_chunked(
+        s_client.body, s_client.body_written, payload, sizeof(payload),
+        &terminated);
+    TEST_ASSERT_TRUE(terminated);
+    TEST_ASSERT_TRUE(payload_length > 0U);
+    static const char stream_field[] = "name=\"stream\"\r\n\r\ntrue";
+    TEST_ASSERT_NOT_NULL(find_bytes(payload, payload_length,
+                                    (const uint8_t *)stream_field,
+                                    sizeof(stream_field) - 1U));
+    ykv_llm_test_wipe(&config);
+}
+
+/* Early streaming transport: the STT multipart body is chunked and ends with
+ * the final zero chunk; the LLM request body starts with only the JSON head
+ * until text is appended, then exactly matches the whole writer after the tail.
+ * The TTS stream request body does the same with stream_format:"sse". */
+static void test_early_stream_request_bodies(void)
+{
+    ykv_llm_test_config_t config;
+    make_config(&config);
+    (void)snprintf(config.model_id, sizeof(config.model_id), "model");
+    config.extra_count = 1U;
+    (void)snprintf(config.extras[0].name, sizeof(config.extras[0].name), "user");
+    (void)snprintf(config.extras[0].value, sizeof(config.extras[0].value), "u");
+    config.extras[0].type = YKV_LLM_TEST_EXTRA_STRING;
+
+    /* LLM stream request: open with head, append text, tail+end, read SSE. */
+    ykv_llm_stream_request_t *llm =
+        ykv_llm_stream_begin(&config, "", NULL, NULL, NULL);
+    delta_capture_t llm_capture;
+    memset(&llm_capture, 0, sizeof(llm_capture));
+    TEST_ASSERT_NOT_NULL(llm);
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_llm_stream_text(llm, "Merhaba \"d\u00fcnya\"", strlen("Merhaba \"d\u00fcnya\"")));
+    TEST_ASSERT_EQUAL_INT(-1, s_client.open_length);
+    static const char llm_sse[] =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Mer\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"haba\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    s_client.response = llm_sse;
+    s_client.response_length = strlen(llm_sse);
+    char answer[64] = "";
+    int status = 0;
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_llm_stream_run(llm, answer, sizeof(answer), capture_delta,
+                           &llm_capture));
+    TEST_ASSERT_EQUAL_STRING("Merhaba", answer);
+    TEST_ASSERT_EQUAL_STRING("Merhaba", llm_capture.text);
+    TEST_ASSERT_EQUAL_UINT(2U, llm_capture.calls);
+    (void)status;
+    uint8_t decoded[2048];
+    bool terminated = false;
+    const size_t decoded_length = decode_chunked(
+        s_client.body, s_client.body_written, decoded, sizeof(decoded), &terminated);
+    TEST_ASSERT_TRUE(terminated);
+    const size_t expected_size = ykv_json_llm_request_size(
+        "model", NULL, "Merhaba \"d\u00fcnya\"", config.extras, 1U);
+    TEST_ASSERT_EQUAL_UINT(expected_size - 1U, decoded_length);
+    decoded[decoded_length] = '\0';
+    char expected[512];
+    const size_t expected_written = ykv_json_write_llm_request(
+        "model", NULL, "Merhaba \"d\u00fcnya\"", config.extras, 1U,
+        expected, sizeof(expected));
+    TEST_ASSERT_EQUAL_UINT(expected_written, decoded_length);
+    TEST_ASSERT_EQUAL_MEMORY(expected, decoded, decoded_length);
+    ykv_llm_stream_free(llm);
+
+    /* TTS stream request: head on first text, tail+end on run; SSE audio
+     * arrives as speech.audio.delta and reaches the sink as synthetic WAV. */
+    ykv_llm_test_config_t tts_cfg;
+    make_tts_config(&tts_cfg);
+    tts_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    ykv_tts_stream_request_t *tts = ykv_tts_stream_begin(
+        &tts_cfg, NULL, sink_start, sink_write, &sink);
+    TEST_ASSERT_NOT_NULL(tts);
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+        ykv_tts_stream_text(tts, "Merhaba", 7U));
+    static const char tts_sse[] =
+        "event: speech.audio.delta\r\n"
+        "data: {\"type\":\"speech.audio.delta\",\"audio\":\"EPAg4DDQQMA=\"}\r\n\r\n"
+        "event: speech.audio.done\r\n"
+        "data: {\"type\":\"speech.audio.done\"}\r\n\r\n";
+    s_client.response = tts_sse;
+    s_client.response_length = strlen(tts_sse);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, ykv_tts_stream_run(tts));
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(44U + 8U, sink.bytes);
+    const size_t tts_request_size = ykv_json_tts_request_size(
+        tts_cfg.model_id, tts_cfg.voice_id, "Merhaba", 100U,
+        tts_cfg.extras, tts_cfg.extra_count);
+    TEST_ASSERT_TRUE(tts_request_size > 0U);
+    char *tts_expected = (char *)malloc(tts_request_size);
+    TEST_ASSERT_NOT_NULL(tts_expected);
+    TEST_ASSERT_TRUE(ykv_json_write_tts_request(
+        tts_cfg.model_id, tts_cfg.voice_id, "Merhaba", 100U, tts_cfg.extras,
+        tts_cfg.extra_count, tts_expected, tts_request_size) ==
+        tts_request_size - 1U);
+    bool tts_terminated = false;
+    const size_t tts_decoded_length = decode_chunked(
+        s_client.body, s_client.body_written, decoded, sizeof(decoded),
+        &tts_terminated);
+    TEST_ASSERT_TRUE(tts_terminated);
+    TEST_ASSERT_EQUAL_UINT(tts_request_size - 1U, tts_decoded_length);
+    TEST_ASSERT_EQUAL_MEMORY(tts_expected, decoded, tts_decoded_length);
+    free(tts_expected);
+    ykv_tts_stream_free(tts);
+    ykv_llm_test_wipe(&tts_cfg);
+    ykv_llm_test_wipe(&config);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1211,5 +1382,7 @@ int main(void)
     RUN_TEST(test_tts_stream_sends_whole_answer_in_one_request);
     RUN_TEST(test_tts_stream_first_piece_failure_is_reported);
     RUN_TEST(test_tts_stream_retries_piece_once);
+    RUN_TEST(test_early_stream_request_bodies);
+    RUN_TEST(test_stt_sse_stream_delta);
     return UNITY_END();
 }

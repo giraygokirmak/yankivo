@@ -1906,6 +1906,17 @@ typedef struct {
 } pipeline_status_t;
 
 static pipeline_status_t s_pipeline;
+/* Early pipeline streams: opened by the first STT delta (LLM body) and the
+ * first LLM content delta (TTS body) on the upload task. s_record_worker_busy
+ * serializes them; pipeline_run() adopts and clears both. */
+static ykv_llm_stream_request_t *s_early_llm;
+static ykv_llm_test_config_t *s_early_llm_config;
+static int s_early_llm_status;
+static bool s_early_llm_write_failed;
+static bool s_early_llm_logged;
+static bool s_early_llm_attempted;
+static char *s_early_llm_raw;
+static size_t s_early_llm_raw_length;
 
 /* Claims both the portal exclusive guard and, when a product turn exists, the
  * turn exclusion state. s_portal_exclusive is serialized by s_record_lock;
@@ -2113,6 +2124,75 @@ static bool stt_record_read(void *opaque, uint8_t *buffer, size_t capacity,
     }
 }
 
+/* Free the raw early-transcript copy (wiped before release). */
+static void stt_early_raw_release(void)
+{
+    if (s_early_llm_raw != NULL) {
+        memset(s_early_llm_raw, 0, s_early_llm_raw_length + 1U);
+        free(s_early_llm_raw);
+        s_early_llm_raw = NULL;
+    }
+    s_early_llm_raw_length = 0U;
+}
+
+/* Append one raw STT delta for the final transcript comparison. Failure keeps
+ * the early stream unusable and causes the normal LLM request fallback. */
+static bool stt_early_raw_append(const char *text, size_t length)
+{
+    if (text == NULL || length == 0U) return true;
+    if (length > YKV_STT_RESPONSE_MAX - s_early_llm_raw_length) return false;
+    char *grown = (char *)realloc(s_early_llm_raw,
+                                  s_early_llm_raw_length + length + 1U);
+    if (grown == NULL) return false;
+    s_early_llm_raw = grown;
+    memcpy(s_early_llm_raw + s_early_llm_raw_length, text, length);
+    s_early_llm_raw_length += length;
+    s_early_llm_raw[s_early_llm_raw_length] = '\0';
+    return true;
+}
+
+/* STT SSE delta callback: the first delta opens the LLM stream:true request
+ * body (chunked) and each delta appends its escaped transcript bytes. A write
+ * failure does not abort STT; pipeline_run falls back to the normal request. */
+static bool stt_early_delta(const char *text, size_t length, void *ctx)
+{
+    (void)ctx;
+    if (length == 0U) return true;
+    if (!stt_early_raw_append(text, length)) s_early_llm_write_failed = true;
+    if (!s_early_llm_attempted) {
+        s_early_llm_attempted = true;
+        ykv_llm_test_config_t *early_cfg =
+            (ykv_llm_test_config_t *)malloc(sizeof(*early_cfg));
+        if (early_cfg != NULL) {
+            ykv_llm_test_defaults(early_cfg);
+            if (ykv_llm_test_store_load(early_cfg, NULL) ==
+                    YKV_LLM_TEST_STORE_OK &&
+                ykv_llm_test_config_valid(early_cfg, true)) {
+                s_early_llm = ykv_llm_stream_begin(
+                    early_cfg, "", &s_early_llm_status, NULL, NULL);
+                if (s_early_llm != NULL) {
+                    s_early_llm_config = early_cfg;
+                    early_cfg = NULL;
+                }
+            }
+            if (early_cfg != NULL) {
+                ykv_llm_test_wipe(early_cfg);
+                free(early_cfg);
+            }
+        }
+    }
+    if (s_early_llm == NULL || s_early_llm_write_failed) return true;
+    if (ykv_llm_stream_text(s_early_llm, text, length) != ESP_OK) {
+        s_early_llm_write_failed = true;
+        return true;
+    }
+    if (!s_early_llm_logged) {
+        s_early_llm_logged = true;
+        uart_bridge_logf("PIPE: early llm first delta");
+    }
+    return true;
+}
+
 /* Upload worker: waits for the first 100 ms (or for an early end), streams the
  * ring to the provider, publishes the transcript and frees the shared state
  * only after the capture task has left the ring. A silent follow-up never
@@ -2176,9 +2256,17 @@ static void stt_record_net(void *argument)
             uart_bridge_logf("STT-REC: heap before-upload free=%lu largest=%lu",
                              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                              (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-            result = ykv_stt_test_transcribe_stream(
+            s_early_llm = NULL;
+            s_early_llm_config = NULL;
+            s_early_llm_status = 0;
+            s_early_llm_write_failed = false;
+            s_early_llm_logged = false;
+            s_early_llm_attempted = false;
+            stt_early_raw_release();
+            result = ykv_stt_test_transcribe_stream_ex(
                 ctx->config, ctx->allow_insecure, stt_record_read, ctx, text,
-                text_size, &upstream_status, &pcm_bytes);
+                text_size, &upstream_status, &pcm_bytes,
+                stt_early_delta, NULL);
             uart_bridge_logf("STT-REC: heap after-upload result=%d status=%d "
                              "pcm=%u free=%lu largest=%lu stack=%u",
                              (int)result, upstream_status, (unsigned)pcm_bytes,
@@ -2286,6 +2374,16 @@ static void stt_record_net(void *argument)
     }
     /* The published transcript is owned by s_record.text; pipeline_run copies
      * nothing and moves ownership of the answer back on success. */
+    if (!run_pipeline || transcript == NULL) {
+        if (s_early_llm != NULL) ykv_llm_stream_free(s_early_llm);
+        if (s_early_llm_config != NULL) {
+            ykv_llm_test_wipe(s_early_llm_config);
+            free(s_early_llm_config);
+        }
+        s_early_llm = NULL;
+        s_early_llm_config = NULL;
+        stt_early_raw_release();
+    }
     if (run_pipeline && transcript != NULL) pipeline_run((char *)transcript);
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     /* The ring/config/capture semaphore are already gone. PIPELINE_DONE is
@@ -3697,6 +3795,35 @@ static void pipeline_log_heap(const char *stage)
                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
+typedef struct {
+    ykv_tts_stream_request_t *tts;
+    bool failed;
+    bool logged;
+} pipeline_early_bridge_t;
+
+/* First LLM content delta opens the TTS stream:true SSE request body (chunked)
+ * and appends escaped answer text; the TTS response is read after the LLM SSE
+ * ends and its final JSON tail is written. A TTS body write failure does not
+ * abort the LLM stream: the answer is still published and the TTS stage maps
+ * the failure exactly as a non-early TTS request. */
+static bool pipeline_early_llm_delta(const char *text, size_t length,
+                                     void *opaque)
+{
+    pipeline_early_bridge_t *bridge = (pipeline_early_bridge_t *)opaque;
+    if (bridge == NULL || length == 0U) return true;
+    if (!bridge->logged) {
+        bridge->logged = true;
+        uart_bridge_logf("PIPE: early tts first delta tts=%u",
+                         bridge->tts != NULL ? 1U : 0U);
+    }
+    if (bridge->tts != NULL && !bridge->failed) {
+        if (ykv_tts_stream_text(bridge->tts, text, length) != ESP_OK) {
+            bridge->failed = true;
+        }
+    }
+    return true;
+}
+
 /* Called on the STT upload task after it has released its own buffers, so the
  * LLM config and streaming request buffer are allocated only when the previous
  * chain and the STT capture are done. The transcript is published in
@@ -3706,9 +3833,18 @@ static void pipeline_run(char *transcript)
 {
     const bool allow = current_legacy_insecure_http();
     pipeline_log_heap("stage-begin");
-    ykv_llm_test_config_t *config =
-        (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    ykv_llm_test_config_t *config = s_early_llm_config;
+    s_early_llm_config = NULL;
+    const bool config_loaded = config != NULL;
     if (config == NULL) {
+        config = (ykv_llm_test_config_t *)malloc(sizeof(*config));
+    }
+    if (config == NULL) {
+        if (s_early_llm != NULL) {
+            ykv_llm_stream_free(s_early_llm);
+            s_early_llm = NULL;
+        }
+        stt_early_raw_release();
         uart_bridge_logf("PIPE: alloc failed part=config free=%lu largest=%lu",
                          (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                          (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
@@ -3724,17 +3860,48 @@ static void pipeline_run(char *transcript)
     int error_status = 0;
     int llm_status = 0;
     int tts_status = 0;
+    size_t tts_consumed = 0U;
+    size_t tts_samples = 0U;
     const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;
     char *answer = NULL;
-    ykv_llm_test_defaults(config);
+    bool llm_ready = false;
     if (transcript[0] == '\0') {
         error = "empty_transcript";
         failed_stage = PIPELINE_LLM;
-    } else if (ykv_llm_test_store_load(config, NULL) != YKV_LLM_TEST_STORE_OK ||
-        !ykv_llm_test_config_valid(config, allow)) {
-        error = "not_configured";
-        failed_stage = PIPELINE_LLM;
     } else {
+        if (!config_loaded) ykv_llm_test_defaults(config);
+        if ((!config_loaded &&
+             ykv_llm_test_store_load(config, NULL) != YKV_LLM_TEST_STORE_OK) ||
+            !ykv_llm_test_config_valid(config, allow)) {
+            error = "not_configured";
+            failed_stage = PIPELINE_LLM;
+        } else {
+            llm_ready = true;
+        }
+    }
+    /* Early LLM body was built from raw SSE deltas. Only reuse it when the
+     * final hygienic transcript is byte-identical (it is what the request
+     * body already contains); otherwise close it and use one normal request
+     * with the published transcript. */
+    const bool early_llm_mismatch =
+        s_early_llm != NULL &&
+        (s_early_llm_write_failed || s_early_llm_raw == NULL ||
+         strcmp(s_early_llm_raw, transcript) != 0);
+    if (early_llm_mismatch || (s_early_llm != NULL &&
+                               (!llm_ready || failed_stage != PIPELINE_IDLE))) {
+        ykv_llm_stream_free(s_early_llm);
+        s_early_llm = NULL;
+        s_early_llm_write_failed = false;
+    }
+    const bool early_llm_reused = s_early_llm != NULL;
+    if (s_early_llm_attempted) {
+        uart_bridge_logf("PIPE: early llm reused=%u mismatch=%u log=%u",
+                         early_llm_reused ? 1U : 0U,
+                         early_llm_mismatch ? 1U : 0U,
+                         s_early_llm_logged ? 1U : 0U);
+    }
+    stt_early_raw_release();
+    if (failed_stage == PIPELINE_IDLE && llm_ready) {
         /* Allocate the answer only after the stored config (with its optional
          * long prompt) has been parsed, so NVS blob + cJSON tree parsing and
          * the 16 KiB answer buffer never share one heap peak. */
@@ -3745,25 +3912,165 @@ static void pipeline_run(char *transcript)
             uart_bridge_logf("PIPE: alloc failed part=answer free=%lu largest=%lu",
                              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                              (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-        } else {
-            pipeline_log_heap("config-loaded");
-            const esp_err_t result = ykv_llm_test_chat(
-                config, allow, transcript, answer, answer_size,
-                &llm_status);
-            if (result != ESP_OK) {
-                error = result == ESP_ERR_NO_MEM ? "memory"
-                    : llm_status != 0 && (llm_status < 200 || llm_status >= 300)
-                        ? "upstream_status"
-                    : llm_status >= 200 && llm_status < 300 ? "invalid_response"
-                    : "request_failed";
-                error_status = llm_status;
-                failed_stage = PIPELINE_LLM;
-            }
         }
     }
-    ykv_llm_test_wipe(config);
-    if (failed_stage != PIPELINE_IDLE) {
+    if (failed_stage == PIPELINE_IDLE) {
+        pipeline_log_heap("config-loaded");
+        /* Load TTS settings before the LLM stream so the first LLM delta can
+         * open the TTS stream request immediately. A missing TTS configuration
+         * is still reported at the TTS stage (after a successful LLM),
+         * preserving error precedence. */
+        const char *tts_pre_error = NULL;
+        ykv_tts_stream_request_t *tts_stream = NULL;
+        pipeline_play_ctx_t decode;
+        memset(&decode, 0, sizeof(decode));
+        ykv_llm_test_config_t *tts_cfg =
+            (ykv_llm_test_config_t *)malloc(sizeof(*tts_cfg));
+        if (tts_cfg == NULL) {
+            tts_pre_error = "memory";
+        } else {
+            ykv_llm_test_defaults(tts_cfg);
+            if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, tts_cfg,
+                                            NULL) != YKV_LLM_TEST_STORE_OK ||
+                !ykv_tts_test_config_valid(tts_cfg, allow)) {
+                tts_pre_error = "not_configured";
+            } else if (!audio_is_ready()) {
+                tts_pre_error = "audio_unavailable";
+            } else {
+                tts_stream = ykv_tts_stream_begin(
+                    tts_cfg, &tts_status, pipeline_tts_start,
+                    pipeline_stream_write, &decode);
+                if (tts_stream == NULL) tts_pre_error = "memory";
+            }
+            ykv_llm_test_wipe(tts_cfg);
+            free(tts_cfg);
+        }
+        pipeline_early_bridge_t bridge;
+        memset(&bridge, 0, sizeof(bridge));
+        bridge.tts = tts_stream;
+        esp_err_t result = ESP_OK;
+        if (s_early_llm != NULL && !s_early_llm_write_failed) {
+            result = ykv_llm_stream_run(s_early_llm, answer, answer_size,
+                                        pipeline_early_llm_delta, &bridge);
+            llm_status = s_early_llm_status;
+            ykv_llm_stream_free(s_early_llm);
+            s_early_llm = NULL;
+        } else {
+            if (s_early_llm != NULL) {
+                ykv_llm_stream_free(s_early_llm);
+                s_early_llm = NULL;
+            }
+            result = ykv_llm_test_chat(config, allow, transcript, answer,
+                                       answer_size, &llm_status);
+        }
+        if (result != ESP_OK) {
+            error = result == ESP_ERR_NO_MEM ? "memory"
+                : llm_status != 0 && (llm_status < 200 || llm_status >= 300)
+                    ? "upstream_status"
+                : llm_status >= 200 && llm_status < 300 ? "invalid_response"
+                : "request_failed";
+            error_status = llm_status;
+            failed_stage = PIPELINE_LLM;
+        }
+        /* Release the LLM config (including a long system prompt) before the
+         * TTS stage/playback ring allocation. */
+        ykv_llm_test_wipe(config);
         free(config);
+        config = NULL;
+        if (failed_stage != PIPELINE_IDLE) {
+            if (tts_stream != NULL) ykv_tts_stream_free(tts_stream);
+        } else {
+            answer = text_shrink(answer);
+            pipeline_log_heap("llm-done");
+            (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+            text_attach(&s_pipeline.answer, answer);
+            answer = NULL;
+            s_pipeline.llm_status = llm_status;
+            s_pipeline.state = PIPELINE_TTS;
+            const char *speech_text = s_pipeline.answer;
+            const size_t speech_length =
+                speech_text != NULL ? strlen(speech_text) : 0U;
+            (void)xSemaphoreGive(s_record_lock);
+            uart_bridge_logf("PIPE: llm done status=%d chars=%u early=%u",
+                             llm_status, (unsigned)speech_length,
+                             bridge.logged ? 1U : 0U);
+            if (speech_length == 0U || *speech_text == ' ' ||
+                *speech_text == '\t' || *speech_text == '\r' ||
+                *speech_text == '\n') {
+                error = "no_audio";
+                failed_stage = PIPELINE_TTS;
+            } else if (tts_pre_error != NULL) {
+                error = tts_pre_error;
+                failed_stage = PIPELINE_TTS;
+            } else if (tts_stream == NULL) {
+                error = "not_configured";
+                failed_stage = PIPELINE_TTS;
+            } else {
+                pipeline_log_heap("tts-config-loaded");
+                wake_set_enabled(false);
+                /* If the LLM provider answered as non-SSE JSON (no content
+                 * deltas reached the callback), the early TTS body has no text
+                 * yet; append the complete answer before sending the tail. */
+                if (!bridge.logged &&
+                    ykv_tts_stream_text(tts_stream, speech_text,
+                                        speech_length) != ESP_OK) {
+                    bridge.failed = true;
+                }
+                result = ykv_tts_stream_run(tts_stream);
+                pipeline_log_heap("tts-done");
+                esp_err_t finish_error = ESP_OK;
+                bool decode_failed = false;
+                size_t decode_samples = 0U;
+                pipeline_tts_finish(&decode, &finish_error, &decode_failed,
+                                    &decode_samples);
+                tts_consumed = decode.stream.consumed;
+                tts_samples = decode.samples;
+                /* Audio errors require a real sink/start or finish. A provider/
+                 * decoder failure before PCM is not mislabelled as hardware. */
+                if (finish_error != ESP_OK ||
+                    (decode_failed && decode.playback.started)) {
+                    error = "audio_failed";
+                    error_status = 0;
+                    failed_stage = PIPELINE_TTS;
+                } else if (decode_failed) {
+                    error = tts_status >= 200 && tts_status < 300
+                        ? "invalid_response" : "request_failed";
+                    error_status = tts_status;
+                    failed_stage = PIPELINE_TTS;
+                } else if (result == ESP_OK && !decode.playback.started) {
+                    error = "no_audio";
+                    error_status = tts_status;
+                    failed_stage = PIPELINE_TTS;
+                } else if (result != ESP_OK) {
+                    error = result == ESP_ERR_NO_MEM ? "memory"
+                        : tts_status != 0 && (tts_status < 200 || tts_status >= 300)
+                            ? "upstream_status"
+                        : tts_status >= 200 && tts_status < 300 ? "invalid_response"
+                        : "request_failed";
+                    error_status = tts_status;
+                    failed_stage = PIPELINE_TTS;
+                }
+                uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",
+                                 (unsigned long)tts_consumed,
+                                 (unsigned long)decode_samples,
+                                 decode_failed ? 1U : 0U,
+                                 error != NULL ? error : "none");
+            }
+            if (tts_stream != NULL) ykv_tts_stream_free(tts_stream);
+        }
+    } else {
+        if (s_early_llm != NULL) {
+            ykv_llm_stream_free(s_early_llm);
+            s_early_llm = NULL;
+        }
+        stt_early_raw_release();
+    }
+    if (config != NULL) {
+        ykv_llm_test_wipe(config);
+        free(config);
+    }
+    stt_early_raw_release();
+    if (failed_stage != PIPELINE_IDLE) {
         if (answer != NULL) {
             memset(answer, 0, answer_size);
             free(answer);
@@ -3771,100 +4078,17 @@ static void pipeline_run(char *transcript)
         pipeline_fail(failed_stage, error, error_status);
         return;
     }
-    answer = text_shrink(answer);
-    pipeline_log_heap("llm-done");
-    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
-    text_attach(&s_pipeline.answer, answer);
-    s_pipeline.llm_status = llm_status;
-    s_pipeline.state = PIPELINE_TTS;
-    (void)xSemaphoreGive(s_record_lock);
-    uart_bridge_logf("PIPE: llm done status=%d chars=%u", llm_status,
-                     (unsigned)strlen(answer));
-
-    /* TTS stage. The streamed WAV has 0xFFFFFFFF RIFF/data sizes; a dedicated
-     * real-time task decodes it into the Voice HAT while this task only feeds
-     * the raw byte ring from the provider HTTP stream. */
-    ykv_llm_test_wipe(config);
-    ykv_llm_test_defaults(config);
-    pipeline_play_ctx_t decode;
-    memset(&decode, 0, sizeof(decode));
-    bool tts_ran = false;
-    const char *speech_text = answer;
-    if (*speech_text == '\0' || *speech_text == ' ' || *speech_text == '\t' ||
-        *speech_text == '\r' || *speech_text == '\n') {
-        error = "no_audio";
-        failed_stage = PIPELINE_TTS;
-    } else if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, config, NULL) !=
-            YKV_LLM_TEST_STORE_OK ||
-        !ykv_tts_test_config_valid(config, allow)) {
-        error = "not_configured";
-        failed_stage = PIPELINE_TTS;
-    } else if (!audio_is_ready()) {
-        error = "audio_unavailable";
-        failed_stage = PIPELINE_TTS;
-    } else {
-        pipeline_log_heap("tts-config-loaded");
-        wake_set_enabled(false);
-        esp_err_t result = ykv_tts_test_stream(
-            config, allow, answer, &tts_status, pipeline_tts_start,
-            pipeline_stream_write, &decode);
-        tts_ran = true;
-        pipeline_log_heap("tts-done");
-        esp_err_t finish_error = ESP_OK;
-        bool decode_failed = false;
-        size_t decode_samples = 0U;
-        pipeline_tts_finish(&decode, &finish_error, &decode_failed,
-                            &decode_samples);
-        const size_t consumed = decode.stream.consumed;
-        /* Audio errors require a real sink/start or finish. A provider/decoder
-         * failure before PCM is not mislabelled as a hardware failure. */
-        if (finish_error != ESP_OK || (decode_failed && decode.playback.started)) {
-            error = "audio_failed";
-            error_status = 0;
-            failed_stage = PIPELINE_TTS;
-        } else if (decode_failed) {
-            error = tts_status >= 200 && tts_status < 300
-                ? "invalid_response" : "request_failed";
-            error_status = tts_status;
-            failed_stage = PIPELINE_TTS;
-        } else if (result == ESP_OK && !decode.playback.started) {
-            error = "no_audio";
-            error_status = tts_status;
-            failed_stage = PIPELINE_TTS;
-        } else if (result != ESP_OK) {
-            error = result == ESP_ERR_NO_MEM ? "memory"
-                : tts_status != 0 && (tts_status < 200 || tts_status >= 300)
-                    ? "upstream_status"
-                : tts_status >= 200 && tts_status < 300 ? "invalid_response"
-                : "request_failed";
-            error_status = tts_status;
-            failed_stage = PIPELINE_TTS;
-        }
-        if (tts_ran) {
-            uart_bridge_logf("PIPE: tts bytes=%lu samples=%lu failed=%u error=%s",
-                             (unsigned long)consumed,
-                             (unsigned long)decode_samples, decode_failed ? 1U : 0U,
-                             error != NULL ? error : "none");
-        }
-    }
-    ykv_llm_test_wipe(config);
-    free(config);
-    if (failed_stage != PIPELINE_IDLE) {
-        pipeline_fail(failed_stage, error, error_status);
-        return;
-    }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_pipeline.tts_status = tts_status;
-    s_pipeline.bytes = (unsigned)decode.stream.consumed;
-    s_pipeline.samples = (unsigned)decode.samples;
+    s_pipeline.bytes = (unsigned)tts_consumed;
+    s_pipeline.samples = (unsigned)tts_samples;
     s_pipeline.state = PIPELINE_DONE;
     s_pipeline.error = NULL;
     portal_note_successful_playback();
     (void)xSemaphoreGive(s_record_lock);
     uart_bridge_logf("PIPE: done llm=%d tts=%d bytes=%lu samples=%lu",
                      llm_status, tts_status,
-                     (unsigned long)decode.stream.consumed,
-                     (unsigned long)decode.samples);
+                     (unsigned long)tts_consumed, (unsigned long)tts_samples);
 }
 
 /* WebUI direct-to-HAT streaming test: send {"input":"..."} to the saved TTS

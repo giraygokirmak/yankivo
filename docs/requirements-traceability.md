@@ -1366,3 +1366,36 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   is command-level/HTTP and host evidence; physical speaker intelligibility and a full
   WakeNet->STT->LLM->TTS turn remain to be verified by the operator. No secret values are
   recorded.
+
+## 2026-12-30 early SSE STT/LLM/TTS streaming
+
+- **Implementation:** the device STT→LLM→TTS chain now uses SSE for all three stages: STT
+  multipart `stream=true` with `transcript.text.delta`/`.done`/`[DONE]`; LLM `stream:true` with
+  `choices[0].delta.content`/`[DONE]`; TTS `stream:true` + `stream_format:"sse"` with
+  `speech.audio.delta` base64 PCM plus `speech.audio.done`. The first STT delta opens the chunked LLM
+  request body, and the first LLM content delta opens the chunked TTS request body. Final JSON tails
+  are sent before each response is read. The TTS response feeds the existing synthetic streaming
+  WAV + 2 MiB PSRAM ring + `ykv_pipeplay` real-time path.
+- **Host evidence:** the host build (`YKV_FROZEN_FIRMWARE_DIR=D:/yanviko/firmware/main`, GCC
+  16.2.0, `-Wall -Wextra -Wpedantic -Werror`) passed all 12 test executables, including new
+  SSE/STT-delta/LLM-delta/TTS-base64 split/early chunked request tests and existing follow-up
+  source-order checks. This is software evidence only.
+- **Build and live device evidence (192.168.2.117, N16R8, app-only flash at 0x30000, NVS preserved):**
+  fresh clean N16R8 build (`build_n16r8.py`) `yankivo.bin` 1,379,088 B, SHA-256
+  `50ECD720FC7723D3C2F76894F0131C10AA2A915B491F6FCCB078CEE99AE8ADC8`; `/api/diagnostics` reported
+  `ota_slot:ota_0`, STA connected, free heap ~8.4 MB. One physical speaker-injected turn on the
+  saved NVS STT/LLM/TTS records logged `STT-UP: bytes=156800`, `PIPE: early llm first delta`,
+  `PIPE: early llm reused=1 mismatch=0 log=1`, `PIPE: early tts first delta tts=1`,
+  `PIPE: llm done status=200 chars=30 early=1`, `PIPE: tts-ring bytes=2097152 psram=1`,
+  `PIPE: tts bytes=116268 samples=116224 failed=0 error=none`,
+  `PIPE: done llm=200 tts=200 bytes=116268 samples=116224`, followed by the automatic silent
+  follow-up closing as `no_speech`; no reset/panic. A second speaker-injected turn reproduced the
+  early path (`STT-UP: bytes=214400`, `PIPE: early llm first delta`,
+  `PIPE: early llm reused=1 mismatch=0 log=1`, `PIPE: early tts first delta tts=1`,
+  `PIPE: llm done status=200 chars=3 early=1`, `PIPE: tts-ring bytes=2097152 psram=1`,
+  `PIPE: tts bytes=22572 samples=22528 failed=0 error=none`,
+  `PIPE: done llm=200 tts=200 bytes=22572 samples=22528`) and then its silent follow-up
+  `closed without speech`; the device later showed a Wi-Fi reconnect during an idle period but the
+  turn itself completed without reset/panic. The turn used the configured `manas` STT,
+  `openclaw/main` LLM and `oddadmix/tiny-voca-turkish` TTS (`tr_female`) records; no credentials
+  are recorded. This is command/serial evidence, not full acoustic acceptance or long-soak H4/H5.

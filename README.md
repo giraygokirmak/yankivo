@@ -74,7 +74,7 @@ diagnostics are optional.
 HAT microphone ──I2S──> ESP32 firmware
                           ├── ESP-SR WakeNet9s: “Hi, Jason”
                           ├── HTTP(S): configured STT (/v1/audio/transcriptions)
-                          ├── HTTP(S): OpenClaw channel (/v1/chat/completions, non-streaming)
+                          ├── HTTP(S): OpenClaw channel (/v1/chat/completions, stream:true SSE)
                           └── HTTP(S): configured TTS (/v1/audio/speech, WAV)
 HAT speaker <────I2S──────────────┘
 ```
@@ -101,9 +101,10 @@ under `tools/` are operator-side test/analysis utilities, not part of the deploy
   format characters are dropped; whitespace is collapsed) without rewriting printable content.
   Provider-specific speech guidance, including VoxCPM text conventions, belongs in the saved LLM
   system prompt rather than in firmware text preparation.
-- Long TTS input is sent without speech-provider text rewriting, in roughly 180-character
-  sentence pieces concatenated behind one streaming WAV header, with no fixed character-count
-  limit beyond memory/NVS/HTTP budgets.
+- Long TTS input is sent unchanged without speech-provider text rewriting in one OpenAI-compatible
+  streaming request (`stream:true`, `stream_format:"sse"`, `response_format:"pcm"`), with no
+  fixed character-count limit beyond memory/NVS/HTTP budgets. The device wraps the decoded PCM
+  in one streaming WAV header for the existing decoder.
 - The Voice HAT decoder accepts PCM16 mono/stereo WAV from 8–96 kHz. 16/24/48 kHz use integer
   repetition; other rates use a Q32 phase accumulator with linear interpolation to 48 kHz. Teardown
   pads the final partial DMA block so the end marker starts on a descriptor boundary.
