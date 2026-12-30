@@ -9,6 +9,16 @@ durumu" bölümüne bakın).
 Şema kaynağı: `hardware/esp32-s3-devkitc-1-n16r8-pinout.svg` (tarayıcıda açılabilir, harici
 varlık kullanmaz).
 
+## 0. Referans görseller
+
+- [esp32-s3-devkitc-1-n16r8-pin-definitions.jpg](esp32-s3-devkitc-1-n16r8-pin-definitions.jpg) —
+  ESP32-S3-DevKitC-1 N16R8 kartının pin tanımları (J1/J3 sırası ve işlev etiketleri).
+- [aiy-voice-hat-raspberry-pi-40pin-header.jpg](aiy-voice-hat-raspberry-pi-40pin-header.jpg) —
+  Google AIY Voice HAT V1 40 pin başlığının fiziksel pin numaraları.
+
+Bu görseller bağlantı şemasının okunmasına yardımcı referanslardır; kart üzerindeki silkscreen
+ve `README.md` içindeki güvenlik kuralları esastır.
+
 ## 1. Ses yolu (mevcut Voice HAT V1 kablolaması korunarak)
 
 S3'te GPIO22 ve GPIO25 bulunmadığı için I2S sinyalleri aşağıdaki S3 GPIO'larına taşınır. Sinyal

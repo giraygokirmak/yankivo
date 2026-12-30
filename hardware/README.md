@@ -19,7 +19,9 @@ or acoustic pass.
 
 The `n16r8` branch adds a separate target pin map and SVG diagram:
 [esp32-s3-devkitc-1-n16r8.md](esp32-s3-devkitc-1-n16r8.md) and
-[esp32-s3-devkitc-1-n16r8-pinout.svg](esp32-s3-devkitc-1-n16r8-pinout.svg). The NodeMCU table
+[esp32-s3-devkitc-1-n16r8-pinout.svg](esp32-s3-devkitc-1-n16r8-pinout.svg). Reference images:
+[ESP32-S3-DevKitC-1 N16R8 pin definitions](esp32-s3-devkitc-1-n16r8-pin-definitions.jpg) and
+[AIY Voice HAT V1 40-pin header](aiy-voice-hat-raspberry-pi-40pin-header.jpg). The NodeMCU table
 below remains the reference for the currently deployed firmware; do not mix the two GPIO maps.
 
 Use [h0-physical-inspection.md](h0-physical-inspection.md) for the required physical checklist.
