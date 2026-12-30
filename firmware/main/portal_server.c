@@ -1239,10 +1239,15 @@ static int tts_send_retry(httpd_handle_t hd, int sockfd, const char *buf,
             const unsigned waited =
                 (unsigned)((esp_timer_get_time() - start) / 1000);
             if (waited >= 1000U) {
-                uart_bridge_logf("TTS-SEND: waited %u ms (%u stalls)",
-                                 waited, stalls);
+                uart_bridge_logf("TTS-SEND: waited %u ms (%u stalls) len=%u sent=%d",
+                                 waited, stalls, (unsigned)buf_len, sent);
             }
             return sent;
+        }
+        if (stalls == 0U) {
+            uart_bridge_logf("TTS-SEND: send err no=%d after %u ms len=%u",
+                             errno, (unsigned)((esp_timer_get_time() - start) / 1000),
+                             (unsigned)buf_len);
         }
         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             return (errno == EINVAL || errno == EBADF || errno == EFAULT ||

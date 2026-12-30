@@ -8,6 +8,9 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "driver/usb_serial_jtag.h"
+#endif
 
 #define COMMAND_BUFFER_SIZE 40
 #define HEADER_BYTES 19
@@ -27,6 +30,9 @@ static bool s_diagnostics_enabled;
 static bool s_uart_ready;
 static bool s_busy;
 static bool s_uart_failed;
+#if CONFIG_IDF_TARGET_ESP32S3
+static bool s_usj_ready;
+#endif
 
 /* UART0 uses the FIFO path. Bound FIFO-progress polling instead of using
  * uart_write_bytes() with its unbounded FIFO waits on an error path. */
@@ -84,8 +90,30 @@ int yankivo_uart_vprintf(const char *format, va_list args)
     return 0;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+/* Mirror the human-readable LOG lines to the USB-Serial/JTAG console (COM9)
+ * so product logs are visible without the separate UART0 bridge at 1.5 Mbaud.
+ * Best-effort and bounded: a disconnected host must never block a caller. */
+static void usj_mirror_line(const char *line)
+{
+    if (!s_usj_ready || line == NULL) return;
+    char out[230];
+    size_t used = 0U;
+    for (const char *p = line; *p != '\0' && used + 3U < sizeof(out); ++p) {
+        if (*p == '\r' || *p == '\n') continue;
+        out[used++] = *p;
+    }
+    out[used++] = '\r';
+    out[used++] = '\n';
+    (void)usb_serial_jtag_write_bytes(out, used, pdMS_TO_TICKS(20));
+}
+#endif
+
 void uart_bridge_write_line(const char *line)
 {
+#if CONFIG_IDF_TARGET_ESP32S3
+    usj_mirror_line(line);
+#endif
     if (!s_uart_ready) {
         return;
     }
@@ -340,6 +368,14 @@ void uart_bridge_init(bool diagnostics_enabled)
         err = uart_driver_install(UART_NUM_0, 2048, 0, 0, NULL, 0);
     }
     s_uart_ready = err == ESP_OK;
+#if CONFIG_IDF_TARGET_ESP32S3
+    {
+        usb_serial_jtag_driver_config_t usj_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        usj_config.tx_buffer_size = 1024;
+        usj_config.rx_buffer_size = 256;
+        s_usj_ready = usb_serial_jtag_driver_install(&usj_config) == ESP_OK;
+    }
+#endif
     esp_log_set_vprintf(yankivo_uart_vprintf);
     uart_bridge_logf(s_diagnostics_enabled
                          ? "H1 diagnostic UART enabled; commands use the shared audio lock"

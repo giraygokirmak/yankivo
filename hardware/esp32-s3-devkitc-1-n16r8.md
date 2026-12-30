@@ -155,6 +155,14 @@ GPIO48'dir; iki pin de bu projede kullanılmaz.
 - Cihaz doğrulaması (COM9 / `corpse`): `sta_connected:true`, `ap_active:false`,
   `ip:"192.168.2.117"`, `rssi:-63`, `free_heap≈8.49 MB` (Octal PSRAM heap'te),
   `ota_slot:"ota_0"`, `ota_state:"valid"`, `slot_size:8257536`.
+- **TTS akış düzeltmesi (2026-12-30):** Portal TTS isteği bazen 30 sn+ takılıp tüm HTTP'yi
+  kilitliyordu; COM9 logunda `TTS-SEND: waited 30530 ms (0 stalls)` görüldü. S3'te Wi-Fi/lwIP
+  tamponları iç RAM'e alındı (`SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n`), TX/RX tamponları ve TCP
+  pencereleri büyütüldü (`STATIC_RX=6`, `DYNAMIC_RX=32`, `DYNAMIC_TX=32`, `BA_WIN=12`,
+  `TCP_SND_BUF=32768`, `TCP_WND=32768`). 154.668 B TTS WAV artık 12/12 istekte 0,9–4,6 sn'de
+  tamamlandı.
+- **Tanılama:** `uart_bridge.c` S3'te ürün loglarını USB-Serial/JTAG'e (COM9) de aynalar; UART0
+  köprüsü 1.5 M'de ayrıca çalışmaya devam eder.
 - **Henüz yapılmadı:** Voice HAT bağlıyken I2S/mikrofon/hoparlör, WakeNet `Hi, Jason` ve
   STT/LLM/TTS fiziksel turu; bunlar aşağıdaki doğrulama listesinde açık maddelerdir.
 
