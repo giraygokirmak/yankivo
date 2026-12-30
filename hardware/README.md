@@ -14,6 +14,13 @@ or acoustic pass.
 
 - NodeMCU-32S based on the ESP32-WROOM
 - Google AIY Voice HAT V1
+- ESP32-S3-DevKitC-1 N16R8 (planned `n16r8` hardware target; firmware pin constants are not
+  ported yet)
+
+The `n16r8` branch adds a separate target pin map and SVG diagram:
+[esp32-s3-devkitc-1-n16r8.md](esp32-s3-devkitc-1-n16r8.md) and
+[esp32-s3-devkitc-1-n16r8-pinout.svg](esp32-s3-devkitc-1-n16r8-pinout.svg). The NodeMCU table
+below remains the reference for the currently deployed firmware; do not mix the two GPIO maps.
 
 Use [h0-physical-inspection.md](h0-physical-inspection.md) for the required physical checklist.
 The approved power route is one USB 5 V/2 A supply at NodeMCU, with NodeMCU VIN/5 V routed to HAT

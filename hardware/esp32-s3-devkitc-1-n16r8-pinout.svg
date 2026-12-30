@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="940" viewBox="0 0 1240 940" role="img" aria-labelledby="title desc">
+  <title id="title">Yankivo ESP32-S3-DevKitC-1 N16R8 bağlantı şeması</title>
+  <desc id="desc">ESP32-S3-DevKitC-1 N16R8 kartından Voice HAT V1 ses hattına I2S ve güç bağlantıları; BCLK GPIO15, LRCLK GPIO16, DOUT GPIO17, DIN GPIO18, AMP_ENABLE GPIO21; alternatif ayrık MAX98357A ve I2S MEMS mikrofon bağlantısı.</desc>
+  <defs>
+    <style>
+      text{font-family:"Segoe UI",Arial,sans-serif;fill:#17202b}
+      .title{font-size:24px;font-weight:700}
+      .sub{font-size:13px;fill:#556171}
+      .h{font-size:16px;font-weight:700}
+      .pin{font-size:13px;font-weight:600}
+      .lbl{font-size:12px;fill:#334155}
+      .small{font-size:11px;fill:#556171}
+      .note{font-size:12px;fill:#334155}
+      .wire{fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+      .box{fill:#ffffff;stroke:#94a3b8;stroke-width:2}
+      .board{fill:#eef3f8;stroke:#334155;stroke-width:2.5}
+      .pinbox{fill:#ffffff;stroke:#64748b;stroke-width:1.3}
+      .hat{fill:#fff7ed;stroke:#c2410c;stroke-width:2}
+      .alt{fill:#f0fdf4;stroke:#15803d;stroke-width:2}
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="940" fill="#f8fafc"/>
+  <text class="title" x="40" y="42">Yankivo — ESP32-S3-DevKitC-1 N16R8 bağlantı şeması</text>
+  <text class="sub" x="40" y="64">Voice HAT V1 ses hattı ve alternatif ayrık MAX98357A + I2S mikrofon bağlantısı · DevKitC-1 v1.1 J1/J3 numaralandırması</text>
+
+  <!-- Board -->
+  <rect class="board" x="50" y="95" width="380" height="545" rx="14"/>
+  <rect x="330" y="112" width="82" height="42" rx="6" fill="#dbeafe" stroke="#93c5fd"/>
+  <text class="small" x="346" y="132">USB-C</text>
+  <text class="small" x="346" y="146">UART/USB</text>
+  <text class="h" x="72" y="130">ESP32-S3-DevKitC-1</text>
+  <text class="small" x="72" y="150">N16R8 · 16 MB flash · 8 MB Octal PSRAM</text>
+
+  <!-- Board pin labels and terminal boxes -->
+  <text class="lbl" x="72" y="250">J1-21 · HAT 5 V besleme</text>
+  <line x1="300" y1="246" x2="430" y2="246" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="370" y="232" width="60" height="28" rx="4"/>
+  <text class="pin" x="400" y="251" text-anchor="middle">5V</text>
+
+  <text class="lbl" x="72" y="300">J1-1 / J1-2 · 3.3 V</text>
+  <line x1="300" y1="296" x2="430" y2="296" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="370" y="282" width="60" height="28" rx="4"/>
+  <text class="pin" x="400" y="301" text-anchor="middle">3V3</text>
+
+  <text class="lbl" x="72" y="350">J1-22 · J3-1/21/22 · GND</text>
+  <line x1="300" y1="346" x2="430" y2="346" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="370" y="332" width="60" height="28" rx="4"/>
+  <text class="pin" x="400" y="351" text-anchor="middle">GND</text>
+
+  <text class="lbl" x="72" y="410">J1-8 · I2S BCLK</text>
+  <line x1="300" y1="406" x2="430" y2="406" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="352" y="392" width="78" height="28" rx="4"/>
+  <text class="pin" x="391" y="411" text-anchor="middle">GPIO15</text>
+
+  <text class="lbl" x="72" y="455">J1-9 · I2S LRCLK / WS</text>
+  <line x1="300" y1="451" x2="430" y2="451" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="352" y="437" width="78" height="28" rx="4"/>
+  <text class="pin" x="391" y="456" text-anchor="middle">GPIO16</text>
+
+  <text class="lbl" x="72" y="500">J1-10 · I2S DOUT</text>
+  <line x1="300" y1="496" x2="430" y2="496" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="352" y="482" width="78" height="28" rx="4"/>
+  <text class="pin" x="391" y="501" text-anchor="middle">GPIO17</text>
+
+  <text class="lbl" x="72" y="545">J3-18 · AMP_ENABLE</text>
+  <line x1="300" y1="541" x2="430" y2="541" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="352" y="527" width="78" height="28" rx="4"/>
+  <text class="pin" x="391" y="546" text-anchor="middle">GPIO21</text>
+
+  <text class="lbl" x="72" y="590">J1-11 · I2S DIN (mikrofon girişi)</text>
+  <line x1="300" y1="586" x2="430" y2="586" stroke="#94a3b8" stroke-width="2"/>
+  <rect class="pinbox" x="352" y="572" width="78" height="28" rx="4"/>
+  <text class="pin" x="391" y="591" text-anchor="middle">GPIO18</text>
+
+  <text class="small" x="72" y="620">GPIO0 = BOOT butonu · GPIO19/20 = USB</text>
+  <text class="small" x="72" y="634">GPIO38 = RGB LED (v1.1) · GPIO48 = RGB LED (v1.0)</text>
+
+  <!-- Voice HAT -->
+  <rect class="hat" x="760" y="95" width="420" height="500" rx="12"/>
+  <text class="h" x="784" y="126">Google AIY Voice HAT V1</text>
+  <text class="small" x="784" y="144">40 pin başlık · fiziksel pin numaraları</text>
+
+  <rect class="pinbox" x="760" y="206" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="225" text-anchor="middle">Pin 2/4 · 5 V</text>
+  <rect class="pinbox" x="760" y="256" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="275" text-anchor="middle">Pin 17 · 3V3</text>
+  <rect class="pinbox" x="760" y="306" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="325" text-anchor="middle">Pin 6 · GND</text>
+  <rect class="pinbox" x="760" y="366" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="385" text-anchor="middle">Pin 12 · BCLK</text>
+  <rect class="pinbox" x="760" y="411" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="430" text-anchor="middle">Pin 35 · LRCLK / WS</text>
+  <rect class="pinbox" x="760" y="456" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="475" text-anchor="middle">Pin 40 · DOUT</text>
+  <rect class="pinbox" x="760" y="501" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="520" text-anchor="middle">Pin 36 · AMP_ENABLE</text>
+  <rect class="pinbox" x="760" y="546" width="160" height="28" rx="4"/>
+  <text class="pin" x="840" y="565" text-anchor="middle">Pin 38 · DIN</text>
+
+  <text class="note" x="944" y="224">Tek 5 V/USB besleme; pin 2 veya 4</text>
+  <text class="note" x="944" y="274">3.3 V mantık</text>
+  <text class="note" x="944" y="324">Ortak GND (pin 6)</text>
+  <text class="note" x="944" y="384">S3 → MAX98357A (BCLK)</text>
+  <text class="note" x="944" y="429">S3 → MAX98357A (LRCLK)</text>
+  <text class="note" x="944" y="474">S3 → MAX98357A (DIN)</text>
+  <text class="note" x="944" y="519">S3 → MAX98357A SD/SD_MODE</text>
+  <text class="note" x="944" y="564">Mikrofon → S3 (DIN)</text>
+
+  <!-- Wires board to HAT -->
+  <path class="wire" d="M 430 246 L 700 246 L 700 220 L 760 220" stroke="#dc2626"/>
+  <text class="lbl" x="520" y="238" fill="#b91c1c">5 V (tek besleme)</text>
+
+  <path class="wire" d="M 430 296 C 600 296, 640 270, 700 270 L 760 270" stroke="#ea580c"/>
+  <text class="lbl" x="520" y="288" fill="#c2410c">3.3 V</text>
+
+  <path class="wire" d="M 430 346 C 600 346, 640 320, 700 320 L 760 320" stroke="#111827"/>
+  <text class="lbl" x="520" y="338" fill="#111827">GND</text>
+
+  <path class="wire" d="M 430 406 L 700 406 L 700 380 L 760 380" stroke="#d97706"/>
+  <text class="lbl" x="520" y="398" fill="#b45309">BCLK · GPIO15 → Pin 12</text>
+
+  <path class="wire" d="M 430 451 L 700 451 L 700 425 L 760 425" stroke="#7c3aed"/>
+  <text class="lbl" x="520" y="443" fill="#6d28d9">LRCLK · GPIO16 → Pin 35</text>
+
+  <path class="wire" d="M 430 496 L 700 496 L 700 470 L 760 470" stroke="#2563eb"/>
+  <text class="lbl" x="520" y="488" fill="#1d4ed8">DOUT · GPIO17 → Pin 40</text>
+
+  <path class="wire" d="M 430 541 L 720 541 L 720 515 L 760 515" stroke="#be123c"/>
+  <text class="lbl" x="520" y="530" fill="#9f1239">AMP_ENABLE · GPIO21 → Pin 36</text>
+
+  <path class="wire" d="M 430 586 L 700 586 L 700 560 L 760 560" stroke="#16a34a"/>
+  <text class="lbl" x="520" y="578" fill="#15803d">DIN · GPIO18 ← Pin 38</text>
+
+  <!-- Discrete alternative -->
+  <rect class="alt" x="50" y="665" width="660" height="195" rx="12"/>
+  <text class="h" x="72" y="694">Alternatif: ayrık MAX98357A + I2S MEMS mikrofon</text>
+  <text class="small" x="72" y="714">Voice HAT yerine kullanılır; aynı GPIO'lara HAT ile birlikte paralel bağlanmaz.</text>
+
+  <rect class="box" x="72" y="728" width="285" height="124" rx="8"/>
+  <text class="pin" x="86" y="748">MAX98357A</text>
+  <text class="lbl" x="86" y="766">BCLK → GPIO15 (J1-8)</text>
+  <text class="lbl" x="86" y="782">LRC/WS → GPIO16 (J1-9)</text>
+  <text class="lbl" x="86" y="798">DIN → GPIO17 (J1-10)</text>
+  <text class="lbl" x="86" y="814">SD → GPIO21 (J3-18) · VIN → 5V/3V3</text>
+  <text class="lbl" x="86" y="830">GND → GND · SPKR± → hoparlör (BTL)</text>
+
+  <rect class="box" x="380" y="728" width="310" height="124" rx="8"/>
+  <text class="pin" x="394" y="748">I2S MEMS mikrofon</text>
+  <text class="lbl" x="394" y="766">SCK/BCLK → GPIO15 (J1-8)</text>
+  <text class="lbl" x="394" y="782">WS/LRCLK → GPIO16 (J1-9)</text>
+  <text class="lbl" x="394" y="798">SD/DOUT → GPIO18 (J1-11)</text>
+  <text class="lbl" x="394" y="814">L/R → GND (sol kanal = slot 0)</text>
+  <text class="lbl" x="394" y="830">VDD → 3V3 · GND → GND</text>
+
+  <!-- Notes -->
+  <rect x="760" y="610" width="420" height="300" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+  <text class="h" x="784" y="640">Bağlantı notları</text>
+  <text class="note" x="784" y="664">• N16R8 Octal PSRAM: GPIO26–32 ve GPIO33–37 kullanılmaz.</text>
+  <text class="note" x="784" y="685">• GPIO0 BOOT · GPIO19/20 USB · GPIO38 RGB LED (v1.1).</text>
+  <text class="note" x="784" y="706">• GPIO48 (v1.0 RGB LED) da kullanılmaz.</text>
+  <text class="note" x="784" y="727">• GPIO15–18 ve GPIO21 normal çift yönlü GPIO'lardır.</text>
+  <text class="note" x="784" y="748">• Kablolama güç kapalıyken; tek 5 V/USB besleme.</text>
+  <text class="note" x="784" y="769">• 3.3 V mantık pinlerine 5 V uygulanmaz.</text>
+  <text class="note" x="784" y="790">• SPKR_L- GND'ye bağlanmaz; BTL uçları hoparlöre ayrı gider.</text>
+  <text class="note" x="784" y="811">• AMP_ENABLE önyüklemede düşük (MAX98357A kapalı).</text>
+  <text class="note" x="784" y="832">• Yazılım pin sabitleri bu branch'te henüz güncellenmedi;</text>
+  <text class="note" x="794" y="853">ayrıntılar hardware/esp32-s3-devkitc-1-n16r8.md dosyasında.</text>
+  <text class="small" x="784" y="880">DevKitC-1 v1.1 J1/J3: GPIO15=J1-8, GPIO16=J1-9, GPIO17=J1-10,</text>
+  <text class="small" x="784" y="898">GPIO18=J1-11, GPIO21=J3-18; 3V3=J1-1/2, 5V=J1-21, GND=J1-22.</text>
+</svg>
