@@ -163,7 +163,25 @@ GPIO48'dir; iki pin de bu projede kullanılmaz.
   tamamlandı.
 - **Tanılama:** `uart_bridge.c` S3'te ürün loglarını USB-Serial/JTAG'e (COM9) de aynalar; UART0
   köprüsü 1.5 M'de ayrıca çalışmaya devam eder.
-- **Henüz yapılmadı:** Voice HAT bağlıyken I2S/mikrofon/hoparlör, WakeNet `Hi, Jason` ve
+- **Manuel oynatma "memory" düzeltmesi (2026-12-30):** `/api/tts-test/play` bazen
+  `503 {"error":"memory"}` dönüyordu. COM9 kanıtı: `TTS-PLAY-ALLOC: rx=1 decode=1 ring=0 cap=0
+  done=1 stream=1 internal_free=157235 internal_largest=8257536 total=94764`. Kök neden:
+  `xStreamBufferCreate()` FreeRTOS `pvPortMalloc()` kullanır; bu da ESP-IDF'de yalnız iç RAM
+  (`MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT`) verir. Wi-Fi/TLS/STT sonrası iç RAM'in en büyük bloğu
+  32 KiB'ın altına düşünce ring hiç ayrılamıyordu (PSRAM'de 8 MB boş olmasına rağmen). Ring artık
+  `heap_caps_malloc(MALLOC_CAP_SPIRAM)` (yedek: iç RAM) + `xStreamBufferCreateStatic` ile
+  ayrılıyor; `TTS-PLAY-ALLOC` ring boyutu, PSRAM kullanımı ve heap durumunu loglar. Arka arkaya
+  12/12 `/api/tts-test` + `/api/tts-test/play` isteği 200 döndü (`ring=98304 psram=1`).
+- **Hoparlör tanılaması (2026-12-30, açık):** `/api/tts-test/play` 200 dönerken COM9'da
+  `TTS-PLAY: ms=2563 dma_ovf=0 dma_active=0 result=0 dma_blocks=257 pcm_blocks=254
+  pad_high=7 pad_low=7 amp_high=1 amp_low=0` görüldü. Yani yazılım 32-bit stereo 48 kHz çerçeveleri
+  TX DMA'ya yazıyor (`pcm_blocks=254` sıfır olmayan blok), BCLK/LRCLK/DOUT pad'lerinde hem yüksek
+  hem düşük seviye ölçülüyor (mask bitleri 2^0=BCLK, 2^1=LRCLK, 2^2=DOUT; 7=üçü de) ve AMP_ENABLE
+  (GPIO21) oynatma boyunca yüksek kalıyor. Yazılım tarafında saat/veri/AMP açık; hoparlörden ses
+  gelmemesi donanım tarafında aranmalı: MAX98357A beslemesi (VIN 5V/3V3), SD_MODE/SD bağlantısı,
+  BCLK-LRCLK-DIN kabloları ve hoparlör BTL bağlantısı. Bu pad gözlemleri elektriksel ölçüm veya
+  akustik kanıt değildir; multimetre ile GPIO21 ve HAT pin 36 / MAX98357A SD_MODE ölçümü gerekir.
+- **Henüz yapılmadı:** Voice HAT bağlıyken hoparlör akustik doğrulaması, WakeNet `Hi, Jason` ve
   STT/LLM/TTS fiziksel turu; bunlar aşağıdaki doğrulama listesinde açık maddelerdir.
 
 ## 3.1 USB-C soketleri

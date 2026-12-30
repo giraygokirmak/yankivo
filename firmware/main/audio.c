@@ -39,6 +39,7 @@ static volatile uint32_t s_tx_first_silence_event_us;
 static volatile uint32_t s_tx_last_event_us;
 static volatile uint32_t s_tx_last_event_word;
 static volatile uint32_t s_tx_silence_sent_count;
+static volatile uint32_t s_tx_nonsilent_sent_count;
 static volatile uint32_t s_tx_final_silence_sent_count;
 static volatile uint32_t s_tx_end_marker_sent_count;
 static volatile bool s_tx_observe_final_silence;
@@ -54,6 +55,37 @@ static TaskHandle_t s_tone_rx_task;
 static SemaphoreHandle_t s_tone_rx_command;
 static SemaphoreHandle_t s_tone_rx_done;
 static bool s_tone_worker_shutdown_failed;
+
+/* Pad-level playback diagnostics: sample the I2S output pads and AMP_ENABLE
+ * while TX is running so a silent speaker can be separated from silent data
+ * (a pad stuck at one level never left the SoC). Software observation only;
+ * it is neither an electrical measurement nor acoustic proof. */
+static const gpio_num_t s_tx_diag_pins[3] = {
+    YANKIVO_GPIO_BCLK, YANKIVO_GPIO_LRCLK, YANKIVO_GPIO_DOUT,
+};
+static uint32_t s_tx_pad_seen_high;
+static uint32_t s_tx_pad_seen_low;
+static bool s_amp_seen_high;
+static bool s_amp_seen_low;
+static uint32_t s_play_dma_start;
+static uint32_t s_play_nonsilent_start;
+
+static void sample_tx_pads(void)
+{
+    /* A few reads per pin per block so a fast BCLK/DOUT signal sampled with a
+     * fixed CPU-clock phase still shows both levels over the session. */
+    for (unsigned i = 0U; i < 3U; ++i) {
+        for (unsigned n = 0U; n < 8U; ++n) {
+            if (gpio_get_level(s_tx_diag_pins[i]) != 0) {
+                s_tx_pad_seen_high |= 1UL << i;
+            } else {
+                s_tx_pad_seen_low |= 1UL << i;
+            }
+        }
+    }
+    if (gpio_get_level(YANKIVO_GPIO_AMP_ENABLE) != 0) s_amp_seen_high = true;
+    else s_amp_seen_low = true;
+}
 
 /* DMA callbacks only update counters; no logging or allocation in ISR context. */
 static bool IRAM_ATTR dma_received_overflow(i2s_chan_handle_t handle, i2s_event_data_t *event,
@@ -97,17 +129,23 @@ static bool IRAM_ATTR dma_sent(i2s_chan_handle_t handle, i2s_event_data_t *event
             if (s_tx_observe_final_silence) {
                 s_tx_final_silence_sent_count++;
             }
-        } else if (words[0] == 0x01020304U && words[1] == 0x00000000U &&
-                   words[2] == 0x01020305U && words[3] == 0x00000000U) {
-            bool marker = true;
-            for (size_t i = 4; i < AUDIO_BLOCK_BYTES / sizeof(uint32_t); ++i) {
-                if (words[i] != 0) {
-                    marker = false;
-                    break;
+        } else {
+            /* Non-zero PCM actually left the TX DMA engine. This is still a
+             * software observation (not speaker/acoustic evidence), but it
+             * separates "silence was transmitted" from "amp/speaker silent". */
+            s_tx_nonsilent_sent_count++;
+            if (words[0] == 0x01020304U && words[1] == 0x00000000U &&
+                words[2] == 0x01020305U && words[3] == 0x00000000U) {
+                bool marker = true;
+                for (size_t i = 4; i < AUDIO_BLOCK_BYTES / sizeof(uint32_t); ++i) {
+                    if (words[i] != 0) {
+                        marker = false;
+                        break;
+                    }
                 }
-            }
-            if (marker) {
-                s_tx_end_marker_sent_count++;
+                if (marker) {
+                    s_tx_end_marker_sent_count++;
+                }
             }
         }
     }
@@ -268,6 +306,13 @@ esp_err_t audio_init(void)
         if (err == ESP_OK) {
             err = i2s_channel_register_event_callback(s_tx, &callbacks, NULL);
         }
+    }
+    if (err == ESP_OK) {
+        /* Keep the pad input buffers readable so sample_tx_pads() can observe
+         * the driven output levels without changing the I2S output path. */
+        (void)gpio_input_enable(YANKIVO_GPIO_BCLK);
+        (void)gpio_input_enable(YANKIVO_GPIO_LRCLK);
+        (void)gpio_input_enable(YANKIVO_GPIO_DOUT);
     }
     s_ready = err == ESP_OK;
     request_amplifier(false, false);

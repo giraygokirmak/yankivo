@@ -3138,6 +3138,12 @@ typedef struct {
     size_t ring_capacity;
     hw_playback_t playback;
     StreamBufferHandle_t ring;
+    /* Static stream-buffer control block + caller-owned storage. The storage
+     * comes from PSRAM when available so internal-RAM fragmentation after
+     * Wi-Fi/TLS/WakeNet cannot fail playback with 503 "memory". */
+    StaticStreamBuffer_t ring_static;
+    uint8_t *ring_storage;
+    bool ring_in_psram;
     SemaphoreHandle_t done;
     volatile bool stop;
     volatile bool failed;
@@ -3852,33 +3858,82 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     ctx.total = (uint32_t)request->content_len;
     ctx.playback.error = ESP_OK;
     ctx.stream_ok = true;
-    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
-                                                            MALLOC_CAP_8BIT);
-    size_t ring_target = largest > TTS_PLAY_HEAP_RESERVE_BYTES
-        ? largest - TTS_PLAY_HEAP_RESERVE_BYTES : 0U;
-    if (ring_target > TTS_PLAY_PREFERRED_RING_BYTES) {
-        ring_target = TTS_PLAY_PREFERRED_RING_BYTES;
-    }
+    const size_t internal_largest = heap_caps_get_largest_free_block(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t spiram_free = heap_caps_get_free_size(
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* The playback ring is a CPU-only jitter buffer (the decode task copies
+     * into its internal stack before I2S writes), so it belongs in PSRAM.
+     * xStreamBufferCreate() routes through FreeRTOS pvPortMalloc(), which on
+     * ESP-IDF only serves internal RAM: after Wi-Fi/TLS/STT the largest
+     * internal block can fall below the ring size and the endpoint returned
+     * 503 "memory" while megabytes of PSRAM were free. Allocate the storage
+     * explicitly from PSRAM first, then internal RAM, and build a static
+     * stream buffer around it (xStreamBufferCreateStatic never heap-allocates
+     * its storage or control block). */
     static const size_t ring_sizes[] = { 98304U, 65536U, 49152U, 32768U };
     ctx.ring_capacity = 0U;
-    for (size_t i = 0U; i < sizeof(ring_sizes) / sizeof(ring_sizes[0]); ++i) {
-        if (ring_sizes[i] <= ring_target && ring_sizes[i] >= TTS_PLAY_MIN_RING_BYTES) {
-            ctx.ring_capacity = ring_sizes[i];
+    ctx.ring = NULL;
+    ctx.ring_storage = NULL;
+    ctx.ring_in_psram = false;
+    for (size_t i = 0U; i < sizeof(ring_sizes) / sizeof(ring_sizes[0]) &&
+                       ctx.ring == NULL; ++i) {
+        const size_t size = ring_sizes[i];
+        if (size > TTS_PLAY_PREFERRED_RING_BYTES) continue;
+        uint8_t *storage = (uint8_t *)heap_caps_malloc(
+            size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        bool in_psram = storage != NULL;
+        if (storage == NULL) {
+            storage = (uint8_t *)heap_caps_malloc(
+                size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+        if (storage == NULL) {
+            /* PSRAM may be temporarily exhausted by another owner; last
+             * resort is the dynamic internal allocation. */
+            ctx.ring = xStreamBufferCreate(size, 1U);
+            if (ctx.ring != NULL) {
+                ctx.ring_capacity = size;
+                break;
+            }
+            continue;
+        }
+        ctx.ring = xStreamBufferCreateStatic(size, 1U, storage,
+                                             &ctx.ring_static);
+        if (ctx.ring != NULL) {
+            ctx.ring_storage = storage;
+            ctx.ring_in_psram = in_psram;
+            ctx.ring_capacity = size;
             break;
         }
+        free(storage);
     }
-    ctx.ring = ctx.ring_capacity >= TTS_PLAY_MIN_RING_BYTES
-        ? xStreamBufferCreate(ctx.ring_capacity, 1U) : NULL;
     ctx.done = xSemaphoreCreateBinary();
+    const bool stream_inited = ctx.decode != NULL &&
+        ykv_wav_stream_init(&ctx.stream, ctx.total, ctx.decode,
+                            YKV_TTS_DECODE_BUFFER_BYTES);
     if (rx == NULL || ctx.decode == NULL || ctx.ring == NULL || ctx.done == NULL ||
-        !ykv_wav_stream_init(&ctx.stream, ctx.total, ctx.decode,
-                             YKV_TTS_DECODE_BUFFER_BYTES)) {
+        !stream_inited) {
+        uart_bridge_logf("TTS-PLAY-ALLOC: rx=%u decode=%u ring=%u cap=%u done=%u stream=%u "
+                         "internal_free=%u internal_largest=%u psram_free=%u total=%u",
+                         rx != NULL ? 1U : 0U, ctx.decode != NULL ? 1U : 0U,
+                         ctx.ring != NULL ? 1U : 0U, (unsigned)ctx.ring_capacity,
+                         ctx.done != NULL ? 1U : 0U, stream_inited ? 1U : 0U,
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                         (unsigned)internal_largest, (unsigned)spiram_free,
+                         (unsigned)ctx.total);
         free(rx); free(ctx.decode);
         if (ctx.ring != NULL) vStreamBufferDelete(ctx.ring);
+        free(ctx.ring_storage);
         if (ctx.done != NULL) vSemaphoreDelete(ctx.done);
         portal_exclusive_release();
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
+    uart_bridge_logf("TTS-PLAY-ALLOC: ring=%u psram=%u internal_free=%u internal_largest=%u "
+                     "psram_free=%u total=%u",
+                     (unsigned)ctx.ring_capacity, ctx.ring_in_psram ? 1U : 0U,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     (unsigned)internal_largest, (unsigned)spiram_free,
+                     (unsigned)ctx.total);
     /* Real-time pacer: preempts the HTTP worker while PCM is ready, then blocks
      * in the I2S write. Runs on the application core above network priorities
      * so Wi-Fi/lwIP bursts cannot starve the I2S TX queue. */
@@ -3886,8 +3941,15 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
                                 TTS_PLAY_TASK_STACK, &ctx,
                                 PIPELINE_TTS_TASK_PRIO,
                                 NULL, PIPELINE_TTS_TASK_CORE) != pdPASS) {
+        uart_bridge_logf("TTS-PLAY-ALLOC: task create failed stack=%u internal_free=%u "
+                         "internal_largest=%u largest_free=%u",
+                         (unsigned)TTS_PLAY_TASK_STACK,
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
         free(rx); free(ctx.decode);
         vStreamBufferDelete(ctx.ring);
+        free(ctx.ring_storage);
         vSemaphoreDelete(ctx.done);
         portal_exclusive_release();
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
@@ -3928,6 +3990,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
                      receive_failed ? 1U : 0U, decode_failed ? 1U : 0U,
                      (int)ctx.playback.error, (int)finish_error);
     vStreamBufferDelete(ctx.ring);
+    free(ctx.ring_storage);
     vSemaphoreDelete(ctx.done);
     free(rx);
     free(ctx.decode);

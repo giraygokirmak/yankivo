@@ -264,15 +264,27 @@ Configuration rules:
   `sdkconfig.defaults.esp32s3` sets `CONFIG_MBEDTLS_HARDWARE_AES=n` to avoid an IDF v5.4.1
   AES-DMA lockup in WPA EAPOL handling, and the PSRAM-less ESP32 wake wrappers are compiled only
   for `esp32`. `esp_system`, `esp_hw_support`, `esp_mm` are non-LTO on S3 for the local
-  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,367,936 B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB stream
-  buffer (`TTS_PLAY_PREFERRED_RING_BYTES`, heap-aware candidates down to 32 KiB) filled in 4 KiB
+  `DRAM_CONST_ATTR` patch. S3 build: `yankivo.bin` 1,367,936 B, slot 8,257,536 B (83% free). `POST /api/tts-test/play` passes WAV bytes through up to a 96 KiB ring
+  (`TTS_PLAY_PREFERRED_RING_BYTES`, candidates down to 32 KiB) filled in 4 KiB
   chunks (`TTS_PLAY_RX_CHUNK`); a dedicated decode task (`ykv_ttsdec`, core 1, priority 19, stack
   5120, `YKV_TTS_DECODE_BUFFER_BYTES` 1024) primes the ring (up to `capacity - 4 KiB`, or the full
   WAV when shorter), then decodes and writes synchronously via `audio_playback_write` (no second
-  PCM ring/worker). `audio_playback_finish` logs
-  `TTS-PLAY: ms=<wall> dma_ovf=<all events> dma_active=<active-write events> result=<err>`,
-  sampling both counters before `product_stop_audio` so idle silent-descriptor evictions during
-  teardown are not counted as active-write overruns.
+  PCM ring/worker).
+  The ring storage is a CPU-only jitter buffer, so it is allocated from PSRAM first
+  (`heap_caps_malloc(MALLOC_CAP_SPIRAM)`, then internal RAM as fallback) and wrapped in a static
+  stream buffer (`xStreamBufferCreateStatic` + caller-owned `StaticStreamBuffer_t`). Earlier
+  `xStreamBufferCreate()` went through FreeRTOS `pvPortMalloc()`, which on ESP-IDF only serves
+  internal RAM: once Wi-Fi/TLS/STT fragmented internal RAM below 32 KiB the endpoint failed with
+  `503 {"error":"memory"}` (log `TTS-PLAY-ALLOC: ... ring=0`) even though megabytes of PSRAM were
+  free. `TTS-PLAY-ALLOC` logs the chosen ring capacity, whether it is in PSRAM, and the internal
+  and PSRAM heap state. `audio_playback_finish` logs
+  `TTS-PLAY: ms=<wall> dma_ovf=<all events> dma_active=<active-write events> result=<err>
+  dma_blocks=<TX DMA blocks> pcm_blocks=<non-zero PCM blocks> pad_high=<mask> pad_low=<mask>
+  amp_high=<0|1> amp_low=<0|1>`, sampling both overflow counters before `product_stop_audio` so
+  idle silent-descriptor evictions during teardown are not counted as active-write overruns. The
+  pad mask bits are BCLK/LRCLK/DOUT; both levels on all three (`pad_high=7 pad_low=7`) with
+  `amp_high=1` and non-zero `pcm_blocks` show the firmware is driving clocks, data and AMP_ENABLE,
+  but they are software pad observations only, not voltage or acoustic proof.
 - Known browser-upload limit: the device receive buffer can empty for roughly 0.25–1.4 s while TCP
   is held at a zero window and the sender waits for its persist probe. With the ~1 s ring this can
   appear as brief silence (`auto_clear_after_cb`, not distortion) and nonzero `dma_ovf`. Raw upload

@@ -15,6 +15,8 @@ static volatile esp_err_t s_play_error;
 static int64_t s_play_start_us;
 static uint32_t s_play_ovf_start;
 static uint32_t s_play_active_ovf_start;
+static uint32_t s_play_dma_start;
+static uint32_t s_play_nonsilent_start;
 
 esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     size_t capacity, unsigned duration_ms,
@@ -258,6 +260,8 @@ esp_err_t audio_playback_start(void)
     s_play_start_us = esp_timer_get_time();
     s_play_ovf_start = s_tx_all_queue_overflow_events;
     s_play_active_ovf_start = s_tx_queue_overflow_events;
+    s_play_dma_start = s_tx_dma_sent_count;
+    s_play_nonsilent_start = s_tx_nonsilent_sent_count;
     s_product_write_offset = 0U;
     return ESP_OK;
 }
@@ -268,6 +272,7 @@ esp_err_t audio_playback_write(const uint8_t *data, size_t length)
     if (s_play_error != ESP_OK) return s_play_error;
     if (s_tone_worker_shutdown_failed) return ESP_ERR_INVALID_STATE;
     const esp_err_t err = product_write_block(data, length);
+    if (err == ESP_OK) sample_tx_pads();
     if (err != ESP_OK) s_play_error = err;
     return err;
 }
@@ -289,12 +294,26 @@ esp_err_t audio_playback_finish(void)
     /* Active-write window only (s_tx_software_writing). Reported separately so
      * idle pointer-queue evictions are never mistaken for playback underruns. */
     const uint32_t dma_active_ovf = s_tx_queue_overflow_events - s_play_active_ovf_start;
+    const uint32_t dma_blocks = s_tx_dma_sent_count - s_play_dma_start;
+    const uint32_t pcm_blocks = s_tx_nonsilent_sent_count - s_play_nonsilent_start;
+    const uint32_t pad_high = s_tx_pad_seen_high;
+    const uint32_t pad_low = s_tx_pad_seen_low;
+    const bool amp_high = s_amp_seen_high;
+    const bool amp_low = s_amp_seen_low;
     esp_err_t result = s_play_error;
     if (result == ESP_OK) result = product_stop_audio(true, ESP_OK, true);
     else result = product_stop_audio(true, result, false);
-    uart_bridge_logf("TTS-PLAY: ms=%u dma_ovf=%u dma_active=%u result=%d",
+    uart_bridge_logf("TTS-PLAY: ms=%u dma_ovf=%u dma_active=%u result=%d dma_blocks=%u "
+                     "pcm_blocks=%u pad_high=%u pad_low=%u amp_high=%u amp_low=%u",
                      (unsigned)elapsed_ms, (unsigned)dma_ovf,
-                     (unsigned)dma_active_ovf, (int)result);
+                     (unsigned)dma_active_ovf, (int)result,
+                     (unsigned)dma_blocks, (unsigned)pcm_blocks,
+                     (unsigned)pad_high, (unsigned)pad_low,
+                     amp_high ? 1U : 0U, amp_low ? 1U : 0U);
+    s_tx_pad_seen_high = 0U;
+    s_tx_pad_seen_low = 0U;
+    s_amp_seen_high = false;
+    s_amp_seen_low = false;
     s_product_playing = false;
     xSemaphoreGive(s_lock);
     return result;
