@@ -184,6 +184,8 @@ static volatile unsigned s_connections;
 static volatile unsigned s_sample_rate;
 static volatile unsigned s_channels;
 static volatile uint32_t s_packets_received;
+static volatile uint32_t s_packets_ignored;
+static volatile uint32_t s_frames_decoded;
 static volatile bool s_encrypted;
 static volatile uint32_t s_last_sync_rtptime;
 static volatile uint32_t s_last_record_rtptime;
@@ -699,6 +701,7 @@ static void ap_process_audio_packet(const uint8_t *pkt, size_t len)
     if (s_stream.sdp.pcm_l16) {
         const size_t frame_bytes = (size_t)s_stream.channels * 2U;
         const size_t frames = data_len / frame_bytes;
+        s_frames_decoded += (uint32_t)frames;
         for (size_t i = 0U; i < frames; ++i) {
             const uint8_t *f = data + i * frame_bytes;
             const int16_t s0 = (int16_t)(((uint16_t)f[0] << 8) | f[1]);
@@ -719,6 +722,7 @@ static void ap_process_audio_packet(const uint8_t *pkt, size_t len)
         if (out_size <= 0) return;
         const size_t frame_bytes = (size_t)s_stream.channels * 2U;
         const size_t frames = (size_t)out_size / frame_bytes;
+        s_frames_decoded += (uint32_t)frames;
         const int16_t *samples = (const int16_t *)s_stream.pcm;
         for (size_t i = 0U; i < frames; ++i) {
             const int16_t s0 = samples[i * s_stream.channels];
@@ -735,14 +739,21 @@ static void ap_process_audio_packet(const uint8_t *pkt, size_t len)
 /* ---- UDP handlers ------------------------------------------------------ */
 static void ap_read_audio_udp(void)
 {
+    /* `pkt` is a pointer: `sizeof(pkt)` was the pointer size (4 bytes on
+     * ESP32), so every RTP packet was truncated below the 12-byte header and
+     * silently dropped by ap_process_audio_packet() -> rtp_parse. Use the
+     * buffer capacity explicitly. */
     uint8_t *pkt = s_udp_pkt;
+    const size_t cap = sizeof(s_udp_pkt);
     for (unsigned n = 0U; n < 16U; ++n) {
         struct sockaddr_in from;
         socklen_t from_len = sizeof(from);
-        const int got = recvfrom(s_audio_fd, pkt, sizeof(pkt), 0,
+        const int got = recvfrom(s_audio_fd, pkt, cap, 0,
                                  (struct sockaddr *)&from, &from_len);
         if (got <= 0) break;
+        const uint32_t before = s_frames_decoded;
         ap_process_audio_packet(pkt, (size_t)got);
+        if (s_frames_decoded == before) s_packets_ignored += 1U;
     }
 }
 
@@ -886,6 +897,11 @@ static void ap_send_response(ap_client_t *c, const char *req_head, int code,
 
 static void ap_session_stop(bool reset_state)
 {
+    if (s_packets_received != 0U || s_packets_ignored != 0U) {
+        ap_log("AIRPLAY: session stats packets=%lu ignored=%lu frames=%lu",
+               (unsigned long)s_packets_received, (unsigned long)s_packets_ignored,
+               (unsigned long)s_frames_decoded);
+    }
     if (s_audio_started) {
         (void)audio_airplay_session_stop();
         s_audio_started = false;
@@ -1299,6 +1315,9 @@ static void ap_handle_record(ap_client_t *c, int cidx, const char *head,
         (void)ap_parse_u32_after(info, "rtptime=", &start_rtptime);
     }
     s_last_record_rtptime = start_rtptime;
+    s_packets_received = 0U;
+    s_packets_ignored = 0U;
+    s_frames_decoded = 0U;
     ap_log("AIRPLAY: RECORD state=playing rtptime=%lu",
            (unsigned long)start_rtptime);
     ap_send_response(&s_clients[cidx], head, 200,

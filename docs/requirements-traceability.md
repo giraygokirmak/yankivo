@@ -1652,6 +1652,29 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `CAST-PLAY result=0`, `TEARDOWN 200`, no I2S channel error). Real iPhone 13 AirPlay playback
   remains a physical/manual confirmation.
 
+## 2026-12-31 AirPlay connected but silent: 4-byte RTP reads (fix)
+
+- **Reported problem.** After the `audio_busy` fix the iPhone session stayed connected and
+  "playing" with no error, but the speaker produced no sound. Earlier local tests had only
+  checked protocol state transitions (`PLAYING -> IDLE`) and `CAST-PLAY result=0`, not decoded
+  audio reaching I2S.
+- **Root cause.** `ap_read_audio_udp()` (`airplay.c`) did `uint8_t *pkt = s_udp_pkt;` and
+  `recvfrom(..., sizeof(pkt), ...)`. `sizeof(pkt)` is the pointer size (4 bytes on ESP32), so
+  every UDP audio datagram was truncated below the 12-byte RTP header and dropped inside
+  `ap_process_audio_packet()` / `airplay_rtp_parse()`. `CAST-PLAY ms=87765 dma_ovf=8774
+  pcm_blocks=1` confirmed only preloaded silence was transmitted. The vendored ALAC decoder was
+  itself verified separately with ffmpeg-encoded compressed frames (11 packets, 4096 frames each,
+  44,100 samples decoded, peak 7999).
+- **Fix + telemetry.** `recvfrom` now uses `sizeof(s_udp_pkt)` (2048 B). `AIRPLAY: session stats
+  packets= ignored= frames=` is logged at session stop and `CAST-PLAY` now includes `dma_blocks=`
+  and `pcm_blocks=` (non-silent TX blocks). Clean build 3,058,560 B, SHA-256
+  `9B59E9DFE4010E7637F16EA24112A95160B4E0BBC979C3C0B8378A143D84CCAE`, host suite 14/14 PASS.
+- **Device evidence (COM9 app-only `0x30000`, NVS preserved).** Local RAOP L16 session:
+  `packets=93 ignored=0 frames=32484`, `pcm_blocks=74` (was 1). Encrypted uncompressed ALAC
+  (352 frames/packet): `packets=100 ignored=0 frames=34948`, `pcm_blocks=80`. Both end
+  `result=0`, `IDLE`, no I2S channel error. Real iPhone 13 audible output remains the physical
+  confirmation.
+
 ## 2026-12-31 Memory-management refactor (N16R8 internal SRAM + 8 MiB PSRAM)
 
 - **Reported problem.** On the 8 MiB PSRAM N16R8 board the ten-turn run stalled with

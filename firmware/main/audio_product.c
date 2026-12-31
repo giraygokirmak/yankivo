@@ -814,10 +814,13 @@ esp_err_t audio_airplay_session_stop(void)
     esp_err_t result = s_play_error;
     if (result == ESP_OK) result = product_stop_audio(false, ESP_OK, true);
     else result = product_stop_audio(false, result, false);
-    uart_bridge_logf("CAST-PLAY: ms=%u result=%d dma_ovf=%u dma_active=%u",
+    uart_bridge_logf("CAST-PLAY: ms=%u result=%d dma_ovf=%u dma_active=%u "
+                     "dma_blocks=%u pcm_blocks=%u",
                      (unsigned)elapsed_ms, (int)result,
                      (unsigned)(s_tx_all_queue_overflow_events - s_play_ovf_start),
-                     (unsigned)(s_tx_queue_overflow_events - s_play_active_ovf_start));
+                     (unsigned)(s_tx_queue_overflow_events - s_play_active_ovf_start),
+                     (unsigned)(s_tx_dma_sent_count - s_play_dma_start),
+                     (unsigned)(s_tx_nonsilent_sent_count - s_play_nonsilent_start));
     s_tx_pad_seen_high = 0U;
     s_tx_pad_seen_low = 0U;
     s_amp_seen_high = false;

@@ -76,6 +76,12 @@ files or Git history.
   requests to the sender's timing port. `RECORD`, `FLUSH`, `PAUSE`, `SET_PARAMETER`
   (volume/progress) and `GET_PARAMETER` (volume) are handled; `TEARDOWN` and connection loss end
   the session.
+- The UDP audio receive path reads full RTP datagrams into `s_udp_pkt` using the buffer
+  capacity (`sizeof(s_udp_pkt)`); `sizeof(pkt)` on the pointer was 4 bytes on ESP32 and silently
+  truncated every RTP packet below its 12-byte header, so sessions reached `PLAYING` with no
+  audio decoded. The session end now logs `AIRPLAY: session stats packets= ignored= frames=` and
+  `CAST-PLAY` appends `dma_blocks= pcm_blocks=`, making packet reception, decoding and
+  non-silent PCM transmission observable in `/api/logs`.
 - The AirPlay audio session starts through `audio_airplay_session_start()`; it only requires
   that no voice/TTS playback owns the speaker (`s_product_playing`) or that the tone worker shut
   down cleanly (`s_tone_worker_shutdown_failed`). The persistent `product_rx` drainer task is
