@@ -1615,6 +1615,43 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   closes the session. AirPlay ALAC playback with a real Apple sender and the acoustic wake-word
   park/resume flow remain physical/manual tests.
 
+## 2026-12-31 AirPlay `audio_busy` after the first voice playback (fix)
+
+- **Reported problem.** From the iPhone 13 (iOS 27) AirPlay speaker picker the device appeared
+  connected, but pressing Play failed with "Bağlanamıyor: 'yankivo' aygıtına AirPlay kullanarak
+  bağlanmayı yeniden deneyebilirsiniz". `/api/logs` showed
+  `AIRPLAY: ANNOUNCE codec=ALAC rate=44100 ch=2 bits=16 enc=aes` -> `SETUP` ->
+  `AIRPLAY: error=audio_busy detail=audio speaker is busy with another session` -> `sender
+  disconnected; session ended`; `/api/diagnostics` reported `receiver_state:"ERROR",
+  error_code:"audio_busy"`.
+- **Root cause.** `audio_airplay_session_start()` (`audio_product.c`) rejected the session when
+  `s_tone_rx_task != NULL`. The persistent `product_rx` RX drainer is created lazily by the first
+  wake chime/TTS playback via `product_start_rx_drainer()` and then stays parked on its command
+  semaphore forever; after the device had played any sound once, every AirPlay RECORD was refused
+  with `audio_busy` (and iOS dropped the connection). While AirPlay plays, its own wake capture
+  task reads RX directly and `product_start_rx_drainer()` is not called, so the parked task is
+  not an owner and never receives a command.
+- **Fix.** `audio_airplay_session_start()` only checks `!s_ready || s_product_playing ||
+  s_tone_worker_shutdown_failed`; an active voice/TTS playback still preempts/rejects AirPlay as
+  before. In `audio_airplay_session_stop()`, `s_cast_stop` is set and any in-flight
+  `audio_airplay_read_block()` completes before `product_stop_audio()` disables I2S
+  (`s_cast_readers`), removing the spurious `i2s_channel_read ... The channel is not enabled`
+  log after sender teardown.
+- **Device evidence (N16R8, COM9 app-only flash `0x30000`, NVS preserved).** Clean build
+  `yankivo.bin` 3,058,256 B, SHA-256
+  `3E69F0F1E72DA844F3421372010269521AD3BBA9548F27BE627077BE2DC27C67`; host suite 14/14 PASS.
+  Boot diagnostics `airplay IDLE, error_code ""`. After a wake-tone + TTS turn (the exact former
+  failure trigger) a local RAOP client receives `OPTIONS/ANNOUNCE/SETUP/RECORD 200`,
+  `/api/diagnostics` shows `PLAYING`, `CAST-PLAY result=0 dma_active=0`, `FLUSH/TEARDOWN 200`,
+  `IDLE` with `error_code ""` and no `audio_busy` (repeat sessions, `connections` increments).
+  An encrypted ALAC + AES-128-CBC session (RSA-OAEP session key against the receiver RSA key,
+  uncompressed ALAC frames over RTP, `a=rtpmap:96 AppleLossless`, `a=aesiv`, `a=rsa aeskey`)
+  also reaches `enc=alac ... enc=aes` -> `RECORD 200` -> `PLAYING encrypted:true` ->
+  `CAST-PLAY result=0` -> `IDLE`; a pyatv 0.18 discovery finds `yankivo` on `_raop._tcp` port
+  5000 and streams a local WAV to completion (`volume_db=-20.1`, `RECORD rtptime=0`,
+  `CAST-PLAY result=0`, `TEARDOWN 200`, no I2S channel error). Real iPhone 13 AirPlay playback
+  remains a physical/manual confirmation.
+
 ## 2026-12-31 Memory-management refactor (N16R8 internal SRAM + 8 MiB PSRAM)
 
 - **Reported problem.** On the 8 MiB PSRAM N16R8 board the ten-turn run stalled with

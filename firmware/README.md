@@ -76,6 +76,15 @@ files or Git history.
   requests to the sender's timing port. `RECORD`, `FLUSH`, `PAUSE`, `SET_PARAMETER`
   (volume/progress) and `GET_PARAMETER` (volume) are handled; `TEARDOWN` and connection loss end
   the session.
+- The AirPlay audio session starts through `audio_airplay_session_start()`; it only requires
+  that no voice/TTS playback owns the speaker (`s_product_playing`) or that the tone worker shut
+  down cleanly (`s_tone_worker_shutdown_failed`). The persistent `product_rx` drainer task is
+  created by the first playback and stays parked on its command semaphore, so its existence must
+  not be treated as "speaker busy": that earlier check returned `audio_busy` on every AirPlay
+  session after the first wake/TTS playback. On teardown, `audio_airplay_session_stop()` lets an
+  in-flight AirPlay wake capture read return before the RX/TX channels are disabled, so the I2S
+  driver no longer logs `i2s_channel_read ... The channel is not enabled` after a sender
+  disconnects.
 - Same interaction rules as the removed Chromecast receiver: an ANNOUNCE preempts/cancels an
   active turn/STT/LLM/TTS/manual TTS; while AirPlay is playing or connecting, the normal wake
   listener stays off and the AirPlay-time AFE wake listener uses the AirPlay audio as its AEC

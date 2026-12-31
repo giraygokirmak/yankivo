@@ -666,6 +666,7 @@ static audio_dsp_converter_t s_cast_conv0;
 static audio_dsp_converter_t s_cast_conv1;
 static TaskHandle_t s_cast_owner;
 static volatile bool s_cast_stop;
+static volatile int s_cast_readers;
 static uint32_t s_cast_ref_ppm;
 
 void audio_airplay_ref_stretch(uint32_t ppm)
@@ -688,8 +689,13 @@ void audio_airplay_abort_session(void)
 
 esp_err_t audio_airplay_session_start(void)
 {
-    if (!s_ready || s_product_playing || s_tone_worker_shutdown_failed ||
-        s_tone_rx_task != NULL) {
+    /* The persistent product_rx drainer task is created lazily by the first
+     * playback and stays parked on its command semaphore between sessions, so
+     * its existence alone must not block AirPlay. Only an active product
+     * playback (s_product_playing) owns RX; while AirPlay plays, its own
+     * capture task reads RX directly and the parked drainer never receives a
+     * command because product_start_rx_drainer() is not called here. */
+    if (!s_ready || s_product_playing || s_tone_worker_shutdown_failed) {
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -745,16 +751,25 @@ esp_err_t audio_airplay_read_block(int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES],
                                 int16_t mic1[AUDIO_PRODUCT_BLOCK_SAMPLES],
                                 int16_t ref[AUDIO_PRODUCT_BLOCK_SAMPLES])
 {
-    if (!s_cast_playing || mic0 == NULL || mic1 == NULL || ref == NULL) {
+    if (!s_cast_playing || s_cast_stop || mic0 == NULL || mic1 == NULL ||
+        ref == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    /* Track readers so session teardown can wait for the in-flight I2S RX
+     * read before disabling the channel; disabling underneath a blocked
+     * i2s_channel_read logs "The channel is not enabled" from the driver. */
+    s_cast_readers++;
     const esp_err_t read = read_long_block(s_rx_discard);
-    if (read != ESP_OK) return read;
+    if (read != ESP_OK) {
+        s_cast_readers--;
+        return read;
+    }
     const int32_t *source = (const int32_t *)s_rx_discard;
     const size_t produced0 = audio_dsp_convert_slot_s32(
         &s_cast_conv0, source, 2U, 0U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic0);
     const size_t produced1 = audio_dsp_convert_slot_s32(
         &s_cast_conv1, source, 2U, 1U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic1);
+    s_cast_readers--;
     if (produced0 != AUDIO_PRODUCT_BLOCK_SAMPLES ||
         produced1 != AUDIO_PRODUCT_BLOCK_SAMPLES) {
         return ESP_ERR_INVALID_SIZE;
@@ -788,6 +803,11 @@ esp_err_t audio_airplay_session_stop(void)
     }
     if (owner != xTaskGetCurrentTaskHandle() && owner != NULL) {
         return ESP_ERR_INVALID_STATE;
+    }
+    /* s_cast_stop is already set: let any in-flight AirPlay wake capture read
+     * return before product_stop_audio() disables RX/TX. */
+    for (unsigned i = 0U; i < 100U && s_cast_readers > 0; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(2));
     }
     const uint32_t elapsed_ms =
         (uint32_t)((esp_timer_get_time() - s_play_start_us) / 1000);
