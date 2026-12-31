@@ -231,11 +231,14 @@ enum {
     WAV_STREAM_DONE
 };
 
-bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
-                         uint8_t *decode_buffer, size_t decode_capacity)
+bool ykv_wav_stream_init_gain(ykv_wav_stream_t *stream, uint32_t total_length,
+                              uint8_t *decode_buffer, size_t decode_capacity,
+                              uint16_t gain_percent)
 {
     if (stream == NULL || decode_buffer == NULL || decode_capacity < 8U ||
-        total_length < YKV_WAV_HEADER_BYTES) {
+        total_length < YKV_WAV_HEADER_BYTES ||
+        gain_percent < YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT ||
+        gain_percent > YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT) {
         return false;
     }
     memset(stream, 0, sizeof(*stream));
@@ -243,15 +246,43 @@ bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
     stream->total_length = total_length;
     stream->decode_buffer = decode_buffer;
     stream->decode_capacity = decode_capacity;
+    stream->gain_q16 = ((uint32_t)gain_percent << 16) / 100U;
     return true;
+}
+
+bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
+                         uint8_t *decode_buffer, size_t decode_capacity)
+{
+    return ykv_wav_stream_init_gain(stream, total_length, decode_buffer,
+                                    decode_capacity,
+                                    YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT);
+}
+
+bool ykv_wav_stream_init_unknown_gain(ykv_wav_stream_t *stream,
+                                      uint8_t *decode_buffer,
+                                      size_t decode_capacity,
+                                      uint16_t gain_percent)
+{
+    /* UINT32_MAX marks an unknown total length: feed() does not bound the
+     * stream and finish() treats EOF as the end of the WAV. */
+    return ykv_wav_stream_init_gain(stream, UINT32_MAX, decode_buffer,
+                                    decode_capacity, gain_percent);
 }
 
 bool ykv_wav_stream_init_unknown(ykv_wav_stream_t *stream,
                                  uint8_t *decode_buffer, size_t decode_capacity)
 {
-    /* UINT32_MAX marks an unknown total length: feed() does not bound the
-     * stream and finish() treats EOF as the end of the WAV. */
-    return ykv_wav_stream_init(stream, UINT32_MAX, decode_buffer, decode_capacity);
+    return ykv_wav_stream_init_unknown_gain(
+        stream, decode_buffer, decode_capacity,
+        YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT);
+}
+
+static int16_t stream_apply_gain(int16_t sample, uint32_t gain_q16)
+{
+    const int64_t scaled = ((int64_t)sample * (int64_t)gain_q16) >> 16;
+    if (scaled > 32767) return 32767;
+    if (scaled < -32768) return -32768;
+    return (int16_t)scaled;
 }
 
 static bool stream_emit_frame(ykv_wav_stream_t *stream, int16_t left, int16_t right,
@@ -265,7 +296,10 @@ static bool stream_emit_frame(ykv_wav_stream_t *stream, int16_t left, int16_t ri
         stream->decode_used = 0U;
         stream->played = false;
     }
-    const int16_t channels[2] = {left, right};
+    const int16_t channels[2] = {
+        stream_apply_gain(left, stream->gain_q16),
+        stream_apply_gain(right, stream->gain_q16),
+    };
     for (size_t channel = 0; channel < 2U; ++channel) {
         const size_t offset = stream->decode_used + 4U * channel;
         stream->decode_buffer[offset] = 0U;

@@ -1517,3 +1517,23 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
 - **Test image:** same final both-pin build as above (`yankivo.bin` 2,018,416 B, SHA-256
   `F301DC0300E4DB86F36ACBEFAE8DA36BD9E3365E37610016A4FBEC447A2654EF`), app-only flash
   (`0x30000`, NVS preserved). No secret values are recorded.
+
+## 2026-12-31 Voice HAT TTS playback level parameter
+
+- **Setting:** `ttstest` gains `playback_gain_percent` (integer percent, 50..400, default 100;
+  `#ttsgain` in the TTS panel). It is validated with the shared test-record parser, returned by
+  `/api/tts-test/config`, and carried by plaintext backup/restore. Existing records without the
+  field default to 100. The request-side `speed` field and provider stream stay unchanged.
+- **Gain stage:** `ykv_wav_stream_init_gain()` / `ykv_wav_stream_init_unknown_gain()` store a Q16
+  gain and scale each emitted 48 kHz stereo frame after WAV decode/resample, saturating to the
+  signed 16-bit range (values above 100 may clip loud peaks). The device pipeline
+  (`pipeline_play_ctx_t`), TTS panel Voice HAT stream/replay endpoints, and legacy
+  `ykv_direct_speak()` product turn all pass the saved percentage.
+- **Host evidence:** `test_product_protocol` covers unity/double/half/150% gain and saturation on
+  known-length and unknown-length streams plus invalid-range rejection; `test_llm_test_config`
+  covers default, round-trip, GET visibility and rejection of invalid/duplicate gain values;
+  `test_llm_client_transport` covers `ykv_direct_speak()` down to the emitted I2S frame bytes;
+  `test_provisioning` checks the `#ttsgain` panel control and save/load script. Host suite 13/13
+  PASS (`-Wall -Wextra -Wpedantic -Werror`, unsanitized MinGW).
+- **Scope note:** this is host-unit/software evidence; live acoustic level verification depends on
+  the device run and operator listening test.

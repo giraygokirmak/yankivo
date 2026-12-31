@@ -1359,9 +1359,94 @@ static void test_early_stream_request_bodies(void)
     ykv_llm_test_wipe(&config);
 }
 
+typedef struct {
+    size_t starts;
+    size_t finishes;
+    uint8_t bytes[256];
+    size_t used;
+} direct_sink_t;
+
+static esp_err_t direct_start(void *ctx)
+{
+    direct_sink_t *sink = (direct_sink_t *)ctx;
+    ++sink->starts;
+    return ESP_OK;
+}
+
+static esp_err_t direct_write(void *opaque, const uint8_t *data, size_t length)
+{
+    direct_sink_t *sink = (direct_sink_t *)opaque;
+    if (sink->used + length > sizeof(sink->bytes)) return ESP_FAIL;
+    memcpy(sink->bytes + sink->used, data, length);
+    sink->used += length;
+    return ESP_OK;
+}
+
+static esp_err_t direct_finish(void *ctx)
+{
+    direct_sink_t *sink = (direct_sink_t *)ctx;
+    ++sink->finishes;
+    return ESP_OK;
+}
+
+static void test_direct_speak_playback_gain(void)
+{
+    ykv_app_config_t app;
+    ykv_app_config_defaults(&app);
+    (void)snprintf(app.tts.base_url, sizeof(app.tts.base_url),
+                   "http://192.168.2.10:5151/v1");
+    (void)snprintf(app.tts.model_id, sizeof(app.tts.model_id), "tts-test");
+    (void)snprintf(app.voice_id, sizeof(app.voice_id), "alloy");
+    (void)snprintf(app.tts.authorization_value,
+                   sizeof(app.tts.authorization_value), "/tts-token");
+    app.tts.timeout_s = 30U;
+    app.tts_speed_x100 = 100U;
+
+    static uint8_t wav[44U + TTS_FIXTURE_PCM];
+    const size_t wav_length = make_tts_wav(wav, sizeof(wav), 0x21U);
+    s_client.response = (const char *)wav;
+    s_client.response_length = wav_length;
+    direct_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    const esp_err_t result = ykv_direct_speak(
+        &app, "Merhaba", 200U, direct_start, direct_write, direct_finish,
+        &sink);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, result);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(1U, sink.finishes);
+    /* 48 kHz mono source: 4 PCM frames, each emitted as one 48 kHz frame
+     * (8 bytes, 32-bit stereo slots). The WAV header is consumed. */
+    TEST_ASSERT_EQUAL_UINT(TTS_FIXTURE_PCM * 4U, sink.used);
+    const uint8_t *frames = sink.bytes;
+    for (size_t i = 0U; i < TTS_FIXTURE_PCM / 2U; ++i) {
+        const size_t offset = i * 8U;
+        TEST_ASSERT_EQUAL_UINT8(0U, frames[offset]);
+        TEST_ASSERT_EQUAL_UINT8(0U, frames[offset + 1U]);
+        TEST_ASSERT_EQUAL_UINT8(0x42U, frames[offset + 2U]);
+        TEST_ASSERT_EQUAL_UINT8(0x42U, frames[offset + 3U]);
+        TEST_ASSERT_EQUAL_UINT8(0U, frames[offset + 4U]);
+        TEST_ASSERT_EQUAL_UINT8(0U, frames[offset + 5U]);
+        TEST_ASSERT_EQUAL_UINT8(0x42U, frames[offset + 6U]);
+        TEST_ASSERT_EQUAL_UINT8(0x42U, frames[offset + 7U]);
+    }
+    /* Out-of-range gain is rejected before playback starts or finishes. */
+    memset(&sink, 0, sizeof(sink));
+    s_client.response = (const char *)wav;
+    s_client.response_length = wav_length;
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, ykv_direct_speak(
+        &app, "Merhaba", 49U, direct_start, direct_write, direct_finish,
+        &sink));
+    TEST_ASSERT_EQUAL_UINT(0U, sink.starts);
+    TEST_ASSERT_EQUAL_UINT(0U, sink.finishes);
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, ykv_direct_speak(
+        &app, "Merhaba", 401U, direct_start, direct_write, direct_finish,
+        &sink));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_direct_speak_playback_gain);
     RUN_TEST(test_stt_headers_and_streaming_body);
     RUN_TEST(test_stt_upstream_status_is_reported);
     RUN_TEST(test_stt_rejects_bad_wav_length);

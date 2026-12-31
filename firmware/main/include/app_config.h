@@ -32,6 +32,13 @@ extern "C" {
 #define APP_CONFIG_STT_UPLOAD_STEP 320U
 #define APP_CONFIG_MISSING_MAX 192U
 #define APP_CONFIG_POST_MAX 7680U
+/* Local Voice HAT TTS playback gain, stored in the ttstest record as a
+ * percentage of the decoded PCM amplitude. It is applied after decoding and
+ * resampling to the 48 kHz stereo 32-bit I2S frame and saturates to the signed
+ * 16-bit range (so values above 100 can clip loud peaks). */
+#define YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT 50U
+#define YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT 400U
+#define YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT 100U
 
 typedef struct {
     char base_url[APP_CONFIG_BASE_URL_MAX + 1U];

@@ -55,6 +55,8 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label for="voice">Ses kimliği</label><input form="settings" id="voice" autocomplete="off">
 <label for="ttimeout">Zaman aşımı (s)</label><input form="settings" id="ttimeout" class="small" type="number" value="30">
 <label for="speed">Hız</label><select form="settings" id="speed"><option value="50">0,50×</option><option value="75">0,75×</option><option value="100" selected>1,00×</option><option value="125">1,25×</option><option value="150">1,50×</option><option value="175">1,75×</option><option value="200">2,00×</option></select>
+<label for="ttsgain">Voice HAT ses seviyesi (%)</label><input form="settings" id="ttsgain" class="small" type="number" min="50" max="400" step="5" value="100">
+<span class="muted">TTS sesi Voice HAT’e çalınırken PCM genliğine oransal uygulanır (50–400, varsayılan 100). 100 üzerindeki değerler yüksek tepe noktalarında kırpılabilir.</span>
 <div><strong>Özel başlıklar</strong> <button type="button" id="tts-add-header">Başlık ekle</button></div>
 <div id="tts-headers"></div>
 <span class="muted">Boş değer kayıtlı değeri korur; satırı silmek başlığı kaldırır. Content-Type/Accept/Host gibi yönetilen başlıklar ve Authorization reddedilir; Authorization yalnızca yukarıdaki alandan girilir.</span>
@@ -418,6 +420,7 @@ async function loadTtsTest(){
   if(stored||!$('tmodel').value)$('tmodel').value=text(c.model_id);
   if(stored||!$('voice').value)$('voice').value=text(c.voice_id);
   if(stored||!$('ttimeout').value)$('ttimeout').value=Number((stored&&c.timeout_s)||30);
+  $('ttsgain').value=String(Number((stored&&c.playback_gain_percent)||100));
   ttsTestAuth=applyPanelAuth('tconfigured','tts-headers',c.headers);
   fillExtraRows('tts-extras',c.extras);
  }catch(e){$('tts-save-status').textContent='TTS ayarları okunamadı: '+e.message;}
@@ -437,7 +440,8 @@ $('tts-save').addEventListener('click',async()=>{
   const r=await fetch('/api/tts-test/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    base_url:$('turl').value.trim(),model_id:$('tmodel').value.trim(),
    voice_id:$('voice').value.trim(),
-   timeout_s:Number($('ttimeout').value),headers,extras
+   timeout_s:Number($('ttimeout').value),
+   playback_gain_percent:Number($('ttsgain').value),headers,extras
   })});
   const v=await r.json();
   if(!r.ok)throw Error(v.field?v.field+': '+v.error:v.error||'HTTP '+r.status);
@@ -452,6 +456,7 @@ $('tts-clear').addEventListener('click',async()=>{
   if(!r.ok)throw Error(v.error||'HTTP '+r.status);
   if(appConfig&&appConfig.tts){service(appConfig.tts,'t');$('voice').value=text(appConfig.tts.voice_id);}
   else{$('turl').value='';$('tmodel').value='';$('voice').value='';$('ttimeout').value=30;}
+  $('ttsgain').value=100;
   $('tauth').value='';$('tconfigured').checked=false;
   ttsTestAuth=false;fillHeaderRows('tts-headers',[]);fillExtraRows('tts-extras',[]);
   llmStatus('tts-save-status','TTS ayarları silindi.');

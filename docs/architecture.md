@@ -82,7 +82,9 @@ cushion, the complete answer is fetched as one OpenAI-compatible streaming TTS r
 (`response_format:"pcm"`, `stream:true`, `sample_rate:24000`, `stream_format:"sse"`; no sentence-piece HTTP boundaries), SSE base64 PCM is decoded into the same streaming WAV path;
 one streaming WAV header for the existing incremental decoder, playback starts after a short 8 KiB
 cushion while the ring keeps filling, and decode/playback runs on a pinned core-1 task above the
-network priorities (see
+network priorities. The `ttstest` panel's `playback_gain_percent` (50-400, default 100) applies a
+local proportional gain to every decoded 48 kHz stereo frame on the Voice HAT output path, saturating
+at the signed 16-bit range; the provider request's speed field is unchanged (see
 `firmware/README.md` and [audio measurements](capture-dsp-measurements.md)).
 The device pipeline opens the LLM request body on the first STT SSE delta and the TTS request body on
 the first LLM content delta (chunked SSE request bodies; final tails sent before reading each response).

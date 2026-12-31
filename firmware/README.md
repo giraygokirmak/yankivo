@@ -104,7 +104,7 @@ the join. Portal backup/restore is plaintext JSON and can contain service secret
 
 Service settings live inside their own test panels: STT fields (`surl`/`smodel`/`sauth`/
 `slang`/`stimeout`/`smax`) in `#stt-test`, LLM fields (`lurl`/`lmodel`/`lauth`/`ltimeout`) in
-`#llm-test`, and TTS fields (`turl`/`tmodel`/`tauth`/`voice`/`ttimeout`/`speed`) in `#tts-test`.
+`#llm-test`, and TTS fields (`turl`/`tmodel`/`tauth`/`voice`/`ttimeout`/`speed`/`ttsgain`) in `#tts-test`.
 There is no shared/combined service container or duplicated field. The fields keep
 `form="settings"` association; the three test panels start `hidden disabled` and become active
 when Wi-Fi is ready and connected so a staged Wi-Fi-only record (`complete:false`) can be completed
@@ -123,6 +123,14 @@ Configuration rules:
 - Timeout validation accepts any positive integer seconds in the 16-bit field (1–65535 s, default
   30 s) with no HTML min/max attributes or loader clamping. Panel timeouts and schema-4
   `stt.timeout_s`/`llm.timeout_s`/`tts.timeout_s` share this contract.
+- The TTS test record also stores `playback_gain_percent` (integer 50-400, default 100;
+  `#ttsgain` in the TTS panel). It is a local Voice HAT output gain applied to every decoded 48 kHz
+  stereo frame of the TTS WAV after decode/resampling, before the 32-bit I2S frame is written
+  (`ykv_wav_stream_*_gain`). 100 is unity, values above 100 amplify proportionally and saturate
+  (clip) to the signed 16-bit range. It affects the TTS panel's Voice HAT stream/replay buttons, the
+  device STT->LLM->TTS pipeline and the legacy product turn playback; the TTS request `speed`
+  field and provider audio remain unchanged. Old records without the field load as 100; the field is
+  visible through GET and plaintext backup/restore.
 - Authorization is entered only through the dedicated full `Authorization: <value>` line; custom
   header rows exclude `Authorization` and reject it client-side. An empty replacement value retains
   the stored secret; GET returns header names and configured booleans, never header values. Panel
@@ -187,7 +195,8 @@ Configuration rules:
   STT->LLM->TTS pipeline and returns JSON after playback. The **Voice HAT'ten oynat** replay button
   still uploads the completed WAV to `POST /api/tts-test/play`; the device validates/decodes
   incrementally, converts to 48 kHz 32-bit stereo I2S and plays through the MAX98357 amplifier via
-  `audio_playback_start/write/finish`. `audio_init()` does not require the 192 KiB capture arena for
+  `audio_playback_start/write/finish`; both HAT paths apply the saved `ttstest`
+  `playback_gain_percent` while decoding. `audio_init()` does not require the 192 KiB capture arena for
   playback to succeed; capture/turn remain gated when that allocation is unavailable. Manual
   `POST /api/tts-test/play` and `play-request` do not open an automatic follow-up conversation.
 - **STT panel:** `POST /api/stt-test/request` accepts raw `audio/wav` (44 bytes to 1 MiB), validates

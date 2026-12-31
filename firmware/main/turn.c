@@ -108,7 +108,21 @@ static esp_err_t execute(void)
     }
     if (result == ESP_OK) {
         publish_state(TURN_TTS, ESP_OK);
-        result = ykv_direct_speak(s_config, answer, start, write, finish, NULL);
+        uint16_t playback_gain = YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT;
+        ykv_llm_test_config_t *tts_record =
+            (ykv_llm_test_config_t *)malloc(sizeof(*tts_record));
+        if (tts_record != NULL) {
+            ykv_llm_test_defaults(tts_record);
+            if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, tts_record,
+                                            NULL) == YKV_LLM_TEST_STORE_OK &&
+                ykv_tts_test_config_valid(tts_record, true)) {
+                playback_gain = tts_record->playback_gain_percent;
+            }
+            ykv_llm_test_wipe(tts_record);
+            free(tts_record);
+        }
+        result = ykv_direct_speak(s_config, answer, playback_gain, start, write,
+                                  finish, NULL);
     }
     if (result != ESP_OK) (void)audio_playback_finish();
     memset(text, 0, text_size);

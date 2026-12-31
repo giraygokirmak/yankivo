@@ -33,6 +33,7 @@ void ykv_llm_test_defaults(ykv_llm_test_config_t *config)
     config->schema = YKV_LLM_TEST_SCHEMA_VERSION;
     config->timeout_s = YKV_LLM_TEST_TIMEOUT_DEFAULT;
     config->silence_ms = YKV_LLM_TEST_SILENCE_DEFAULT_MS;
+    config->playback_gain_percent = YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT;
     (void)memcpy(config->language, "tr", 3U);
 }
 
@@ -314,6 +315,8 @@ bool ykv_llm_test_config_valid(const ykv_llm_test_config_t *config,
         !visible_text(config->language, strlen(config->language)) ||
         strlen(config->language) > APP_CONFIG_LANGUAGE_MAX ||
         config->timeout_s < 1U ||
+        config->playback_gain_percent < YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT ||
+        config->playback_gain_percent > YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT ||
         !ykv_llm_test_system_prompt_valid(config->system_prompt) ||
         (config->system_prompt == NULL && config->system_prompt_length != 0U) ||
         (config->system_prompt != NULL &&
@@ -659,6 +662,7 @@ static ykv_config_input_status_t apply_json_internal(
     bool seen_url = false, seen_model = false, seen_voice = false;
     bool seen_language = false, seen_timeout = false, seen_headers = false;
     bool seen_silence = false, seen_followup = false, seen_extras = false;
+    bool seen_gain = false;
     bool seen_system_prompt = false;
     const cJSON *child = NULL;
     if (result == YKV_CONFIG_INPUT_OK) cJSON_ArrayForEach(child, root) {
@@ -743,6 +747,16 @@ static ykv_config_input_status_t apply_json_internal(
                 fail(error, YKV_CONFIG_INPUT_NUMBER, "silence_ms", &result); break;
             }
             scratch->silence_ms = (uint16_t)child->valuedouble;
+        } else if (strcmp(child->string, "playback_gain_percent") == 0) {
+            if (seen_gain) { fail(error, YKV_CONFIG_INPUT_UNKNOWN_FIELD, "playback_gain_percent", &result); break; }
+            seen_gain = true;
+            if (!cJSON_IsNumber(child) ||
+                child->valuedouble < (double)YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT ||
+                child->valuedouble > (double)YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT ||
+                child->valuedouble != (double)(uint16_t)child->valuedouble) {
+                fail(error, YKV_CONFIG_INPUT_NUMBER, "playback_gain_percent", &result); break;
+            }
+            scratch->playback_gain_percent = (uint16_t)child->valuedouble;
         } else if (stored_record && !seen_followup &&
                    strcmp(child->string, "followup_ms") == 0 &&
                    cJSON_IsNumber(child) && child->valuedouble >= 0.0 &&
@@ -988,6 +1002,8 @@ static bool write_config_json(const ykv_llm_test_config_t *config,
     config_json_uint(&writer, config->timeout_s);
     config_json_text(&writer, ",\"silence_ms\":");
     config_json_uint(&writer, config->silence_ms);
+    config_json_text(&writer, ",\"playback_gain_percent\":");
+    config_json_uint(&writer, config->playback_gain_percent);
     config_json_text(&writer, ",\"headers\":[");
     for (size_t i = 0U; i < config->header_count && writer.ok; ++i) {
         if (i != 0U) config_json_char(&writer, ',');

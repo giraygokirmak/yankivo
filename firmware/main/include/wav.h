@@ -64,6 +64,8 @@ typedef struct {
     int16_t prev_right;
     uint64_t resample_step;
     uint64_t resample_phase;
+    /* Q16 amplitude gain applied to every emitted 48 kHz stereo frame. */
+    uint32_t gain_q16;
 } ykv_wav_stream_t;
 
 /* Serialize a PCM16 mono 16k WAV over I2S without a contiguous multipart
@@ -92,6 +94,17 @@ bool ykv_wav_stream_init(ykv_wav_stream_t *stream, uint32_t total_length,
  * and finish() completes an unknown-size data chunk (0xFFFFFFFF) there. */
 bool ykv_wav_stream_init_unknown(ykv_wav_stream_t *stream,
                                  uint8_t *decode_buffer, size_t decode_capacity);
+/* Same streaming initialization with a local playback gain in percent
+ * (YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT..YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT,
+ * 100 = unity). Gain is applied to each emitted 48 kHz stereo frame after
+ * decode/resampling and saturates to the signed 16-bit range. */
+bool ykv_wav_stream_init_gain(ykv_wav_stream_t *stream, uint32_t total_length,
+                              uint8_t *decode_buffer, size_t decode_capacity,
+                              uint16_t gain_percent);
+bool ykv_wav_stream_init_unknown_gain(ykv_wav_stream_t *stream,
+                                      uint8_t *decode_buffer,
+                                      size_t decode_capacity,
+                                      uint16_t gain_percent);
 bool ykv_wav_stream_feed(ykv_wav_stream_t *stream, const uint8_t *data, size_t length,
                          ykv_wav_block_sink_t sink, void *context);
 bool ykv_wav_stream_finish(ykv_wav_stream_t *stream,

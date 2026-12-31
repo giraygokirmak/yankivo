@@ -38,6 +38,7 @@ static void test_defaults_and_apply_public_json(void)
     ykv_llm_test_defaults(&current);
     TEST_ASSERT_EQUAL_UINT16(30U, current.timeout_s);
     TEST_ASSERT_EQUAL_UINT16(600U, current.silence_ms);
+    TEST_ASSERT_EQUAL_UINT16(100U, current.playback_gain_percent);
     TEST_ASSERT_EQUAL_UINT16(600U, ykv_llm_test_silence_ms(&current));
     TEST_ASSERT_EQUAL_STRING("tr", current.language);
     TEST_ASSERT_NULL(current.system_prompt);
@@ -140,13 +141,77 @@ static void test_defaults_and_apply_public_json(void)
                           apply_ok(&current, tts_body, false, &tts));
     TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts, false));
     TEST_ASSERT_EQUAL_STRING("alloy", tts.voice_id);
+    /* Existing records without the local gain keep the unity default. */
+    TEST_ASSERT_EQUAL_UINT16(100U, tts.playback_gain_percent);
     char *tts_public = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
     TEST_ASSERT_TRUE(ykv_llm_test_public_json(&tts, tts_public,
                                               YKV_LLM_TEST_PUBLIC_JSON_MAX));
     TEST_ASSERT_NULL(strstr(tts_public, "tts-canary-7"));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"voice_id\":\"alloy\""));
+    TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"playback_gain_percent\":100"));
     TEST_ASSERT_NOT_NULL(strstr(tts_public, "\"Authorization\""));
     free(tts_public);
+
+    /* Voice HAT playback gain is a bounded integer percentage in the shared
+     * test record; it round-trips through stored/public JSON and rejects
+     * duplicates, wrong types, fractions and out-of-range values. */
+    const char *gain_body = "{\"playback_gain_percent\":250}";
+    ykv_llm_test_config_t tts_gain;
+    ykv_llm_test_defaults(&tts_gain);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&tts, gain_body, false, &tts_gain));
+    TEST_ASSERT_EQUAL_UINT16(250U, tts_gain.playback_gain_percent);
+    TEST_ASSERT_TRUE(ykv_tts_test_config_valid(&tts_gain, false));
+    char *gain_public = alloc_buffer(YKV_LLM_TEST_PUBLIC_JSON_MAX);
+    TEST_ASSERT_TRUE(ykv_llm_test_public_json(&tts_gain, gain_public,
+                                              YKV_LLM_TEST_PUBLIC_JSON_MAX));
+    TEST_ASSERT_NOT_NULL(strstr(gain_public, "\"playback_gain_percent\":250"));
+    free(gain_public);
+    char *gain_stored = alloc_buffer(YKV_LLM_TEST_JSON_MAX);
+    TEST_ASSERT_TRUE(ykv_llm_test_encode_json(&tts_gain, gain_stored,
+                                              YKV_LLM_TEST_JSON_MAX));
+    TEST_ASSERT_NOT_NULL(strstr(gain_stored, "\"playback_gain_percent\":250"));
+    ykv_llm_test_config_t gain_restored;
+    ykv_llm_test_defaults(&gain_restored);
+    ykv_config_input_error_t gain_error = {0};
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_llm_test_apply_json(&gain_restored, gain_stored,
+                                strlen(gain_stored), true, &gain_restored,
+                                &gain_error));
+    TEST_ASSERT_EQUAL_UINT16(250U, gain_restored.playback_gain_percent);
+    ykv_llm_test_defaults(&tts_gain);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&tts, "{}", false, &tts_gain));
+    TEST_ASSERT_EQUAL_UINT16(100U, tts_gain.playback_gain_percent);
+    static const char *const bad_gain[] = {
+        "{\"playback_gain_percent\":49}",
+        "{\"playback_gain_percent\":401}",
+        "{\"playback_gain_percent\":-1}",
+        "{\"playback_gain_percent\":100.5}",
+        "{\"playback_gain_percent\":\"100\"}",
+        "{\"playback_gain_percent\":true}",
+        "{\"playback_gain_percent\":100,\"playback_gain_percent\":200}",
+    };
+    for (size_t i = 0U; i < sizeof(bad_gain) / sizeof(bad_gain[0]); ++i) {
+        ykv_llm_test_defaults(&tts_gain);
+        TEST_ASSERT_NOT_EQUAL(YKV_CONFIG_INPUT_OK,
+            ykv_llm_test_apply_json(&tts, bad_gain[i], strlen(bad_gain[i]),
+                                    false, &tts_gain, &gain_error));
+        TEST_ASSERT_EQUAL_STRING("playback_gain_percent", gain_error.field);
+        TEST_ASSERT_EQUAL_UINT16(100U, tts_gain.playback_gain_percent);
+    }
+    ykv_llm_test_defaults(&gain_restored);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&tts, "{\"playback_gain_percent\":400}",
+                                   false, &gain_restored));
+    TEST_ASSERT_EQUAL_UINT16(400U, gain_restored.playback_gain_percent);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+                          apply_ok(&tts, "{\"playback_gain_percent\":50}",
+                                   false, &gain_restored));
+    TEST_ASSERT_EQUAL_UINT16(50U, gain_restored.playback_gain_percent);
+    free(gain_stored);
+    (void)tts_gain;
+    (void)gain_restored;
 
     /* STT reuses the record with a visible language and hides secrets too. */
     const char *stt_body =

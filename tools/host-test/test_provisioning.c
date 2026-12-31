@@ -282,7 +282,7 @@ static void test_portal_html_has_no_external_assets(void)
     };
     static const char *const tts_fields[] = {
         "id=\"turl\"", "id=\"tmodel\"", "id=\"tauth\"", "id=\"tconfigured\"",
-        "id=\"voice\"", "id=\"ttimeout\"", "id=\"speed\"",
+        "id=\"voice\"", "id=\"ttimeout\"", "id=\"speed\"", "id=\"ttsgain\"",
     };
     const char *const *groups[3] = {stt_fields, llm_fields, tts_fields};
     const size_t group_sizes[3] = {
@@ -375,6 +375,10 @@ static void test_portal_html_has_no_external_assets(void)
     TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('ltimeout').value)"));
     TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('ttimeout').value)"));
     TEST_ASSERT_NOT_NULL(strstr(html, "timeout_s:Number($('stimeout').value)"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "playback_gain_percent:Number($('ttsgain').value)"));
+    TEST_ASSERT_NOT_NULL(strstr(html,
+        "$('ttsgain').value=String(Number((stored&&c.playback_gain_percent)||100));"));
     /* Timeout inputs stay numeric but carry no min/max attributes, and the
      * panel loaders do not clamp stored values to a 1..120 s range. */
     static const char *const timeout_input_ids[] = {
@@ -533,6 +537,7 @@ static void test_portal_html_has_no_external_assets(void)
         "id=\"lurl\"", "id=\"lmodel\"", "id=\"lauth\"", "id=\"lconfigured\"",
         "id=\"ltimeout\"", "id=\"turl\"", "id=\"tmodel\"", "id=\"tauth\"",
         "id=\"tconfigured\"", "id=\"voice\"", "id=\"ttimeout\"", "id=\"speed\"",
+        "id=\"ttsgain\"",
     };
     for (size_t i = 0U; i < sizeof(service_controls) / sizeof(service_controls[0]); ++i) {
         const char *hit = strstr(html, service_controls[i]);

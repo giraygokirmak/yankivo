@@ -3243,6 +3243,7 @@ typedef struct {
     uint8_t *decode;
     uint32_t total;
     size_t ring_capacity;
+    uint16_t gain_percent;
     hw_playback_t playback;
     StreamBufferHandle_t ring;
     /* Static stream-buffer control block + caller-owned storage. The storage
@@ -3556,6 +3557,7 @@ typedef struct {
     SemaphoreHandle_t done;
     ykv_wav_stream_t stream;
     uint8_t decode[YKV_TTS_DECODE_BUFFER_BYTES];
+    uint16_t gain_percent;
     pipeline_playback_t playback;
     volatile bool eof;
     volatile bool stop;
@@ -3663,8 +3665,13 @@ static esp_err_t pipeline_tts_start(void *opaque)
     /* The TTS answer is now playable (2xx + valid WAV header): fade the
      * thinking prompt out before the decode task enables the amplifier. */
     ykv_thinking_stop();
-    if (!ykv_wav_stream_init_unknown(&ctx->stream, ctx->decode,
-                                     sizeof(ctx->decode))) {
+    if (ctx->gain_percent < YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT ||
+        ctx->gain_percent > YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT) {
+        ctx->gain_percent = YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT;
+    }
+    if (!ykv_wav_stream_init_unknown_gain(&ctx->stream, ctx->decode,
+                                           sizeof(ctx->decode),
+                                           ctx->gain_percent)) {
         return ESP_FAIL;
     }
     /* The playback ring is the provider/TLS stall cushion: at 48 kHz output a
@@ -3943,6 +3950,7 @@ static void pipeline_run(char *transcript)
             } else if (!audio_is_ready()) {
                 tts_pre_error = "audio_unavailable";
             } else {
+                decode.gain_percent = tts_cfg->playback_gain_percent;
                 tts_stream = ykv_tts_stream_begin(
                     tts_cfg, &tts_status, pipeline_tts_start,
                     pipeline_stream_write, &decode);
@@ -4155,6 +4163,7 @@ static esp_err_t tts_test_play_request_post_impl(httpd_req_t *request)
     wake_set_enabled(false);
     pipeline_play_ctx_t decode;
     memset(&decode, 0, sizeof(decode));
+    decode.gain_percent = config->playback_gain_percent;
     int tts_status = 0;
     const esp_err_t result = ykv_tts_test_stream(
         config, allow, prompt, &tts_status, pipeline_tts_start,
@@ -4238,6 +4247,19 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     memset(&ctx, 0, sizeof(ctx));
     ctx.decode = (uint8_t *)malloc(YKV_TTS_DECODE_BUFFER_BYTES);
     ctx.total = (uint32_t)request->content_len;
+    ctx.gain_percent = YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT;
+    ykv_llm_test_config_t *gain_cfg =
+        (ykv_llm_test_config_t *)malloc(sizeof(*gain_cfg));
+    if (gain_cfg != NULL) {
+        ykv_llm_test_defaults(gain_cfg);
+        if (ykv_llm_test_store_load_key(YKV_TTS_TEST_STORE_KEY, gain_cfg,
+                                        NULL) == YKV_LLM_TEST_STORE_OK &&
+            ykv_tts_test_config_valid(gain_cfg, true)) {
+            ctx.gain_percent = gain_cfg->playback_gain_percent;
+        }
+        ykv_llm_test_wipe(gain_cfg);
+        free(gain_cfg);
+    }
     ctx.playback.error = ESP_OK;
     ctx.stream_ok = true;
     const size_t internal_largest = heap_caps_get_largest_free_block(
@@ -4294,8 +4316,9 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
     }
     ctx.done = xSemaphoreCreateBinary();
     const bool stream_inited = ctx.decode != NULL &&
-        ykv_wav_stream_init(&ctx.stream, ctx.total, ctx.decode,
-                            YKV_TTS_DECODE_BUFFER_BYTES);
+        ykv_wav_stream_init_gain(&ctx.stream, ctx.total, ctx.decode,
+                                 YKV_TTS_DECODE_BUFFER_BYTES,
+                                 ctx.gain_percent);
     if (rx == NULL || ctx.decode == NULL || ctx.ring == NULL || ctx.done == NULL ||
         !stream_inited) {
         uart_bridge_logf("TTS-PLAY-ALLOC: rx=%u decode=%u ring=%u cap=%u done=%u stream=%u "

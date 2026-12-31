@@ -870,6 +870,82 @@ static void test_wav_stream_unknown_size(void)
     CHECK(!ykv_wav_stream_finish(&stream, sink, &streamed_sink, &streamed_samples));
 }
 
+static void test_wav_stream_playback_gain(void)
+{
+    /* Unity gain stays bit-identical; 200% doubles, 50% halves, and the
+     * result saturates to the signed 16-bit range at both ends. */
+    static const int16_t source[4] = {1000, -1000, 30000, -32768};
+    uint8_t wav[44U + sizeof(source)];
+    ykv_wav_write_header(wav, (uint32_t)sizeof(source));
+    for (size_t i = 0; i < 4U; ++i) {
+        wav[44U + 2U * i] = (uint8_t)((uint16_t)source[i] & 0xffU);
+        wav[44U + 2U * i + 1U] = (uint8_t)((uint16_t)source[i] >> 8);
+    }
+    unsigned char pcm[256];
+    uint8_t spike[64];
+    sink_t output;
+    size_t samples = 0U;
+    ykv_wav_stream_t stream;
+    static const struct {
+        uint16_t percent;
+        int32_t expected[4];
+    } cases[] = {
+        {100U, {1000, -1000, 30000, -32768}},
+        {200U, {2000, -2000, 32767, -32768}},
+        {50U, {500, -500, 15000, -16384}},
+        {150U, {1500, -1500, 32767, -32768}},
+    };
+    for (size_t c = 0U; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        output.bytes = pcm;
+        output.used = 0U;
+        output.capacity = sizeof(pcm);
+        samples = 0U;
+        CHECK(ykv_wav_stream_init_gain(&stream, (uint32_t)sizeof(wav),
+                                       spike, sizeof(spike),
+                                       cases[c].percent));
+        CHECK(stream.gain_q16 ==
+              (((uint32_t)cases[c].percent << 16) / 100U));
+        CHECK(ykv_wav_stream_feed(&stream, wav, sizeof(wav), sink, &output));
+        CHECK(ykv_wav_stream_finish(&stream, sink, &output, &samples));
+        /* 16 kHz mono repeats three times per input frame to 48 kHz. */
+        CHECK(samples == 12U && output.used == 96U);
+        for (size_t i = 0U; i < 4U && output.used == 96U; ++i) {
+            const int32_t expected = cases[c].expected[i];
+            for (size_t r = 0U; r < 3U; ++r) {
+                const size_t offset = (i * 3U + r) * 8U;
+                const int16_t left = (int16_t)((uint16_t)pcm[offset + 2U] |
+                    ((uint16_t)pcm[offset + 3U] << 8));
+                const int16_t right = (int16_t)((uint16_t)pcm[offset + 6U] |
+                    ((uint16_t)pcm[offset + 7U] << 8));
+                CHECK(left == expected && right == expected);
+            }
+        }
+    }
+    /* Unknown-length streaming accepts the gain too, and invalid values are
+     * rejected rather than silently clamped. */
+    uint8_t header[YKV_WAV_HEADER_BYTES];
+    ykv_wav_write_streaming_header(header);
+    uint8_t stream_wav[44U + sizeof(source)];
+    memcpy(stream_wav, header, 44U);
+    memcpy(stream_wav + 44U, wav + 44U, sizeof(source));
+    output.bytes = pcm;
+    output.used = 0U;
+    output.capacity = sizeof(pcm);
+    samples = 0U;
+    CHECK(ykv_wav_stream_init_unknown_gain(&stream, spike, sizeof(spike), 200U));
+    CHECK(ykv_wav_stream_feed(&stream, stream_wav, sizeof(stream_wav), sink,
+                              &output));
+    CHECK(ykv_wav_stream_finish(&stream, sink, &output, &samples));
+    CHECK(samples == 12U && output.used == 96U);
+    CHECK((int16_t)((uint16_t)pcm[2] | ((uint16_t)pcm[3] << 8)) == 2000);
+    CHECK(!ykv_wav_stream_init_gain(&stream, (uint32_t)sizeof(wav), spike,
+                                    sizeof(spike), 49U));
+    CHECK(!ykv_wav_stream_init_gain(&stream, (uint32_t)sizeof(wav), spike,
+                                    sizeof(spike), 401U));
+    CHECK(!ykv_wav_stream_init_unknown_gain(&stream, spike, sizeof(spike), 0U));
+    CHECK(output.used == 96U);
+}
+
 static void test_wake_tone_render(void)
 {
     /* The wake cue is a fixed 120 ms flash-resident 48 kHz mono S16 chime,
@@ -1227,6 +1303,7 @@ int main(void)
     test_wav_general_rate();
     test_wav_stream_chunked();
     test_wav_stream_unknown_size();
+    test_wav_stream_playback_gain();
     test_json();
     test_stream_request_writer();
     test_tts_and_multipart();

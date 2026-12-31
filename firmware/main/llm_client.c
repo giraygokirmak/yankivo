@@ -1697,13 +1697,18 @@ static esp_err_t direct_stream_write(void *opaque, const uint8_t *data,
 }
 
 esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
+                           uint16_t playback_gain_percent,
                            esp_err_t (*start_playback)(void *ctx),
                            esp_err_t (*write_playback)(void *ctx, const uint8_t *data,
                                                        size_t length),
                            esp_err_t (*finish_playback)(void *ctx), void *ctx)
 {
     if (config == NULL || answer == NULL || start_playback == NULL ||
-        write_playback == NULL || finish_playback == NULL) return ESP_ERR_INVALID_ARG;
+        write_playback == NULL || finish_playback == NULL ||
+        playback_gain_percent < YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT ||
+        playback_gain_percent > YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT) {
+        return ESP_ERR_INVALID_ARG;
+    }
     uint8_t *decode = (uint8_t *)malloc(YKV_TTS_DECODE_BUFFER_BYTES);
     ykv_llm_test_config_t *stream_config =
         (ykv_llm_test_config_t *)calloc(1U, sizeof(*stream_config));
@@ -1736,8 +1741,9 @@ esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
     direct.playback.write = write_playback;
     direct.playback.context = ctx;
     direct.playback.result = ESP_OK;
-    direct.stream_ok = ykv_wav_stream_init_unknown(
-        &direct.stream, decode, YKV_TTS_DECODE_BUFFER_BYTES);
+    direct.stream_ok = ykv_wav_stream_init_unknown_gain(
+        &direct.stream, decode, YKV_TTS_DECODE_BUFFER_BYTES,
+        playback_gain_percent);
     esp_err_t result = ESP_OK;
     if (!direct.stream_ok) {
         result = ESP_FAIL;

@@ -98,6 +98,8 @@ typedef struct {
     size_t system_prompt_length;
     uint16_t timeout_s;
     uint16_t silence_ms;
+    /* Voice HAT decode/playback gain in percent (ttstest panel setting). */
+    uint16_t playback_gain_percent;
     size_t header_count;
     ykv_llm_test_header_t headers[YKV_LLM_TEST_MAX_HEADERS];
     size_t extra_count;

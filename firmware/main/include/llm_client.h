@@ -29,7 +29,10 @@ esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
 esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
                          const char *system_prompt, const char *text,
                          char *answer, size_t answer_size);
+/* Local Voice HAT playback gain (percent, 100 = unity) is applied while the
+ * streamed WAV is decoded into 48 kHz stereo 32-bit I2S frames. */
 esp_err_t ykv_direct_speak(const ykv_app_config_t *config, const char *answer,
+                           uint16_t playback_gain_percent,
                            esp_err_t (*start_playback)(void *ctx),
                            esp_err_t (*write_playback)(void *ctx, const uint8_t *data,
                                                        size_t length),
