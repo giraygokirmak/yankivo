@@ -336,6 +336,71 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
     return result;
 }
 
+esp_err_t audio_product_capture_pcm_2slot(uint8_t *destination, size_t *length,
+                                          size_t capacity, unsigned duration_ms,
+                                          volatile const bool *stop,
+                                          audio_product_block2_fn callback,
+                                          void *ctx)
+{
+    (void)destination;
+    (void)capacity;
+    if (length != NULL) *length = 0U;
+    if (s_tone_worker_shutdown_failed || !s_ready || length == NULL ||
+        duration_ms == 0U || duration_ms > 3600000U || callback == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t result = channels_disable(false);
+    if (result == ESP_OK) result = request_amplifier(false, false);
+    if (result == ESP_OK) result = preload_all_silence();
+    if (result == ESP_OK) result = i2s_channel_enable(s_tx);
+    if (result == ESP_OK) { s_tx_enabled = true; result = i2s_channel_enable(s_rx); }
+    if (result == ESP_OK) s_rx_enabled = true;
+    const uint32_t overflow_start = s_rx_dma_overflow_count;
+    for (unsigned discard = 0; discard < AUDIO_STARTUP_DISCARD_BLOCKS && result == ESP_OK; ++discard) {
+        result = read_long_block(s_rx_discard);
+    }
+    audio_dsp_converter_t conv0;
+    audio_dsp_converter_t conv1;
+    audio_dsp_converter_init(&conv0);
+    audio_dsp_converter_init(&conv1);
+    unsigned max_dsp_us = 0U;
+    const unsigned total_blocks = duration_ms / 10U;
+    for (unsigned block = 0; block < total_blocks && result == ESP_OK; ++block) {
+        if (stop != NULL && *stop) break;
+        result = read_long_block(s_rx_discard);
+        if (result != ESP_OK) break;
+        int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES];
+        int16_t mic1[AUDIO_PRODUCT_BLOCK_SAMPLES];
+        const int32_t *source = (const int32_t *)s_rx_discard;
+        const int64_t dsp_started_us = esp_timer_get_time();
+        const size_t produced0 = audio_dsp_convert_slot_s32(
+            &conv0, source, 2U, 0U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic0);
+        const size_t produced1 = audio_dsp_convert_slot_s32(
+            &conv1, source, 2U, 1U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic1);
+        const int64_t dsp_elapsed_us = esp_timer_get_time() - dsp_started_us;
+        const unsigned dsp_us = dsp_elapsed_us <= 0 ? 0U :
+            ((uint64_t)dsp_elapsed_us > UINT32_MAX ? UINT32_MAX :
+             (unsigned)dsp_elapsed_us);
+        if (dsp_us > max_dsp_us) max_dsp_us = dsp_us;
+        if (produced0 != AUDIO_PRODUCT_BLOCK_SAMPLES ||
+            produced1 != AUDIO_PRODUCT_BLOCK_SAMPLES) {
+            result = ESP_ERR_INVALID_SIZE;
+            break;
+        }
+        if (!callback(mic0, mic1, AUDIO_PRODUCT_BLOCK_SAMPLES, ctx)) break;
+    }
+    const esp_err_t disable_result = channels_disable(false);
+    if (result == ESP_OK) result = disable_result;
+    if (result == ESP_OK && s_rx_dma_overflow_count != overflow_start) result = ESP_ERR_INVALID_STATE;
+    uart_bridge_logf("CAP-SES2: max_us=%u stack=%u ovf=%u",
+                     (unsigned)max_dsp_us,
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                     (unsigned)(s_rx_dma_overflow_count - overflow_start));
+    xSemaphoreGive(s_lock);
+    return result;
+}
+
 static esp_err_t product_start_rx_drainer(void)
 {
     if (s_product_playing) return ESP_ERR_INVALID_STATE;

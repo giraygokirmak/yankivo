@@ -34,6 +34,9 @@ extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
 #define WAKE_MODEL_DATA_BYTES 757312U
 #define WAKE_MODEL_RATE_HZ 16000
 #define WAKE_MAX_CHUNK_SAMPLES 1024U
+/* DET_MODE_2CH_90 expects planar two-channel input: chunk_samples of mic0
+ * followed by chunk_samples of mic1. */
+#define WAKE_DET_MODE DET_MODE_2CH_90
 #define WAKE_CAPTURE_DURATION_MS 3600000U
 #define WAKE_RETRY_DELAY_MS 500U
 #define WAKE_IDLE_POLL_MS 50U
@@ -65,8 +68,9 @@ _Static_assert(AUDIO_PRODUCT_BLOCK_SAMPLES > 0U, "Wake needs 10 ms PCM blocks");
 
 typedef struct {
     model_iface_data_t *model;
-    int16_t chunk[WAKE_MAX_CHUNK_SAMPLES];
+    int16_t chunk[WAKE_MAX_CHUNK_SAMPLES * 2];
     int chunk_samples;
+    int channel_count;
     int filled;
     bool detected;
 } wake_context_t;
@@ -195,7 +199,7 @@ static model_iface_data_t *wake_create_model(wake_context_t *context,
         *error_out = ESP_ERR_NO_MEM;
         return NULL;
     }
-    model_iface_data_t *model = s_iface->create(WAKE_MODEL_NAME, DET_MODE_90);
+    model_iface_data_t *model = s_iface->create(WAKE_MODEL_NAME, WAKE_DET_MODE);
     const size_t free_after = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     const size_t largest_after = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     uart_bridge_logf("WakeNet model create heap after: free=%lu largest=%lu model=%s",
@@ -224,7 +228,8 @@ static model_iface_data_t *wake_create_model(wake_context_t *context,
     const int rate = s_iface->get_samp_rate(model);
     const int words = s_iface->get_word_num(model);
     const char *word = words > 0 ? s_iface->get_word_name(model, 1) : NULL;
-    if (channels != 1 || chunk <= 0 || (unsigned)chunk > WAKE_MAX_CHUNK_SAMPLES ||
+    if ((channels != 1 && channels != 2) || chunk <= 0 ||
+        (unsigned)chunk > WAKE_MAX_CHUNK_SAMPLES ||
         rate != WAKE_MODEL_RATE_HZ || words != 1 || word == NULL ||
         strcmp(word, WAKE_MODEL_WORD_NAME) != 0) {
         uart_bridge_logf("WakeNet model metadata rejected: chunk=%d channels=%d rate=%d "
@@ -239,9 +244,10 @@ static model_iface_data_t *wake_create_model(wake_context_t *context,
         return NULL;
     }
     context->chunk_samples = chunk;
-    uart_bridge_logf("WakeNet Alexa direct model ready; runtime chunk=%d samples mono "
-                     "rate=%d; heap free=%lu largest=%lu",
-                     chunk, rate,
+    context->channel_count = channels;
+    uart_bridge_logf("WakeNet Alexa direct model ready; runtime chunk=%d samples "
+                     "channels=%d det_mode=%d rate=%d; heap free=%lu largest=%lu",
+                     chunk, channels, (int)WAKE_DET_MODE, rate,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     return model;
@@ -281,8 +287,16 @@ static bool wake_capture_block(const int16_t *samples, void *opaque)
         return false;
     }
     const size_t count = AUDIO_PRODUCT_BLOCK_SAMPLES;
+    const int channels = context->channel_count > 0 ? context->channel_count : 1;
     for (unsigned i = 0U; i < (unsigned)count; ++i) {
-        context->chunk[context->filled++] = samples[i];
+        if (channels == 2) {
+            /* Planar layout: mic0 block then mic1 block, each chunk_samples. */
+            context->chunk[context->filled] = samples[i];
+            context->chunk[context->chunk_samples + context->filled] = 0;
+        } else {
+            context->chunk[context->filled] = samples[i];
+        }
+        context->filled++;
         if (context->filled != context->chunk_samples) continue;
         /* The selected WakeNet model consumes its own chunk size (for
          * example 512 samples = 32 ms at 16 kHz), while the Voice HAT
@@ -292,6 +306,45 @@ static bool wake_capture_block(const int16_t *samples, void *opaque)
         const wakenet_state_t state = s_iface->detect(context->model, context->chunk);
         context->filled = 0;
         if (state == WAKENET_DETECTED || (int)state > 0) {
+            context->detected = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Two-channel direct capture: slot 0 to planar channel 0, slot 1 to planar
+ * channel 1. DET_MODE_2CH_90 lets WakeNet10 pick the better microphone per
+ * frame, recovering much of the two-mic gain without the AFE CPU cost. */
+static bool wake_capture_block2(const int16_t *mic0, const int16_t *mic1,
+                                size_t count, void *opaque)
+{
+    wake_context_t *context = (wake_context_t *)opaque;
+    if (context->model == NULL || s_blocked || !wake_ready()) {
+        if (!s_blocked && context->model != NULL) {
+            uart_bridge_logf("WAKE-CB stop: enabled=%u blocked=%u turn=%u sta=%u "
+                             "time=%u allowed=%u",
+                             wake_enabled() ? 1U : 0U, s_blocked ? 1U : 0U,
+                             turn_is_busy() ? 1U : 0U,
+                             wifi_mgmt_sta_connected() ? 1U : 0U,
+                             wifi_mgmt_time_synchronized() ? 1U : 0U,
+                             portal_wake_allowed() ? 1U : 0U);
+        }
+        return false;
+    }
+    if (count > AUDIO_PRODUCT_BLOCK_SAMPLES) count = AUDIO_PRODUCT_BLOCK_SAMPLES;
+    for (unsigned i = 0U; i < (unsigned)count; ++i) {
+        context->chunk[context->filled] = mic0[i];
+        context->chunk[context->chunk_samples + context->filled] = mic1[i];
+        context->filled++;
+        if (context->filled != context->chunk_samples) continue;
+        const wakenet_state_t state = s_iface->detect(context->model, context->chunk);
+        context->filled = 0;
+        if (state == WAKENET_DETECTED || (int)state > 0) {
+            const int triggered = s_iface->get_triggered_channel != NULL
+                ? s_iface->get_triggered_channel(context->model) : -1;
+            uart_bridge_logf("WakeNet detected: state=%d triggered_channel=%d channels=%d",
+                             (int)state, triggered, context->channel_count);
             context->detected = true;
             return false;
         }
@@ -336,12 +389,19 @@ static void wake_task(void *argument)
             context->filled = 0;
             if (wake_ready()) {
                 size_t discarded = 0U;
-                /* Direct slot-0 microphone capture (FIR + 3:1 decimation) for
-                 * low-latency WakeNet10 detection. */
-                const esp_err_t result = audio_product_capture_pcm(
-                    (uint8_t *)context->chunk, &discarded, sizeof(context->chunk),
-                    WAKE_CAPTURE_DURATION_MS, 0U, NULL, wake_capture_block, NULL,
-                    context);
+                esp_err_t result;
+                if (context->channel_count == 2) {
+                    /* Both microphone slots, planar two-channel WakeNet10. */
+                    result = audio_product_capture_pcm_2slot(
+                        (uint8_t *)context->chunk, &discarded, sizeof(context->chunk),
+                        WAKE_CAPTURE_DURATION_MS, NULL, wake_capture_block2, context);
+                } else {
+                    /* Fallback: direct slot-0 microphone capture. */
+                    result = audio_product_capture_pcm(
+                        (uint8_t *)context->chunk, &discarded, sizeof(context->chunk),
+                        WAKE_CAPTURE_DURATION_MS, 0U, NULL, wake_capture_block, NULL,
+                        context);
+                }
                 if (context->detected && result != ESP_OK) {
                     uart_bridge_logf("WakeNet detection capture ended with error=%ld",
                                      (long)result);

@@ -89,6 +89,9 @@ esp_err_t audio_init(void);
  * optional raw-I2S observer. Amp is never enabled during capture. */
 /* Returning false ends capture cleanly; use this for wake-word detection. */
 typedef bool (*audio_product_block_fn)(const int16_t *samples160, void *ctx);
+/* Two microphones (slot 0 and slot 1) decimated to 16 kHz, 160 samples each. */
+typedef bool (*audio_product_block2_fn)(const int16_t *mic0, const int16_t *mic1,
+                                        size_t count, void *ctx);
 
 /* AFE capture path: feeds MMNR (mic0, mic1, unused, playback reference) through
  * AEC + SE(BSS) + VADNet + WebRTC AGC, then NSNet2, and delivers enhanced
@@ -114,6 +117,14 @@ esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     audio_product_block_fn callback,
                                     void (*raw_block)(const uint8_t *, size_t, void *),
                                     void *ctx);
+
+/* Both Voice HAT microphone slots (0 and 1) decimated to 16 kHz and delivered
+ * as 10 ms blocks for two-channel WakeNet detection. */
+esp_err_t audio_product_capture_pcm_2slot(uint8_t *destination, size_t *length,
+                                          size_t capacity, unsigned duration_ms,
+                                          volatile const bool *stop,
+                                          audio_product_block2_fn callback,
+                                          void *ctx);
 esp_err_t audio_playback_start(void);
 esp_err_t audio_playback_write(const uint8_t *data, size_t length);
 esp_err_t audio_playback_finish(void);
