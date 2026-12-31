@@ -1541,11 +1541,23 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
 ## 2026-12-31 Two-microphone Voice HAT AFE front end (AEC, BSS/SE, VADNet, AGC, NSNet2)
 
 - **Pipeline:** `audio_product_capture_afe_pcm()` feeds ESP-SR AFE `MMNR` at 16 kHz
-  (`mic0=slot 0`, `mic1=slot 1`, `N=0`, `R=playback reference`). AFE config enables
-  AEC (`AEC_MODE_SR_HIGH_PERF`), SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC. The vendor
-  `afe_config_check()` clears `ns_init` when the two-mic SE path is active, so `nsnet2` runs as
-  an explicit external NS stage on the AFE enhanced mono output before STT and external
-  WakeNet10. The wake listener and STT recorder each own a per-session AFE + NSNet2 instance.
+  (`mic0=slot 0`, `mic1=slot 1`, `N=0`, `R=playback reference`). AFE config uses low-cost AEC
+  (`AEC_MODE_SR_LOW_COST`) and low-cost AFE mode (`AFE_MODE_LOW_COST`), with SE/BSS, VADNet
+  (`vadnet1_medium`) and WebRTC AGC still enabled. The vendor `afe_config_check()` clears
+  `ns_init` when the two-mic SE path is active, so `nsnet2` runs as an explicit external NS
+  stage on the AFE enhanced mono output before STT and external WakeNet10. The wake listener
+  and STT recorder each own a per-session AFE + NSNet2 instance.
+- **Decoupling and scheduling:** the capture loop only converts 10 ms I2S blocks and pushes
+  MMNR frames into a 2 s PSRAM input ring; a dedicated `afe_work` task (PSRAM stack) feeds AFE
+  and runs NSNet2. On N16R8 `afe_work` shares core 1 (priority 4) with the AFE internal task;
+  it yields one tick per feed chunk so the 5 s task watchdog is not starved. I2S capture runs
+  at priority 9 (STT on core 0, wake on core 0), the STT uploader at priority 7 so the 40 KiB
+  STT ring is drained. On capture end I2S RX is disabled before AFE drain and an RX overflow is
+  logged (`rx_overflow_delta`) instead of failing the capture as `audio_unavailable`.
+  `AFE-CAP` reports `feed_max_us/feed_avg_us` and `ns_max_us/ns_avg_us` telemetry.
+- **Playback reference:** `audio_ref_push_playback()` uses a lightweight 3:1 decimation of the
+  TX S32 stream instead of the capture FIR, so the real-time playback pacer keeps its CPU
+  budget and AEC still receives a 16 kHz reference.
 - **Models:** `sdkconfig.defaults` adds `CONFIG_SR_NSN_NSNET2=y` and
   `CONFIG_SR_VADN_VADNET1_MEDIUM=y`; `srmodels.bin` packs `nsnet2`, `vadnet1_medium` and
   `wn10_alexa`; `wake_init()` validates all three names before listening.
@@ -1555,14 +1567,19 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   capture-only sessions it resets to silence. Enabling barge-in later only needs policy/feed
   scheduling changes, not a new input format.
 - **Device evidence (COM9, app-only flash, NVS preserved):** boot log confirms the AFE config
-  (`aec=1/1 se=1 ns=0/none vad=1/vadnet1_medium agc=1/0 type=0 mode=1 pcm=4 mic=2 ref=1`),
+  (`aec=1/0 se=1 ns=0/none vad=1/vadnet1_medium agc=1/0 type=0 mode=0 pcm=4 mic=2 ref=1`),
   NSNet2 model ready (`chunk=512 rate=16000`), AFE session ready (`feed_chunk=1024
-  fetch_chunk=512 channels=4`), and a 5.19 s STT capture completed with `AFE-CAP: emitted=519
-  vad_speech=298 fed=83968 fetched=83456`; portal status reported `state=capturing`,
-  `speech=true`, `dropped=0`. The configured STT provider at `192.168.2.10:2101` was not
-  reachable during this run, so upstream transcription was not re-verified.
+  fetch_chunk=512 channels=4`). A 6.0 s silent-room STT capture completed with
+  `AFE-CAP: emitted=600 vad_speech=0 fed=96256 fetched=96256 feed_max_us=39334
+  feed_avg_us=32067 ns_max_us=13705 ns_avg_us=12266 ns_calls=188 dropped_in=0`,
+  `STT-REC: captured=192000 ... dropped=0`, and provider HTTP 200 (`pcm=192000`). The provider
+  `192.168.2.10:2101` was reachable (HTTP 200 `/v1/models`). Earlier high-perf/high-priority
+  builds measured `rx_overflow_delta=393` and `feed_max_us=46497 ns_max_us=12765`; the current
+  build has `dropped_in=0` and zero RX overflow. A TTS play-request test (`102444` bytes)
+  logged `TTS-PLAY: ms=2883 dma_ovf=76 dma_active=0 result=0`; `dma_active=0` shows no
+  active-write TX underrun, while `dma_ovf` includes idle queue evictions.
 - **Host evidence:** full host suite 13/13 PASS (`-Wall -Wextra -Wpedantic -Werror`). Firmware
   build adds ~0.93 MiB of PSRAM heap usage during AFE session creation; app image is
-  `2,947,248` B (64% OTA-slot free). Wake/model validation and AFE metadata/log paths were
-  exercised on device; acoustic microphone slot/far-field quality and live Alexa wake with the
-  new AFE still require a human voice test.
+  `2,940,864` B (64% OTA-slot free). Wake/model validation and AFE metadata/log paths were
+  exercised on device; acoustic microphone slot/far-field quality, live Alexa wake and the
+  spoken "Naber" transcription with the new AFE still require a human voice test.

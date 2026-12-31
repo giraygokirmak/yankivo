@@ -124,11 +124,19 @@ Configuration rules:
   30 s) with no HTML min/max attributes or loader clamping. Panel timeouts and schema-4
   `stt.timeout_s`/`llm.timeout_s`/`tts.timeout_s` share this contract.
 - Two-microphone front end: Voice HAT capture uses ESP-SR AFE `MMNR` (mic0=slot 0, mic1=slot 1,
-  unused, playback reference) with AEC, SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC; NSNet2
-  (`nsnet2`) runs as the external noise-suppression stage on the enhanced mono output because the
-  vendor two-mic SE path cannot enable internal NS simultaneously. WakeNet10 `wn10_alexa` consumes
-  the denoised output. Barge-in remains disabled; the playback-reference ring is wired for future
-  barge-in. `sdkconfig.defaults` selects `CONFIG_SR_NSN_NSNET2=y` and
+  unused, playback reference) with low-cost AEC (`AEC_MODE_SR_LOW_COST`), low-cost AFE mode
+  (`AFE_MODE_LOW_COST`), SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC; NSNet2 (`nsnet2`) runs
+  as the external noise-suppression stage on the enhanced mono output because the vendor two-mic
+  SE path cannot enable internal NS simultaneously. The capture task only converts 10 ms I2S
+  blocks into a 2 s PSRAM MMNR ring; a dedicated `afe_work` task (priority 4, core 1, PSRAM stack)
+  runs AFE feed/fetch and NSNet2 and yields one tick per 64 ms chunk so the task watchdog is not
+  starved. STT capture runs on core 0 at priority 9, wake at priority 10, and the STT uploader at
+  priority 7 so the 40 KiB STT ring is always drained. On capture end I2S RX is disabled before
+  AFE drain; an RX overflow is reported as `rx_overflow_delta` without failing the capture.
+  `AFE-CAP` logs feed/NS max and average durations. The playback reference uses a lightweight
+  3:1 decimation instead of the capture FIR so TTS pacing keeps its CPU budget. WakeNet10
+  `wn10_alexa` consumes the denoised output. Barge-in remains disabled; the playback-reference
+  ring is wired for future barge-in. `sdkconfig.defaults` selects `CONFIG_SR_NSN_NSNET2=y` and
   `CONFIG_SR_VADN_VADNET1_MEDIUM=y` alongside `CONFIG_SR_WN_WN10_ALEXA=y`, and `wake_init()`
   requires all three models in `srmodels.bin`.
 - The TTS test record also stores `playback_gain_percent` (integer 50-400, default 100;

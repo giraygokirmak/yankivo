@@ -7,7 +7,12 @@
 #include "esp_log.h"
 #include "esp_nsn_iface.h"
 #include "esp_nsn_models.h"
+#include "esp_timer.h"
 #include "uart_bridge.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +23,15 @@
 #define AFE_BLOCK_SAMPLES 160U
 #define AFE_MAX_FEED_CHUNK 1024
 #define AFE_MAX_FETCH_CHUNK 1024
+/* Input decoupling ring: 2 seconds of 16 kHz MMNR frames in PSRAM. The
+ * capture task only reads I2S and pushes here; a separate AFE worker feeds
+ * the AFE and runs NSNet2 so a slow AFE/NS block never overflows RX DMA. */
+#define AFE_RING_FRAMES (YKV_AFE_SAMPLE_RATE * 2U)
+#define AFE_WORKER_STACK 16384U
+/* Below the STT uploader (7) and capture task (9) so the 40 KiB STT ring is
+ * always drained and I2S is always read; the 2 s input ring absorbs worker
+ * scheduling delay. Must stay above the idle task (0). */
+#define AFE_WORKER_PRIORITY 4
 
 /* The prebuilt 2-mic AFE creates its processing task with an internal stack.
  * Keep the feed/fetch state in PSRAM where possible and never copy audio into
@@ -43,9 +57,34 @@ struct ykv_afe_session {
     unsigned fetched_samples;
     unsigned emitted_blocks;
     unsigned vad_speech_blocks;
+    unsigned feed_max_us;
+    unsigned feed_total_us;
+    unsigned feed_calls;
+    unsigned fetch_max_us;
+    unsigned ns_max_us;
+    unsigned ns_total_us;
+    unsigned ns_calls;
+    /* Input decoupling ring (4 interleaved channels, same MMNR order). */
+    int16_t *ring;
+    size_t ring_head;
+    size_t ring_tail;
+    size_t ring_used;
+    SemaphoreHandle_t ring_lock;
+    SemaphoreHandle_t worker_done;
+    TaskHandle_t worker;
+    ykv_afe_block_fn worker_callback;
+    void *worker_ctx;
+    volatile bool worker_stop;
+    volatile bool worker_stopped;
+    volatile bool worker_running;
+    unsigned dropped_input_frames;
 };
 
 static srmodel_list_t *s_models;
+
+static void afe_worker_task(void *argument);
+static void ykv_afe_session_flush(ykv_afe_session_t *session,
+                                  ykv_afe_block_fn callback, void *ctx);
 
 static void *afe_calloc_prefer_internal(size_t count, size_t size)
 {
@@ -104,7 +143,11 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
      * clears ns_init when se_init is set), so NSNet2 runs on the AFE output
      * before STT/WakeNet; the AFE's own NS remains disabled and is logged. */
     config->aec_init = true;
-    config->aec_mode = AEC_MODE_SR_HIGH_PERF;
+    /* High-perf AEC + high-perf two-mic BSS + NSNet2 exceeds the ESP32-S3
+     * real-time budget for one 64 ms feed (measured feed_max ~46 ms plus
+     * NSNet2 ~12 ms per 32 ms frame), starving I2S and TTS. Low-cost AEC and
+     * AFE modes keep AEC/SE/VADNet/AGC but fit the budget. */
+    config->aec_mode = AEC_MODE_SR_LOW_COST;
     config->aec_filter_length = 4;
     config->aec_nlp_level = AEC_NLP_LEVEL_AGGR;
     config->se_init = true;
@@ -126,7 +169,7 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
     config->agc_compression_gain_db = 9;
     config->agc_target_level_dbfs = 3;
     config->afe_type = AFE_TYPE_SR;
-    config->afe_mode = AFE_MODE_HIGH_PERF;
+    config->afe_mode = AFE_MODE_LOW_COST;
     config->afe_perferred_core = 1;
     config->afe_perferred_priority = 5;
     config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
@@ -172,6 +215,10 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
     }
     afe_config_free(config);
 
+    /* The non-blocking fetch path intentionally queries the AFE ring before
+     * a fetch frame is ready; suppress the vendor empty-ring warning rather
+     * than flooding the serial log every 64 ms feed. */
+    esp_log_level_set("AFE", ESP_LOG_ERROR);
     ykv_afe_session_t *session =
         (ykv_afe_session_t *)heap_caps_calloc(1, sizeof(*session),
                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -200,7 +247,15 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
     if (session->feed == NULL) {
         session->feed = (int16_t *)afe_calloc_prefer_internal(1, feed_bytes);
     }
-    if (session->feed == NULL) {
+    session->ring = (int16_t *)heap_caps_calloc(
+        AFE_RING_FRAMES * YKV_AFE_INPUT_CHANNELS, sizeof(int16_t),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    session->ring_lock = xSemaphoreCreateMutex();
+    session->worker_done = xSemaphoreCreateBinary();
+    session->worker_callback = NULL;
+    session->worker_ctx = NULL;
+    if (session->feed == NULL || session->ring == NULL ||
+        session->ring_lock == NULL || session->worker_done == NULL) {
         ykv_afe_session_close(session);
         if (error != NULL) *error = "afe_buffers";
         return ESP_ERR_NO_MEM;
@@ -261,6 +316,30 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
         afe_logged_pipeline = true;
         iface->print_pipeline(afe);
     }
+    const size_t internal_free_before_worker =
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t internal_largest_before_worker =
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    /* The AFE internal processing task runs on core 1 (afe_perferred_core).
+     * Keep feed/fetch + NSNet2 on core 1 as well so core 0 (I2S capture, STT
+     * uploader, Wi-Fi/lwIP and idle/TWDT) stays responsive; the 2 s input
+     * ring decouples the capture loop from the worker's ~50 ms per 64 ms
+     * feed+NS workload. */
+    const BaseType_t worker_created = xTaskCreatePinnedToCoreWithCaps(
+        afe_worker_task, "afe_work", AFE_WORKER_STACK, session,
+        AFE_WORKER_PRIORITY, &session->worker, 1,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (worker_created != pdPASS) {
+        uart_bridge_logf("AFE worker create failed: stack=%u internal_free=%lu "
+                         "internal_largest=%lu",
+                         (unsigned)AFE_WORKER_STACK,
+                         (unsigned long)internal_free_before_worker,
+                         (unsigned long)internal_largest_before_worker);
+        session->worker = NULL;
+        ykv_afe_session_close(session);
+        if (error != NULL) *error = "afe_worker";
+        return ESP_ERR_NO_MEM;
+    }
     uart_bridge_logf("AFE session ready: feed_chunk=%d fetch_chunk=%d channels=%d "
                      "heap_before free=%lu largest=%lu heap_after free=%lu largest=%lu",
                      feed_chunk, fetch_chunk, feed_channels,
@@ -275,6 +354,11 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
 void ykv_afe_session_close(ykv_afe_session_t *session)
 {
     if (session == NULL) return;
+    if (session->worker != NULL && !session->worker_stopped &&
+        session->worker_done != NULL) {
+        session->worker_stop = true;
+        (void)xSemaphoreTake(session->worker_done, pdMS_TO_TICKS(3000));
+    }
     if (session->ns != NULL && session->ns_iface != NULL &&
         session->ns_iface->destroy != NULL) {
         session->ns_iface->destroy(session->ns);
@@ -283,7 +367,10 @@ void ykv_afe_session_close(ykv_afe_session_t *session)
         session->iface->destroy != NULL) {
         session->iface->destroy(session->afe);
     }
+    if (session->ring_lock != NULL) vSemaphoreDelete(session->ring_lock);
+    if (session->worker_done != NULL) vSemaphoreDelete(session->worker_done);
     free(session->feed);
+    free(session->ring);
     free(session->ns_in);
     free(session->ns_out);
     free(session->pending);
@@ -310,8 +397,16 @@ static bool afe_process_ns_frame(ykv_afe_session_t *session,
                                  const ykv_afe_frame_info_t *info,
                                  ykv_afe_block_fn callback, void *ctx)
 {
+    const int64_t ns_started = esp_timer_get_time();
     session->ns_iface->process(session->ns, (int16_t *)frame,
                                session->ns_out);
+    const int64_t ns_done = esp_timer_get_time();
+    if (ns_done >= ns_started) {
+        const unsigned elapsed = (unsigned)(ns_done - ns_started);
+        if (elapsed > session->ns_max_us) session->ns_max_us = elapsed;
+        session->ns_total_us += elapsed;
+    }
+    session->ns_calls++;
     const int ns_chunk = session->ns_iface->get_samp_chunksize(session->ns);
     if (session->pending_length + (size_t)ns_chunk > session->pending_capacity) {
         return false;
@@ -345,9 +440,7 @@ static bool afe_consume_fetch(ykv_afe_session_t *session,
                               afe_fetch_result_t *result,
                               ykv_afe_block_fn callback, void *ctx);
 
-/* Fetch exactly the frames implied by the samples already fed. Waiting on the
- * AFE semaphore avoids the vendor "Ringbuffer of AFE is empty" warning that a
- * polling fetch_with_delay(0) emits after every feed. */
+/* Fetch exactly the frames implied by the samples already fed. */
 static bool afe_pump_fetch(ykv_afe_session_t *session,
                            ykv_afe_block_fn callback, void *ctx,
                            TickType_t wait_ticks)
@@ -365,6 +458,99 @@ static bool afe_pump_fetch(ykv_afe_session_t *session,
     return true;
 }
 
+/* Feed one accumulated MMNR chunk to AFE and drain ready output. Runs on the
+ * AFE worker task, never on the I2S capture task. */
+static bool afe_feed_chunk_from_ring(ykv_afe_session_t *session,
+                                     ykv_afe_block_fn callback, void *ctx)
+{
+    session->fed_frames += (unsigned)session->feed_chunk;
+    const int64_t feed_started = esp_timer_get_time();
+    const int fed = session->iface->feed(session->afe, session->feed);
+    const int64_t feed_done = esp_timer_get_time();
+    if (fed < 0) return false;
+    if (feed_done >= feed_started) {
+        const unsigned elapsed = (unsigned)(feed_done - feed_started);
+        if (elapsed > session->feed_max_us) session->feed_max_us = elapsed;
+        session->feed_total_us += elapsed;
+    }
+    session->feed_calls++;
+    return afe_pump_fetch(session, callback, ctx, pdMS_TO_TICKS(20));
+}
+
+static void afe_worker_task(void *argument)
+{
+    ykv_afe_session_t *session = (ykv_afe_session_t *)argument;
+    session->worker_running = true;
+    for (;;) {
+        const int room = session->feed_chunk - session->feed_fill;
+        size_t take = 0U;
+        (void)xSemaphoreTake(session->ring_lock, portMAX_DELAY);
+        const size_t available = session->ring_used;
+        take = available < (size_t)room ? available : (size_t)room;
+        for (size_t i = 0U; i < take; ++i) {
+            const int16_t *src = session->ring +
+                session->ring_tail * YKV_AFE_INPUT_CHANNELS;
+            int16_t *dst = session->feed +
+                ((size_t)session->feed_fill + i) * YKV_AFE_INPUT_CHANNELS;
+            memcpy(dst, src, YKV_AFE_INPUT_CHANNELS * sizeof(int16_t));
+            session->ring_tail =
+                (session->ring_tail + 1U) % AFE_RING_FRAMES;
+        }
+        session->ring_used -= take;
+        (void)xSemaphoreGive(session->ring_lock);
+        if (take == 0U) {
+            if (!session->worker_stop) {
+                vTaskDelay(pdMS_TO_TICKS(1));
+                continue;
+            }
+        } else {
+            session->feed_fill += (int)take;
+            if (session->feed_fill < session->feed_chunk) continue;
+            session->feed_fill = 0;
+            if (!afe_feed_chunk_from_ring(session,
+                                          session->worker_callback,
+                                          session->worker_ctx)) {
+                session->worker_stopped = true;
+                break;
+            }
+            /* Feed + NSNet2 take ~50 ms per 64 ms chunk; yield one tick so
+             * lower-priority tasks (including the idle/task watchdog) are
+             * never starved while the ring holds a backlog. */
+            vTaskDelay(pdMS_TO_TICKS(1));
+            continue;
+        }
+        /* Finalization after capture stopped: pad the last feed chunk, feed
+         * two silent frames so the 512-sample AFE fetch frames complete, then
+         * close the NSNet2 32 ms frame. */
+        if (session->feed_fill > 0) {
+            const int pad = session->feed_chunk - session->feed_fill;
+            memset(session->feed + (size_t)session->feed_fill *
+                   YKV_AFE_INPUT_CHANNELS, 0,
+                   (size_t)pad * YKV_AFE_INPUT_CHANNELS * sizeof(int16_t));
+            session->fed_frames += (unsigned)session->feed_chunk;
+            session->feed_fill = 0;
+            (void)session->iface->feed(session->afe, session->feed);
+            (void)afe_pump_fetch(session, session->worker_callback,
+                                 session->worker_ctx, pdMS_TO_TICKS(100));
+        }
+        for (int n = 0; n < 2; ++n) {
+            memset(session->feed, 0,
+                   (size_t)session->feed_chunk * YKV_AFE_INPUT_CHANNELS *
+                   sizeof(int16_t));
+            (void)session->iface->feed(session->afe, session->feed);
+            session->fed_frames += (unsigned)session->feed_chunk;
+            (void)afe_pump_fetch(session, session->worker_callback,
+                                 session->worker_ctx, pdMS_TO_TICKS(100));
+        }
+        ykv_afe_session_flush(session, session->worker_callback,
+                              session->worker_ctx);
+        break;
+    }
+    session->worker_stopped = true;
+    xSemaphoreGive(session->worker_done);
+    vTaskDeleteWithCaps(NULL);
+}
+
 esp_err_t ykv_afe_session_feed(ykv_afe_session_t *session,
                                const int16_t *mic0, const int16_t *mic1,
                                const int16_t *ref, size_t frames,
@@ -372,39 +558,63 @@ esp_err_t ykv_afe_session_feed(ykv_afe_session_t *session,
                                bool *callback_stopped)
 {
     if (callback_stopped != NULL) *callback_stopped = false;
-    if (session == NULL || session->afe == NULL || session->iface == NULL ||
-        session->ns == NULL || mic0 == NULL || mic1 == NULL || ref == NULL) {
+    if (session == NULL || session->ring == NULL || mic0 == NULL ||
+        mic1 == NULL || ref == NULL) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (session->worker != NULL) {
+        if (session->worker_stopped) {
+            if (callback_stopped != NULL) *callback_stopped = true;
+            return ESP_OK;
+        }
+        if (session->worker_callback == NULL) {
+            session->worker_callback = callback;
+            session->worker_ctx = ctx;
+        }
     }
     size_t at = 0U;
     while (at < frames) {
-        const int room = session->feed_chunk - session->feed_fill;
+        (void)xSemaphoreTake(session->ring_lock, portMAX_DELAY);
+        const size_t free_frames = AFE_RING_FRAMES - session->ring_used;
         size_t take = frames - at;
-        if (take > (size_t)room) take = (size_t)room;
+        if (take > free_frames) take = free_frames;
         for (size_t i = 0U; i < take; ++i) {
-            const size_t dst = (size_t)session->feed_fill + i;
-            int16_t *frame = session->feed + dst * YKV_AFE_INPUT_CHANNELS;
+            int16_t *frame = session->ring +
+                session->ring_head * YKV_AFE_INPUT_CHANNELS;
             frame[0] = mic0[at + i];
             frame[1] = mic1[at + i];
             frame[2] = 0;          /* N: unused channel */
             frame[3] = ref[at + i];/* R: playback reference */
+            session->ring_head =
+                (session->ring_head + 1U) % AFE_RING_FRAMES;
         }
-        session->feed_fill += (int)take;
-        session->fed_frames += (unsigned)take;
+        session->ring_used += take;
+        (void)xSemaphoreGive(session->ring_lock);
+        if (take < frames - at) {
+            session->dropped_input_frames +=
+                (unsigned)(frames - at - take);
+        }
         at += take;
-        if (session->feed_fill < session->feed_chunk) continue;
-        const int fed = session->iface->feed(session->afe, session->feed);
-        session->feed_fill = 0;
-        if (fed < 0) return ESP_FAIL;
-        /* Drain results produced by this feed. Feed chunk=1024 (64 ms) and
-         * fetch=512 (32 ms); waiting up to 20 ms for each expected frame
-         * stays well inside the 64 ms feed interval. */
-        if (!afe_pump_fetch(session, callback, ctx, pdMS_TO_TICKS(20))) {
-            if (callback_stopped != NULL) *callback_stopped = true;
-            return ESP_OK;
+        if (take == 0U) break;
+        if (session->worker == NULL) {
+            /* Synchronous fallback for callers without a worker. */
+            if (session->feed_fill >= session->feed_chunk) {
+                if (!afe_feed_chunk_from_ring(session, callback, ctx)) {
+                    if (callback_stopped != NULL) *callback_stopped = true;
+                    return ESP_OK;
+                }
+            }
         }
     }
+    if (session->worker != NULL && session->worker_stopped) {
+        if (callback_stopped != NULL) *callback_stopped = true;
+    }
     return ESP_OK;
+}
+
+bool ykv_afe_session_stopped(const ykv_afe_session_t *session)
+{
+    return session != NULL && session->worker_stopped;
 }
 
 static bool afe_consume_fetch(ykv_afe_session_t *session,
@@ -440,23 +650,18 @@ static bool afe_consume_fetch(ykv_afe_session_t *session,
     return true;
 }
 
-void ykv_afe_session_drain(ykv_afe_session_t *session,
-                           ykv_afe_block_fn callback, void *ctx,
-                           bool *callback_stopped)
-{
-    if (callback_stopped != NULL) *callback_stopped = false;
-    if (session == NULL || session->afe == NULL || session->iface == NULL ||
-        session->ns == NULL) return;
-    if (!afe_pump_fetch(session, callback, ctx, 0)) {
-        if (callback_stopped != NULL) *callback_stopped = true;
-    }
-}
-
 void ykv_afe_session_finish(ykv_afe_session_t *session,
                             ykv_afe_block_fn callback, void *ctx)
 {
     if (session == NULL || session->afe == NULL || session->iface == NULL ||
         session->ns == NULL) return;
+    if (session->worker != NULL) {
+        if (!session->worker_stopped) {
+            session->worker_stop = true;
+            (void)xSemaphoreTake(session->worker_done, pdMS_TO_TICKS(3000));
+        }
+        return;
+    }
     /* Pad the final feed chunk, then feed a couple of silent AFE chunks so
      * the internal 512-sample fetch frames drain completely. */
     if (session->feed_fill > 0) {
@@ -466,7 +671,7 @@ void ykv_afe_session_finish(ykv_afe_session_t *session,
                (size_t)pad * YKV_AFE_INPUT_CHANNELS * sizeof(int16_t));
         session->iface->feed(session->afe, session->feed);
         session->feed_fill = 0;
-        session->fed_frames += (unsigned)pad;
+        session->fed_frames += (unsigned)session->feed_chunk;
     }
     for (int n = 0; n < 2; ++n) {
         memset(session->feed, 0,
@@ -474,7 +679,7 @@ void ykv_afe_session_finish(ykv_afe_session_t *session,
                sizeof(int16_t));
         session->iface->feed(session->afe, session->feed);
         session->fed_frames += (unsigned)session->feed_chunk;
-        if (!afe_pump_fetch(session, callback, ctx, pdMS_TO_TICKS(20))) {
+        if (!afe_pump_fetch(session, callback, ctx, pdMS_TO_TICKS(100))) {
             goto flush_ns;
         }
     }
@@ -482,8 +687,8 @@ flush_ns:
     ykv_afe_session_flush(session, callback, ctx);
 }
 
-void ykv_afe_session_flush(ykv_afe_session_t *session,
-                           ykv_afe_block_fn callback, void *ctx)
+static void ykv_afe_session_flush(ykv_afe_session_t *session,
+                                  ykv_afe_block_fn callback, void *ctx)
 {
     if (session == NULL || session->ns == NULL || callback == NULL) return;
     const int ns_chunk = session->ns_iface->get_samp_chunksize(session->ns);
@@ -531,4 +736,12 @@ void ykv_afe_session_stats(const ykv_afe_session_t *session,
     stats->vad_speech_blocks = session->vad_speech_blocks;
     stats->feed_chunk = session->feed_chunk;
     stats->fetch_chunk = session->fetch_chunk;
+    stats->feed_max_us = session->feed_max_us;
+    stats->feed_total_us = session->feed_total_us;
+    stats->feed_calls = session->feed_calls;
+    stats->fetch_max_us = session->fetch_max_us;
+    stats->ns_max_us = session->ns_max_us;
+    stats->ns_total_us = session->ns_total_us;
+    stats->ns_calls = session->ns_calls;
+    stats->dropped_input_frames = session->dropped_input_frames;
 }

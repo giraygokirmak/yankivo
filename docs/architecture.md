@@ -74,14 +74,20 @@ equal-weight `/2^32` stereo average. Measurements are software evidence only; se
 [audio measurements](capture-dsp-measurements.md).
 
 The two-mic front end uses ESP-SR AFE `MMNR` (mic0, mic1, unused, playback reference) at 16 kHz with
-AEC (SR high performance), SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC. ESP-SR's two-mic SE path
+low-cost AEC (`AEC_MODE_SR_LOW_COST`, `AFE_MODE_LOW_COST`), SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC. ESP-SR's two-mic SE path
 cannot enable its internal NS at the same time (`afe_config_check()` clears `ns_init` when
 `se_init` is set), so `nsnet2` runs as the external NS stage on the AFE enhanced mono output before
 STT and external WakeNet10. The wake listener and STT recorder create a per-session AFE + NSNet2
 session; no AFE ring or model is shared between sessions. Barge-in remains disabled by product
 policy (`wake_ready()`/`turn_is_busy()` gates), while AEC reference and the MMNR contract are always
 present so barge-in can be enabled without changing the audio front end. The AFE feed/fetch sizes on
-the N16R8 are 1024/512 samples (64/32 ms); NSNet2 is 512 samples (32 ms).
+the N16R8 are 1024/512 samples (64/32 ms); NSNet2 is 512 samples (32 ms). The capture loop only
+converts 10 ms I2S blocks into a 2 s PSRAM MMNR ring; a dedicated `afe_work` task (priority 4,
+core 1, PSRAM stack) feeds AFE and runs NSNet2, yielding a tick per 64 ms chunk. STT capture
+(priority 9, core 0) and wake (priority 10, core 0) outrank Wi-Fi; the STT uploader runs at
+priority 7 so the 40 KiB ring is drained. On completion I2S RX is disabled before AFE drain,
+and an RX overflow is logged (`rx_overflow_delta`) without failing the capture. The playback
+reference is a lightweight 3:1 decimation of the TX stream, not the capture FIR.
 
 The pre-trained ESP-SR WakeNet10 `wn10_alexa` model plus `vadnet1_medium` and `nsnet2` are packed
 into `srmodels.bin` at build time and embedded in the application image (`.rodata`/DROM);

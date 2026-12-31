@@ -211,7 +211,7 @@ esp_err_t turn_init(const ykv_app_config_t *config)
         s_config = NULL;
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreate(task_main, "turn", 8192, NULL, 5, &s_task) != pdPASS) {
+    if (xTaskCreatePinnedToCore(task_main, "turn", 8192, NULL, 9, &s_task, 0) != pdPASS) {
         vQueueDelete(s_queue);
         s_queue = NULL;
         s_pcm = NULL;

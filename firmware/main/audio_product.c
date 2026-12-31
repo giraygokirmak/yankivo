@@ -13,40 +13,42 @@ static int16_t s_ref_ring[AUDIO_REF_RING_SAMPLES];
 static size_t s_ref_head;
 static size_t s_ref_tail;
 static size_t s_ref_used;
-static audio_dsp_converter_t s_ref_converter;
-static bool s_ref_converter_ready;
+static uint32_t s_ref_phase;
+static bool s_ref_ready;
 
 static void audio_ref_reset(void)
 {
     s_ref_head = 0U;
     s_ref_tail = 0U;
     s_ref_used = 0U;
-    audio_dsp_converter_init(&s_ref_converter);
-    s_ref_converter_ready = true;
+    s_ref_phase = 0U;
+    s_ref_ready = true;
 }
 
 static void audio_ref_push_playback(const uint8_t *data, size_t length)
 {
-    if (!s_ref_converter_ready) audio_ref_reset();
+    if (!s_ref_ready) audio_ref_reset();
     if (data == NULL || length < 8U) return;
     const size_t frames = length / 8U;
-    int16_t mono[480];
-    size_t at = 0U;
-    while (at < frames) {
-        size_t take = frames - at;
-        if (take > 480U) take = 480U;
-        const size_t produced = audio_dsp_convert_stereo_s32(
-            &s_ref_converter, (const int32_t *)(data + at * 8U), take, mono);
-        for (size_t i = 0U; i < produced; ++i) {
-            if (s_ref_used == AUDIO_REF_RING_SAMPLES) {
-                s_ref_tail = (s_ref_tail + 1U) % AUDIO_REF_RING_SAMPLES;
-                --s_ref_used;
-            }
-            s_ref_ring[s_ref_head] = mono[i];
-            s_ref_head = (s_ref_head + 1U) % AUDIO_REF_RING_SAMPLES;
-            ++s_ref_used;
+    const int32_t *input = (const int32_t *)data;
+    /* Lightweight 3:1 reference decimation: the playback path must not run
+     * the capture FIR or it steals time from the real-time I2S TX pacer.
+     * The AEC reference only needs a 16 kHz copy of what was sent. */
+    for (size_t i = 0U; i < frames; ++i) {
+        if (++s_ref_phase < 3U) continue;
+        s_ref_phase = 0U;
+        const int32_t left = input[2U * i] >> 16;
+        const int32_t right = input[2U * i + 1U] >> 16;
+        int32_t mixed = (left + right) / 2;
+        if (mixed > 32767) mixed = 32767;
+        if (mixed < -32768) mixed = -32768;
+        if (s_ref_used == AUDIO_REF_RING_SAMPLES) {
+            s_ref_tail = (s_ref_tail + 1U) % AUDIO_REF_RING_SAMPLES;
+            --s_ref_used;
         }
-        at += take;
+        s_ref_ring[s_ref_head] = (int16_t)mixed;
+        s_ref_head = (s_ref_head + 1U) % AUDIO_REF_RING_SAMPLES;
+        ++s_ref_used;
     }
 }
 
@@ -178,10 +180,15 @@ esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
         result = ykv_afe_session_feed(afe, mic0, mic1, ref,
                                       AUDIO_PRODUCT_BLOCK_SAMPLES,
                                       afe_capture_block, &capture, &stopped);
-        if (stopped || capture.stopped) break;
+        if (stopped || capture.stopped || ykv_afe_session_stopped(afe)) break;
     }
-    const bool was_stopped = capture.stopped;
+    const bool was_stopped = capture.stopped || ykv_afe_session_stopped(afe);
     if (result == ESP_OK && !was_stopped && afe != NULL) {
+        /* Stop I2S before the AFE drain: finishing can take ~100 ms and
+         * leaving RX enabled without a reader overflows its 40 ms DMA queue,
+         * which used to surface as a false "audio_unavailable" failure. */
+        const esp_err_t drain_disable = channels_disable(false);
+        if (result == ESP_OK) result = drain_disable;
         /* Push enough zero frames to flush the last partial feed/fetch frame,
          * then close the NSNet2 32 ms frame. This does not extend the session
          * beyond the requested duration. */
@@ -197,12 +204,21 @@ esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
         ykv_afe_stats_t stats;
         ykv_afe_session_stats(afe, &stats);
         uart_bridge_logf("AFE-CAP: emitted=%u vad_speech=%u fed=%u fetched=%u "
-                         "feed_chunk=%d fetch_chunk=%d",
+                         "feed_chunk=%d fetch_chunk=%d feed_max_us=%u feed_avg_us=%u "
+                         "ns_max_us=%u ns_avg_us=%u ns_calls=%u dropped_in=%u",
                          (unsigned)stats.emitted_blocks,
                          (unsigned)stats.vad_speech_blocks,
                          (unsigned)stats.fed_frames,
                          (unsigned)stats.fetched_samples,
-                         stats.feed_chunk, stats.fetch_chunk);
+                         stats.feed_chunk, stats.fetch_chunk,
+                         stats.feed_max_us,
+                         stats.feed_calls != 0U
+                             ? stats.feed_total_us / stats.feed_calls : 0U,
+                         stats.ns_max_us,
+                         stats.ns_calls != 0U
+                             ? stats.ns_total_us / stats.ns_calls : 0U,
+                         stats.ns_calls,
+                         stats.dropped_input_frames);
         if (info != NULL) {
             info->vad_speech_blocks = capture.vad_speech;
             info->emitted_blocks = capture.emitted;
@@ -212,8 +228,12 @@ esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
     }
     const esp_err_t disable_result = channels_disable(false);
     if (result == ESP_OK) result = disable_result;
-    if (result == ESP_OK && s_rx_dma_overflow_count != overflow_start) {
-        result = ESP_ERR_INVALID_STATE;
+    /* AFE feed/fetch plus NSNet2 can occasionally exceed one RX DMA quantum
+     * under Wi-Fi load. Preserve the captured PCM and report the dropped
+     * count instead of failing the whole capture as "audio unavailable". */
+    if (s_rx_dma_overflow_count != overflow_start) {
+        uart_bridge_logf("AFE-CAP: rx_overflow_delta=%u blocks_dropped (kept capture)",
+                         (unsigned)(s_rx_dma_overflow_count - overflow_start));
     }
     *length = written;
     xSemaphoreGive(s_lock);

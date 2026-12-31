@@ -50,16 +50,13 @@ esp_err_t ykv_afe_session_feed(ykv_afe_session_t *session,
                                ykv_afe_block_fn callback, void *ctx,
                                bool *callback_stopped);
 
-/* Drain any completed AFE fetch result without feeding new input. */
-void ykv_afe_session_drain(ykv_afe_session_t *session,
-                           ykv_afe_block_fn callback, void *ctx,
-                           bool *callback_stopped);
-/* Pad and flush the final AFE/NSNet2 frames at capture end. */
+/* True once the AFE worker stopped because the callback returned false. */
+bool ykv_afe_session_stopped(const ykv_afe_session_t *session);
+
+/* Stop accepting input, drain the queued frames and finish AFE/NSNet2. */
 void ykv_afe_session_finish(ykv_afe_session_t *session,
                             ykv_afe_block_fn callback, void *ctx);
-/* Flush the internally buffered NSNet2 32 ms frame at capture end. */
-void ykv_afe_session_flush(ykv_afe_session_t *session,
-                           ykv_afe_block_fn callback, void *ctx);
+
 
 /* Diagnostic counters (valid until session close). */
 typedef struct {
@@ -69,6 +66,14 @@ typedef struct {
     unsigned vad_speech_blocks;
     int feed_chunk;
     int fetch_chunk;
+    unsigned feed_max_us;
+    unsigned feed_total_us;
+    unsigned feed_calls;
+    unsigned fetch_max_us;
+    unsigned ns_max_us;
+    unsigned ns_total_us;
+    unsigned ns_calls;
+    unsigned dropped_input_frames;
 } ykv_afe_stats_t;
 void ykv_afe_session_stats(const ykv_afe_session_t *session,
                            ykv_afe_stats_t *stats);

@@ -43,6 +43,10 @@ extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
 /* AFE creation + NSNet2 + WakeNet10 model handling now runs on this task;
  * keep extra stack headroom for the two prebuilt neural front ends. */
 #define WAKE_TASK_STACK_BYTES 32768U
+/* The wake task runs the I2S capture loop feeding the 2 s AFE ring and needs
+ * to outrank Wi-Fi/lwIP and the STT uploader so a 10 ms RX block is read
+ * before the 40 ms DMA cushion fills. */
+#define WAKE_TASK_PRIORITY 10
 /* Vendor model_create() has unchecked allocations after its outer malloc.
  * Require enough free/internal largest-block headroom before calling it so a
  * transient low-memory state skips listening instead of partially building a
@@ -405,7 +409,8 @@ esp_err_t wake_init(void)
                      (unsigned long)embedded_bytes,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    if (xTaskCreate(wake_task, "wake", WAKE_TASK_STACK_BYTES, NULL, 5, &s_task) != pdPASS) {
+    if (xTaskCreatePinnedToCore(wake_task, "wake", WAKE_TASK_STACK_BYTES,
+                                NULL, WAKE_TASK_PRIORITY, &s_task, 0) != pdPASS) {
         s_iface = NULL;
         s_task = NULL;
         return ESP_ERR_NO_MEM;

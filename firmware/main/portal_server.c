@@ -1615,8 +1615,17 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 /* audio_product_capture_pcm() reuses the audio session's RX block instead of
  * reserving a multi-kilobyte raw block on the capture stack; the network
  * worker runs the HTTP client on its own stack. */
-#define STT_RECORD_TASK_STACK 16384U
+#define STT_RECORD_TASK_STACK 12288U
 #define STT_RECORD_NET_STACK 12288U
+/* Capture now only reads I2S and queues MMNR into the AFE worker ring; it
+ * shares core 0 with the STT uploader and must still outrank Wi-Fi/lwIP so a
+ * 10 ms RX block is drained before the 40 ms DMA queue fills. */
+#define STT_RECORD_TASK_PRIORITY 9
+/* Uploader must outrank the AFE worker (4, core 1) and the AFE internal task
+ * (5, core 1) so it drains the STT ring; at priority 4 it was starved and the
+ * 40 KiB ring dropped ~390 of 600 blocks. It blocks on socket I/O anyway. */
+#define STT_RECORD_NET_PRIORITY 7
+#define STT_RECORD_TASK_CORE 0
 
 typedef enum {
     STT_START_INITIAL = 0,
@@ -2469,7 +2478,7 @@ static void stt_record_worker(void *argument)
                  * before the uploader resumes; the uploader blocks on the
                  * socket, not on CPU. */
                 xTaskCreate(stt_record_net, "stt_net", STT_RECORD_NET_STACK,
-                            ctx, 4, NULL) == pdPASS) {
+                            ctx, STT_RECORD_NET_PRIORITY, NULL) == pdPASS) {
                 resources_ready = true;
                 break;
             }
@@ -2672,8 +2681,10 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
     s_record_stop = false;
     s_record_stop_requested = false;
     if (followup) uart_bridge_logf("FOLLOWUP: task-create start");
-    if (xTaskCreate(stt_record_worker, "stt_rec", STT_RECORD_TASK_STACK, ctx,
-                    5, NULL) != pdPASS) {
+    if (xTaskCreatePinnedToCore(stt_record_worker, "stt_rec",
+                                STT_RECORD_TASK_STACK, ctx,
+                                STT_RECORD_TASK_PRIORITY, NULL,
+                                STT_RECORD_TASK_CORE) != pdPASS) {
         ykv_llm_test_wipe(config);
         free(config);
         vSemaphoreDelete(ctx->start_gate);
@@ -2709,21 +2720,32 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
     return STT_START_OK;
 }
 
+static volatile bool s_stt_starting;
+
 static stt_start_result_t stt_record_start_common(stt_start_mode_t mode)
 {
     if (!wifi_mgmt_sta_connected()) return STT_START_STA_DOWN;
-    /* Release the wake listener (AFE + WakeNet heap and audio ownership)
-     * before taking the portal record lock and creating the STT worker. From
-     * the wake task itself this only clears s_enabled; from HTTP it waits for
-     * the wake AFE session to close, freeing internal RAM for the new stack. */
+    /* Suppress main-loop wake re-enable across the disable-to-busy window:
+     * otherwise the 25 ms main loop can recreate a wake AFE session right
+     * after wake_set_enabled(false) returns and before the STT worker is
+     * published as busy, leaving the HTTP handler stuck in wake disable. */
+    s_stt_starting = true;
+    /* Release the wake AFE + WakeNet session before creating the STT worker:
+     * its 12 KiB task stack needs internal RAM that the active listener may
+     * still hold. From the wake task itself s_audio_active is already false,
+     * so this only clears s_enabled and does not block. */
     wake_set_enabled(false);
-    if (s_record_lock == NULL) return STT_START_MEMORY;
+    if (s_record_lock == NULL) {
+        s_stt_starting = false;
+        return STT_START_MEMORY;
+    }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const stt_start_result_t result = stt_record_start_locked(mode);
     if (mode == STT_START_FOLLOWUP && result != STT_START_OK) {
         stt_record_end_locked(false);
     }
     (void)xSemaphoreGive(s_record_lock);
+    s_stt_starting = false;
     if (result == STT_START_OK) wake_set_enabled(false);
     return result;
 }
@@ -2770,6 +2792,7 @@ bool portal_wake_allowed(void)
     if (s_record_lock == NULL) return false;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const bool allowed = s_stt_ready && s_stt_ready_known &&
+                         !s_stt_starting &&
                          !s_record_worker_busy && s_status_readers == 0U &&
                          s_record.state != STT_RECORD_CAPTURING &&
                          s_record.state != STT_RECORD_TRANSCRIBING &&
