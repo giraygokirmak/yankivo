@@ -2477,8 +2477,10 @@ static void stt_record_worker(void *argument)
                 /* One step below the capture task so a block is always taken
                  * before the uploader resumes; the uploader blocks on the
                  * socket, not on CPU. */
-                xTaskCreate(stt_record_net, "stt_net", STT_RECORD_NET_STACK,
-                            ctx, STT_RECORD_NET_PRIORITY, NULL) == pdPASS) {
+                xTaskCreatePinnedToCore(stt_record_net, "stt_net",
+                                        STT_RECORD_NET_STACK, ctx,
+                                        STT_RECORD_NET_PRIORITY, NULL,
+                                        1) == pdPASS) {
                 resources_ready = true;
                 break;
             }

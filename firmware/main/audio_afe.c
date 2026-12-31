@@ -23,15 +23,17 @@
 #define AFE_BLOCK_SAMPLES 160U
 #define AFE_MAX_FEED_CHUNK 1024
 #define AFE_MAX_FETCH_CHUNK 1024
-/* Input decoupling ring: 2 seconds of 16 kHz MMNR frames in PSRAM. The
+/* Input decoupling ring: 1 second of 16 kHz MMNR frames in PSRAM. The
  * capture task only reads I2S and pushes here; a separate AFE worker feeds
- * the AFE and runs NSNet2 so a slow AFE/NS block never overflows RX DMA. */
-#define AFE_RING_FRAMES (YKV_AFE_SAMPLE_RATE * 2U)
+ * the AFE and runs NSNet2 (when enabled) so a slow block never overflows RX
+ * DMA. Kept at 1 s so a transient worker stall cannot add multi-second wake
+ * latency; ring_peak_ms telemetry reports the worst backlog. */
+#define AFE_RING_FRAMES (YKV_AFE_SAMPLE_RATE * 1U)
 #define AFE_WORKER_STACK 16384U
-/* Below the STT uploader (7) and capture task (9) so the 40 KiB STT ring is
- * always drained and I2S is always read; the 2 s input ring absorbs worker
- * scheduling delay. Must stay above the idle task (0). */
-#define AFE_WORKER_PRIORITY 4
+/* Above the AFE internal processing task (5) and below STT uploader (7) and
+ * capture (9) so the worker can always feed and drain the AFE ring; the 1 s
+ * input ring absorbs capture scheduling jitter. */
+#define AFE_WORKER_PRIORITY 6
 
 /* The prebuilt 2-mic AFE creates its processing task with an internal stack.
  * Keep the feed/fetch state in PSRAM where possible and never copy audio into
@@ -64,6 +66,9 @@ struct ykv_afe_session {
     unsigned ns_max_us;
     unsigned ns_total_us;
     unsigned ns_calls;
+    unsigned ns_hangover;
+    unsigned ring_peak_frames;
+    unsigned worker_chunks;
     /* Input decoupling ring (4 interleaved channels, same MMNR order). */
     int16_t *ring;
     size_t ring_head;
@@ -143,11 +148,11 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
      * clears ns_init when se_init is set), so NSNet2 runs on the AFE output
      * before STT/WakeNet; the AFE's own NS remains disabled and is logged. */
     config->aec_init = true;
-    /* High-perf AEC + high-perf two-mic BSS + NSNet2 exceeds the ESP32-S3
-     * real-time budget for one 64 ms feed (measured feed_max ~46 ms plus
-     * NSNet2 ~12 ms per 32 ms frame), starving I2S and TTS. Low-cost AEC and
-     * AFE modes keep AEC/SE/VADNet/AGC but fit the budget. */
-    config->aec_mode = AEC_MODE_SR_LOW_COST;
+    /* Keep the high-performance AEC and two-mic SE path: low-cost AEC/AFE
+     * modes degraded the BSS output enough that WakeNet10 stopped detecting
+     * ("Alexa" ignored). The heavy DSP now runs on the decoupled afe_work
+     * task and NSNet2 is bypassed in quiet frames so the 64 ms budget fits. */
+    config->aec_mode = AEC_MODE_SR_HIGH_PERF;
     config->aec_filter_length = 4;
     config->aec_nlp_level = AEC_NLP_LEVEL_AGGR;
     config->se_init = true;
@@ -169,7 +174,9 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
     config->agc_compression_gain_db = 9;
     config->agc_target_level_dbfs = 3;
     config->afe_type = AFE_TYPE_SR;
-    config->afe_mode = AFE_MODE_LOW_COST;
+    config->afe_mode = AFE_MODE_HIGH_PERF;
+    /* The AFE internal processing task (AEC/BSS/VAD/AGC) runs on core 1,
+     * beside the afe_work task (feed/fetch + NSNet2) at priority 6. */
     config->afe_perferred_core = 1;
     config->afe_perferred_priority = 5;
     config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
@@ -320,11 +327,8 @@ esp_err_t ykv_afe_session_open(ykv_afe_session_t **out, const char **error)
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const size_t internal_largest_before_worker =
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    /* The AFE internal processing task runs on core 1 (afe_perferred_core).
-     * Keep feed/fetch + NSNet2 on core 1 as well so core 0 (I2S capture, STT
-     * uploader, Wi-Fi/lwIP and idle/TWDT) stays responsive; the 2 s input
-     * ring decouples the capture loop from the worker's ~50 ms per 64 ms
-     * feed+NS workload. */
+    /* afe_work runs on core 1 above the AFE internal task (5) so feed and
+     * fetch keep pace with the 64 ms input chunk. */
     const BaseType_t worker_created = xTaskCreatePinnedToCoreWithCaps(
         afe_worker_task, "afe_work", AFE_WORKER_STACK, session,
         AFE_WORKER_PRIORITY, &session->worker, 1,
@@ -392,22 +396,45 @@ static bool afe_emit_block(ykv_afe_session_t *session,
  * complete 160-sample (10 ms) blocks. The 512-sample NSNet2 frame leaves a
  * 32-sample remainder that must survive to the next frame; the pending FIFO
  * preserves it instead of dropping audio. */
+/* NSNet2 costs ~12 ms per 32 ms frame (~37% of a core). During sleep/quiet
+ * periods WakeNet still needs a continuous stream, but running NSNet2 there
+ * starves the I2S capture loop and the TTS TX pacer. Bypass it while the
+ * frame is quiet and VADNet reports no speech; resume one frame after energy
+ * crosses the threshold and keep it active for ~1 s of hangover. */
+#define AFE_NS_BYPASS_PEAK 300
+#define AFE_NS_HANGOVER_FRAMES 31U
+
 static bool afe_process_ns_frame(ykv_afe_session_t *session,
                                  const int16_t *frame,
                                  const ykv_afe_frame_info_t *info,
                                  ykv_afe_block_fn callback, void *ctx)
 {
-    const int64_t ns_started = esp_timer_get_time();
-    session->ns_iface->process(session->ns, (int16_t *)frame,
-                               session->ns_out);
-    const int64_t ns_done = esp_timer_get_time();
-    if (ns_done >= ns_started) {
-        const unsigned elapsed = (unsigned)(ns_done - ns_started);
-        if (elapsed > session->ns_max_us) session->ns_max_us = elapsed;
-        session->ns_total_us += elapsed;
-    }
-    session->ns_calls++;
     const int ns_chunk = session->ns_iface->get_samp_chunksize(session->ns);
+    int peak = 0;
+    for (int i = 0; i < ns_chunk; ++i) {
+        const int sample = frame[i];
+        const int absolute = sample < 0 ? -sample : sample;
+        if (absolute > peak) peak = absolute;
+    }
+    if ((info != NULL && info->speech) || peak >= AFE_NS_BYPASS_PEAK) {
+        session->ns_hangover = AFE_NS_HANGOVER_FRAMES;
+    } else if (session->ns_hangover > 0U) {
+        session->ns_hangover--;
+    }
+    if (session->ns_hangover == 0U) {
+        memcpy(session->ns_out, frame, (size_t)ns_chunk * sizeof(int16_t));
+    } else {
+        const int64_t ns_started = esp_timer_get_time();
+        session->ns_iface->process(session->ns, (int16_t *)frame,
+                                   session->ns_out);
+        const int64_t ns_done = esp_timer_get_time();
+        if (ns_done >= ns_started) {
+            const unsigned elapsed = (unsigned)(ns_done - ns_started);
+            if (elapsed > session->ns_max_us) session->ns_max_us = elapsed;
+            session->ns_total_us += elapsed;
+        }
+        session->ns_calls++;
+    }
     if (session->pending_length + (size_t)ns_chunk > session->pending_capacity) {
         return false;
     }
@@ -474,7 +501,11 @@ static bool afe_feed_chunk_from_ring(ykv_afe_session_t *session,
         session->feed_total_us += elapsed;
     }
     session->feed_calls++;
-    return afe_pump_fetch(session, callback, ctx, pdMS_TO_TICKS(20));
+    /* Non-blocking fetch: wait_ticks=20 made the worker block up to 20 ms
+     * per 512-sample fetch frame (up to 40 ms per 64 ms feed) behind the AFE
+     * internal task, pushing it past real time and into multi-second wake
+     * latency. Results are drained on the next feed or loop instead. */
+    return afe_pump_fetch(session, callback, ctx, 0);
 }
 
 static void afe_worker_task(void *argument)
@@ -513,10 +544,15 @@ static void afe_worker_task(void *argument)
                 session->worker_stopped = true;
                 break;
             }
-            /* Feed + NSNet2 take ~50 ms per 64 ms chunk; yield one tick so
-             * lower-priority tasks (including the idle/task watchdog) are
-             * never starved while the ring holds a backlog. */
-            vTaskDelay(pdMS_TO_TICKS(1));
+            /* Yield to equal-priority work each chunk, and give the idle
+             * task one tick every 8 chunks (~0.5 s) so the task watchdog is
+             * never starved while the worker is busy. */
+            session->worker_chunks++;
+            if ((session->worker_chunks & 7U) == 0U) {
+                vTaskDelay(pdMS_TO_TICKS(1));
+            } else {
+                vTaskDelay(0);
+            }
             continue;
         }
         /* Finalization after capture stopped: pad the last feed chunk, feed
@@ -589,6 +625,9 @@ esp_err_t ykv_afe_session_feed(ykv_afe_session_t *session,
                 (session->ring_head + 1U) % AFE_RING_FRAMES;
         }
         session->ring_used += take;
+        if (session->ring_used > session->ring_peak_frames) {
+            session->ring_peak_frames = (unsigned)session->ring_used;
+        }
         (void)xSemaphoreGive(session->ring_lock);
         if (take < frames - at) {
             session->dropped_input_frames +=
@@ -744,4 +783,6 @@ void ykv_afe_session_stats(const ykv_afe_session_t *session,
     stats->ns_total_us = session->ns_total_us;
     stats->ns_calls = session->ns_calls;
     stats->dropped_input_frames = session->dropped_input_frames;
+    stats->ring_peak_ms = (session->ring_peak_frames * 1000U) /
+                          (unsigned)YKV_AFE_SAMPLE_RATE;
 }

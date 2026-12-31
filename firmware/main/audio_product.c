@@ -205,7 +205,7 @@ esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
         ykv_afe_session_stats(afe, &stats);
         uart_bridge_logf("AFE-CAP: emitted=%u vad_speech=%u fed=%u fetched=%u "
                          "feed_chunk=%d fetch_chunk=%d feed_max_us=%u feed_avg_us=%u "
-                         "ns_max_us=%u ns_avg_us=%u ns_calls=%u dropped_in=%u",
+                         "ns_max_us=%u ns_avg_us=%u ns_calls=%u dropped_in=%u ring_peak_ms=%u",
                          (unsigned)stats.emitted_blocks,
                          (unsigned)stats.vad_speech_blocks,
                          (unsigned)stats.fed_frames,
@@ -218,7 +218,8 @@ esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
                          stats.ns_calls != 0U
                              ? stats.ns_total_us / stats.ns_calls : 0U,
                          stats.ns_calls,
-                         stats.dropped_input_frames);
+                         stats.dropped_input_frames,
+                         stats.ring_peak_ms);
         if (info != NULL) {
             info->vad_speech_blocks = capture.vad_speech;
             info->emitted_blocks = capture.emitted;

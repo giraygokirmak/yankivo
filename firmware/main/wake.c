@@ -260,10 +260,13 @@ static void wake_destroy_model(model_iface_data_t *model, const char *reason)
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
-static bool wake_capture_block(const int16_t *samples, size_t count,
-                               const ykv_afe_frame_info_t *info, void *opaque)
+/* Wake listening uses the direct single-slot Voice HAT microphone path
+ * (36-tap FIR + 3:1 decimation), not the AFE: the AFE/NSNet2 worker adds
+ * 0.3-1 s of queueing delay to wake detection, while WakeNet10 was tuned and
+ * validated on this direct path. STT and product turns still use the two-mic
+ * AFE + NSNet2 front end. */
+static bool wake_capture_block(const int16_t *samples, void *opaque)
 {
-    (void)info;
     wake_context_t *context = (wake_context_t *)opaque;
     if (context->model == NULL || s_blocked || !wake_ready()) {
         if (!s_blocked && context->model != NULL) {
@@ -277,7 +280,7 @@ static bool wake_capture_block(const int16_t *samples, size_t count,
         }
         return false;
     }
-    if (count > AUDIO_PRODUCT_BLOCK_SAMPLES) count = AUDIO_PRODUCT_BLOCK_SAMPLES;
+    const size_t count = AUDIO_PRODUCT_BLOCK_SAMPLES;
     for (unsigned i = 0U; i < (unsigned)count; ++i) {
         context->chunk[context->filled++] = samples[i];
         if (context->filled != context->chunk_samples) continue;
@@ -333,15 +336,12 @@ static void wake_task(void *argument)
             context->filled = 0;
             if (wake_ready()) {
                 size_t discarded = 0U;
-                audio_afe_capture_info_t afe_info;
-                /* AFE capture feeds MMNR (mic0, mic1, unused, playback ref)
-                 * through AEC + SE(BSS) + VADNet + WebRTC AGC, then NSNet2.
-                 * The callback receives the denoised 16 kHz mono blocks for
-                 * the external validated WakeNet10 model. */
-                const esp_err_t result = audio_product_capture_afe_pcm(
+                /* Direct slot-0 microphone capture (FIR + 3:1 decimation) for
+                 * low-latency WakeNet10 detection. */
+                const esp_err_t result = audio_product_capture_pcm(
                     (uint8_t *)context->chunk, &discarded, sizeof(context->chunk),
-                    WAKE_CAPTURE_DURATION_MS, NULL, wake_capture_block, context,
-                    &afe_info);
+                    WAKE_CAPTURE_DURATION_MS, 0U, NULL, wake_capture_block, NULL,
+                    context);
                 if (context->detected && result != ESP_OK) {
                     uart_bridge_logf("WakeNet detection capture ended with error=%ld",
                                      (long)result);

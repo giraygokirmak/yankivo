@@ -74,6 +74,7 @@ typedef struct {
     unsigned ns_total_us;
     unsigned ns_calls;
     unsigned dropped_input_frames;
+    unsigned ring_peak_ms;
 } ykv_afe_stats_t;
 void ykv_afe_session_stats(const ykv_afe_session_t *session,
                            ykv_afe_stats_t *stats);
