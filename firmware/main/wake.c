@@ -8,11 +8,15 @@
 #include "uart_bridge.h"
 #include "wifi_mgmt.h"
 
+#include "audio_afe.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_wn_iface.h"
+#include "freertos/semphr.h"
 #include "esp_wn_models.h"
 #include "model_path.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
@@ -469,8 +473,12 @@ esp_err_t wake_init(void)
                      (unsigned long)embedded_bytes,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    if (xTaskCreatePinnedToCore(wake_task, "wake", WAKE_TASK_STACK_BYTES,
-                                NULL, WAKE_TASK_PRIORITY, &s_task, 0) != pdPASS) {
+    /* Wake/airplay runtime keeps internal RAM for Wi-Fi/lwIP and the
+     * model allocations; put the 32 KB wake task stack in PSRAM like the
+     * AirPlay-time wake task. */
+    if (xTaskCreatePinnedToCoreWithCaps(wake_task, "wake", WAKE_TASK_STACK_BYTES,
+                                        NULL, WAKE_TASK_PRIORITY, &s_task, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_iface = NULL;
         s_task = NULL;
         return ESP_ERR_NO_MEM;
@@ -502,4 +510,151 @@ void wake_notify_capture_complete(void)
     /* Compatibility entry point for diagnostics: stop listening, never trigger
      * a new turn. The next idle owner may explicitly re-enable the task. */
     wake_set_enabled(false);
+}
+
+/* ---- AirPlay full-duplex wake capture ---------------------------------- */
+typedef struct {
+    model_iface_data_t *model;
+    int chunk_samples;
+    int16_t chunk[WAKE_MAX_CHUNK_SAMPLES];
+    int filled;
+    volatile bool detected;
+    volatile bool stop;
+    SemaphoreHandle_t done;
+    ykv_afe_session_t *afe;
+} cast_wake_ctx_t;
+
+static cast_wake_ctx_t *s_cast_wake;
+static TaskHandle_t s_cast_wake_task;
+static volatile bool s_cast_wake_detected;
+
+static bool cast_wake_block(const int16_t *samples, size_t count,
+                            const ykv_afe_frame_info_t *info, void *ctx)
+{
+    (void)info;
+    cast_wake_ctx_t *w = (cast_wake_ctx_t *)ctx;
+    if (w == NULL || w->model == NULL || w->stop) return false;
+    for (size_t i = 0U; i < count; ++i) {
+        w->chunk[w->filled++] = samples[i];
+        if (w->filled != w->chunk_samples) continue;
+        const wakenet_state_t state = s_iface->detect(w->model, w->chunk);
+        w->filled = 0;
+        if (state == WAKENET_DETECTED || (int)state > 0) {
+            w->detected = true;
+            s_cast_wake_detected = true;
+            uart_bridge_logf("AIRPLAY-WAKE: detected state=%d", (int)state);
+            return false;
+        }
+    }
+    return true;
+}
+
+static void cast_wake_task(void *argument)
+{
+    cast_wake_ctx_t *w = (cast_wake_ctx_t *)argument;
+    const char *error = NULL;
+    if (s_iface == NULL) {
+        w->stop = true;
+    } else {
+        model_iface_data_t *model = s_iface->create(WAKE_MODEL_NAME, DET_MODE_90);
+        if (model == NULL) {
+            uart_bridge_logf("AIRPLAY-WAKE: model create failed");
+        } else {
+            const int chunk = s_iface->get_samp_chunksize(model);
+            const int channels = s_iface->get_channel_num(model);
+            if (channels != 1 || chunk <= 0 || chunk > WAKE_MAX_CHUNK_SAMPLES) {
+                s_iface->destroy(model);
+                model = NULL;
+                uart_bridge_logf("AIRPLAY-WAKE: model metadata rejected channels=%d chunk=%d",
+                                 channels, chunk);
+            } else {
+                w->chunk_samples = chunk;
+                w->model = model;
+            }
+        }
+        if (w->model != NULL && ykv_afe_session_open(&w->afe, &error) == ESP_OK) {
+            int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES];
+            int16_t mic1[AUDIO_PRODUCT_BLOCK_SAMPLES];
+            int16_t ref[AUDIO_PRODUCT_BLOCK_SAMPLES];
+            const int64_t started = esp_timer_get_time();
+            while (!w->stop && !w->detected) {
+                if (audio_airplay_read_block(mic0, mic1, ref) != ESP_OK) {
+                    vTaskDelay(pdMS_TO_TICKS(5));
+                    continue;
+                }
+                bool stopped = false;
+                (void)ykv_afe_session_feed(w->afe, mic0, mic1, ref,
+                                           AUDIO_PRODUCT_BLOCK_SAMPLES,
+                                           cast_wake_block, w, &stopped);
+                if (stopped || ykv_afe_session_stopped(w->afe)) break;
+            }
+            uart_bridge_logf("AIRPLAY-WAKE: capture end ms=%u detected=%u",
+                             (unsigned)((esp_timer_get_time() - started) / 1000),
+                             w->detected ? 1U : 0U);
+            ykv_afe_session_close(w->afe);
+            w->afe = NULL;
+            s_iface->destroy(w->model);
+            w->model = NULL;
+        } else if (w->model != NULL) {
+            uart_bridge_logf("AIRPLAY-WAKE: AFE open failed %s",
+                             error != NULL ? error : "unknown");
+            s_iface->destroy(w->model);
+            w->model = NULL;
+        }
+    }
+    xSemaphoreGive(w->done);
+    vTaskDeleteWithCaps(NULL);
+}
+
+bool wake_airplay_start(void)
+{
+    if (s_cast_wake != NULL || s_iface == NULL) return false;
+    cast_wake_ctx_t *w = (cast_wake_ctx_t *)calloc(1U, sizeof(*w));
+    if (w == NULL) {
+        uart_bridge_logf("AIRPLAY-WAKE: context alloc failed");
+        return false;
+    }
+    w->done = xSemaphoreCreateBinary();
+    if (w->done == NULL) {
+        free(w);
+        return false;
+    }
+    s_cast_wake_detected = false;
+    s_cast_wake = w;
+    /* The AirPlay session leaves only a few KiB of internal heap free; the
+     * AirPlay wake task's stack therefore comes from PSRAM. */
+    if (xTaskCreatePinnedToCoreWithCaps(cast_wake_task, "airplay_wake", 16384U,
+                                        w, 8, &s_cast_wake_task, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        vSemaphoreDelete(w->done);
+        free(w);
+        s_cast_wake = NULL;
+        s_cast_wake_task = NULL;
+        uart_bridge_logf("AIRPLAY-WAKE: task create failed free=%lu largest=%lu int_free=%lu int_largest=%lu",
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        return false;
+    }
+    return true;
+}
+
+void wake_airplay_stop(void)
+{
+    cast_wake_ctx_t *w = s_cast_wake;
+    if (w == NULL) return;
+    w->stop = true;
+    (void)xSemaphoreTake(w->done, pdMS_TO_TICKS(5000));
+    s_cast_wake = NULL;
+    s_cast_wake_task = NULL;
+    vSemaphoreDelete(w->done);
+    free(w);
+}
+
+bool wake_airplay_take_detected(void)
+{
+    const bool detected = s_cast_wake_detected;
+    s_cast_wake_detected = false;
+    return detected;
 }

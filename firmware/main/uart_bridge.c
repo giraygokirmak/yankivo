@@ -1,4 +1,5 @@
 #include "uart_bridge.h"
+#include "log_ring.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -111,6 +112,7 @@ static void usj_mirror_line(const char *line)
 
 void uart_bridge_write_line(const char *line)
 {
+    log_ring_append(line);
 #if CONFIG_IDF_TARGET_ESP32S3
     usj_mirror_line(line);
 #endif
@@ -354,6 +356,7 @@ static void command(const char *text)
 
 void uart_bridge_init(bool diagnostics_enabled)
 {
+    log_ring_init();
     s_diagnostics_enabled = diagnostics_enabled;
     const uart_config_t config = {
         .baud_rate = 1500000,

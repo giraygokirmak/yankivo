@@ -11,4 +11,11 @@ esp_err_t wake_init(void);
 void wake_set_enabled(bool enabled);
 void wake_notify_capture_complete(void);
 
+/* AirPlay-time wake capture: runs AFE (AEC reference from the AirPlay
+ * playback signal) + NSNet2 + WakeNet10 against the full-duplex AirPlay
+ * session. */
+bool wake_airplay_start(void);
+void wake_airplay_stop(void);
+bool wake_airplay_take_detected(void);
+
 #endif

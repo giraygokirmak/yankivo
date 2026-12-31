@@ -672,7 +672,7 @@ void ykv_app_config_defaults(ykv_app_config_t *config)
     memset(config, 0, sizeof(*config));
     config->version = APP_CONFIG_SCHEMA_VERSION;
     config->stt.timeout_s = 30U;
-    config->stt_max_upload_bytes = APP_CONFIG_STT_UPLOAD_DEFAULT;
+    config->stt_max_upload_bytes = 0U;
     memcpy(config->language, "tr", 3U);
     config->llm.timeout_s = 30U;
     config->tts.timeout_s = 30U;
@@ -845,7 +845,6 @@ static bool app_config_services_default(const ykv_app_config_t *config)
            memcmp(&config->tts, &defaults.tts, sizeof(defaults.tts)) == 0 &&
            memcmp(config->language, defaults.language, sizeof(defaults.language)) == 0 &&
            memcmp(config->voice_id, defaults.voice_id, sizeof(defaults.voice_id)) == 0 &&
-           config->stt_max_upload_bytes == defaults.stt_max_upload_bytes &&
            config->tts_speed_x100 == defaults.tts_speed_x100;
 }
 
@@ -958,11 +957,12 @@ static ykv_config_input_status_t apply_config_json(
     m = json_find(members, "stt", "language");
     ok = ok && apply_string(&context, m, merged->language, sizeof(merged->language),
                             APP_CONFIG_LANGUAGE_MAX, false, false, "stt.language");
+    /* Legacy field accepted for old backups/POSTs and ignored: the upload
+     * budget is derived live from free heap at each STT session start. */
     m = json_find(members, "stt", "max_upload_bytes");
-    ok = ok && apply_number(&context, m, APP_CONFIG_STT_UPLOAD_STEP + YKV_WAV_HEADER_BYTES,
-                            APP_CONFIG_STT_UPLOAD_MAX,
-                            &merged->stt_max_upload_bytes,
-                            sizeof(merged->stt_max_upload_bytes), "stt.max_upload_bytes");
+    if (ok && m != NULL && m->kind != JSON_NUMBER) {
+        ok = apply_fail(&context, YKV_CONFIG_INPUT_TYPE, "stt.max_upload_bytes");
+    }
     m = json_find(members, "stt", "timeout_s");
     ok = ok && apply_number(&context, m, 1U, UINT16_MAX, &merged->stt.timeout_s,
                             sizeof(merged->stt.timeout_s), "stt.timeout_s");
@@ -997,10 +997,6 @@ static ykv_config_input_status_t apply_config_json(
     ok = ok && apply_number(&context, m, 1U, UINT16_MAX, &merged->tts.timeout_s,
                             sizeof(merged->tts.timeout_s), "tts.timeout_s");
 
-    if (ok && ((merged->stt_max_upload_bytes - YKV_WAV_HEADER_BYTES) %
-               APP_CONFIG_STT_UPLOAD_STEP) != 0U) {
-        ok = apply_fail(&context, YKV_CONFIG_INPUT_NUMBER, "stt.max_upload_bytes");
-    }
     if (ok) {
         for (size_t i = 0; ok && i < members->count; ++i) {
             const char *group = members->members[i].group;
@@ -1280,11 +1276,6 @@ bool ykv_app_config_complete(const ykv_app_config_t *config,
     REQUIRE(config->stt.timeout_s >= 1U, "stt.timeout_s");
     REQUIRE(config->llm.timeout_s >= 1U, "llm.timeout_s");
     REQUIRE(config->tts.timeout_s >= 1U, "tts.timeout_s");
-    REQUIRE(config->stt_max_upload_bytes >= APP_CONFIG_STT_UPLOAD_STEP + YKV_WAV_HEADER_BYTES &&
-            config->stt_max_upload_bytes <= APP_CONFIG_STT_UPLOAD_MAX &&
-            ((config->stt_max_upload_bytes - YKV_WAV_HEADER_BYTES) %
-             APP_CONFIG_STT_UPLOAD_STEP) == 0U,
-            "stt.max_upload_bytes");
     REQUIRE(config->tts_speed_x100 >= 50U && config->tts_speed_x100 <= 200U,
             "tts.speed");
 #undef REQUIRE
@@ -1408,8 +1399,6 @@ bool ykv_app_config_public_json(const ykv_app_config_t *config,
     json_writer_string(&writer, config->stt.model_id);
     json_writer_text(&writer, ",\"language\":");
     json_writer_string(&writer, config->language);
-    json_writer_text(&writer, ",\"max_upload_bytes\":");
-    json_writer_number(&writer, config->stt_max_upload_bytes);
     json_writer_text(&writer, ",\"timeout_s\":");
     json_writer_number(&writer, config->stt.timeout_s);
     json_writer_text(&writer, ",\"headers_configured\":");
@@ -1500,8 +1489,6 @@ static bool write_backup_json_body(const ykv_app_config_t *config,
         write_backup_authorization(writer, config->stt.authorization_value);
         json_writer_text(writer, ",\"language\":");
         json_writer_string(writer, config->language);
-        json_writer_text(writer, ",\"max_upload_bytes\":");
-        json_writer_number(writer, config->stt_max_upload_bytes);
         json_writer_text(writer, ",\"timeout_s\":");
         json_writer_number(writer, config->stt.timeout_s);
         json_writer_text(writer, "},\"llm\":{\"base_url\":");

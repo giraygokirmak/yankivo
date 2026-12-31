@@ -1,6 +1,7 @@
 #include "app_config.h"
 #include "audio.h"
 #include "board.h"
+#include "airplay.h"
 #include "config_store.h"
 #include "llm_test_store.h"
 #include "portal_server.h"
@@ -219,6 +220,7 @@ void app_main(void)
 
     int64_t boot_since = 0;
     bool attempt_persist_attempted = false;
+    bool airplay_wake_active = false;
     while (true) {
         uart_bridge_poll();
         wifi_mgmt_poll();
@@ -238,16 +240,44 @@ void app_main(void)
                                  attempt_error != NULL ? attempt_error : "store");
             }
         }
-        if (wake_started && wifi_ready && audio_result == ESP_OK) {
-            /* This resumes an idle listener after Wi-Fi/time acquisition and
-             * keeps it off while a recording, chain, playback, backup/restore
-             * or configuration write owns the portal/audio state. Idle is
-             * idempotent; the wake task creates/destroys its direct WakeNet
-             * model only across an eligible listening session. */
-            wake_set_enabled(!turn_is_busy() && !portal_pipeline_busy() &&
-                             portal_wake_allowed() &&
-                             wifi_mgmt_sta_connected() &&
-                             wifi_mgmt_time_synchronized());
+        if (wifi_ready && audio_result == ESP_OK) {
+            /* AirPlay-time wake word: the AirPlay player owns the audio
+             * session, so the normal wake task stays disabled while AirPlay
+             * media is active. A detected wake word parks AirPlay (state
+             * PAUSED) and starts the usual chime + STT/follow-up flow; a
+             * spoken command stops the AirPlay session, while a silent turn
+             * resumes it from the paused position. */
+            const bool airplay_focus = airplay_media_is_active() ||
+                                       airplay_media_is_parked();
+            const bool airplay_playing = airplay_media_is_playing();
+            if (airplay_playing) {
+                if (!airplay_wake_active) {
+                    airplay_wake_active = wake_airplay_start();
+                    if (!airplay_wake_active) {
+                        uart_bridge_logf("AIRPLAY-WAKE: listener unavailable");
+                    }
+                }
+            } else if (airplay_wake_active) {
+                wake_airplay_stop();
+                airplay_wake_active = false;
+            }
+            if (airplay_wake_active && portal_airplay_wake_poll()) {
+                airplay_wake_active = false;
+                uart_bridge_logf("AIRPLAY-WAKE: recording started from AirPlay wake");
+            }
+            if (wake_started && wifi_ready) {
+                /* This resumes an idle listener after Wi-Fi/time acquisition
+                 * and keeps it off while a recording, chain, playback,
+                 * backup/restore or configuration write owns the
+                 * portal/audio state. Idle is idempotent; the wake task
+                 * creates/destroys its direct WakeNet model only across an
+                 * eligible listening session. */
+                wake_set_enabled(!turn_is_busy() && !portal_pipeline_busy() &&
+                                 !airplay_focus &&
+                                 portal_wake_allowed() &&
+                                 wifi_mgmt_sta_connected() &&
+                                 wifi_mgmt_time_synchronized());
+            }
         }
         const int64_t now = esp_timer_get_time();
         if (board_is_boot_pressed()) {

@@ -345,7 +345,7 @@ static void test_stt_headers_and_streaming_body(void)
     int status = 0;
 
     const esp_err_t result = ykv_stt_test_transcribe(
-        &config, true, sizeof(s_wav), read_wav, &reader, text, sizeof(text), &status);
+        &config, true, 1024U * 1024U, sizeof(s_wav), read_wav, &reader, text, sizeof(text), &status);
 
     TEST_ASSERT_EQUAL_INT(ESP_OK, result);
     TEST_ASSERT_EQUAL_STRING("merhaba", text);
@@ -390,7 +390,7 @@ static void test_stt_upstream_status_is_reported(void)
     int status = 0;
 
     const esp_err_t result = ykv_stt_test_transcribe(
-        &config, true, sizeof(s_wav), read_wav, &reader, text, sizeof(text), &status);
+        &config, true, 1024U * 1024U, sizeof(s_wav), read_wav, &reader, text, sizeof(text), &status);
 
     TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
     TEST_ASSERT_EQUAL_INT(502, status);
@@ -406,7 +406,7 @@ static void test_stt_rejects_bad_wav_length(void)
     int status = 0;
 
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
-                          ykv_stt_test_transcribe(&config, true, 43U, read_wav,
+                          ykv_stt_test_transcribe(&config, true, 1024U * 1024U, 43U, read_wav,
                                                   &reader, text, sizeof(text), &status));
     TEST_ASSERT_EQUAL_UINT(0U, s_client.header_count);
 }
@@ -422,7 +422,7 @@ static void test_stt_stops_after_audio_read_failure(void)
     int status = 0;
 
     const esp_err_t result = ykv_stt_test_transcribe(
-        &config, true, sizeof(s_wav), read_wav, &reader, text, sizeof(text), &status);
+        &config, true, 1024U * 1024U, sizeof(s_wav), read_wav, &reader, text, sizeof(text), &status);
 
     TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
     TEST_ASSERT_TRUE(s_client.written < (size_t)s_client.open_length);
@@ -444,7 +444,7 @@ static void test_stt_stream_chunked_unknown_length(void)
     size_t pcm_bytes = 0U;
 
     const esp_err_t result = ykv_stt_test_transcribe_stream(
-        &config, true, read_wav, &reader, text, sizeof(text), &status,
+        &config, true, 1024U * 1024U, read_wav, &reader, text, sizeof(text), &status,
         &pcm_bytes);
 
     TEST_ASSERT_EQUAL_INT(ESP_OK, result);
@@ -512,7 +512,7 @@ static void test_stt_stream_reports_upstream_status(void)
     size_t pcm_bytes = 0U;
 
     const esp_err_t result = ykv_stt_test_transcribe_stream(
-        &config, true, read_wav, &reader, text, sizeof(text), &status,
+        &config, true, 1024U * 1024U, read_wav, &reader, text, sizeof(text), &status,
         &pcm_bytes);
 
     TEST_ASSERT_NOT_EQUAL(ESP_OK, result);
@@ -628,7 +628,7 @@ static void test_stt_extra_form_field_in_body(void)
     int status = 0;
 
     TEST_ASSERT_EQUAL_INT(ESP_OK,
-        ykv_stt_test_transcribe(&config, true, sizeof(s_wav), read_wav, &reader,
+        ykv_stt_test_transcribe(&config, true, 1024U * 1024U, sizeof(s_wav), read_wav, &reader,
                                 text, sizeof(text), &status));
     TEST_ASSERT_EQUAL_STRING("merhaba", text);
     TEST_ASSERT_EQUAL_INT((int)s_client.body_written, s_client.open_length);
@@ -1239,7 +1239,7 @@ static void test_stt_sse_stream_delta(void)
     delta_capture_t capture;
     memset(&capture, 0, sizeof(capture));
     const esp_err_t result = ykv_stt_test_transcribe_stream_ex(
-        &config, true, read_wav, &reader, text, sizeof(text), &status,
+        &config, true, 1024U * 1024U, read_wav, &reader, text, sizeof(text), &status,
         &pcm_bytes, capture_delta, &capture);
     TEST_ASSERT_EQUAL_INT(ESP_OK, result);
     TEST_ASSERT_EQUAL_INT(200, status);

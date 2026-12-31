@@ -50,6 +50,34 @@ bool ykv_provision_diagnostics_json(
     uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
     const char *ota_slot, const char *ota_state, bool ota_rollback_possible);
 
+/* Optional AirPlay (RAOP) receiver status/error fields appended to the
+ * existing diagnostics JSON object (the receiver_state/error_code/error_detail
+ * keys). A NULL airplay argument means no AirPlay fields are added. */
+typedef struct {
+    const char *receiver_state;
+    const char *media_state;
+    const char *error_code;
+    const char *error_detail;
+    const char *device_name;
+    const char *device_id;
+    bool tcp_ready;
+    bool active;
+    bool parked;
+    bool encrypted;
+    unsigned connections;
+} ykv_provision_airplay_diag_t;
+
+bool ykv_provision_diagnostics_airplay_json(
+    char *output, size_t output_size,
+    const char *firmware_version,
+    bool sta_connected, bool ap_active,
+    const char *ip_address,
+    bool rssi_valid, int rssi,
+    const char *join_state, const char *last_error,
+    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_airplay_diag_t *airplay);
+
 #ifdef __cplusplus
 }
 #endif

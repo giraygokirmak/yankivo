@@ -2,11 +2,14 @@
 #include "audio.h"
 #include "audio_afe.h"
 #include "audio_thinking.h"
+#include "airplay.h"
 #include "status_led.h"
 #include "json_protocol.h"
 #include "llm_client.h"
 #include "llm_test_config.h"
 #include "llm_test_store.h"
+#include "log_ring.h"
+#include "stt_budget.h"
 #include "turn.h"
 #include "uart_bridge.h"
 #include "ota_support.h"
@@ -48,6 +51,14 @@ static void portal_exclusive_release(void);
 static volatile bool s_restart_pending_published;
 static bool portal_ota_restart_requested(void);
 static void stt_test_ready_refresh(bool allow_insecure_http);
+
+/* AirPlay (RAOP) receiver coordination. The AirPlay task calls
+ * portal_airplay_prepare() on every ANNOUNCE so an active voice turn is
+ * interrupted; the main loop runs AirPlay-time wake capture and pauses/resumes
+ * AirPlay playback around a wake-word command. */
+static volatile bool s_turn_abort;
+static volatile bool s_airplay_pause_next;
+static void portal_airplay_abort_turn(void);
 
 static const char CONTENT_SECURITY_POLICY[] =
     "default-src 'none'; style-src 'unsafe-inline'; "
@@ -867,6 +878,70 @@ static esp_err_t wifi_scan_get(httpd_req_t *request)
     return result;
 }
 
+static esp_err_t logs_get(httpd_req_t *request)
+{
+    char query[48];
+    uint64_t cursor = 0U;
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) == ESP_OK) {
+        char value[24];
+        if (httpd_query_key_value(query, "since", value, sizeof(value)) == ESP_OK) {
+            cursor = strtoull(value, NULL, 10);
+        }
+    }
+    /* Response is a JSON object with one escaped "lines" string and the next
+     * cursor, streamed in small chunks against one fixed stack buffer. */
+    char out[768];
+    size_t used = (size_t)snprintf(out, sizeof(out),
+                                   "{\"total\":%llu,\"lines\":\"",
+                                   (unsigned long long)log_ring_total_seq());
+    safe_headers(request);
+    (void)httpd_resp_set_type(request, "application/json");
+    (void)httpd_resp_set_status(request, "200 OK");
+    bool truncated = false;
+    for (;;) {
+        char raw[512];
+        bool tr = false;
+        const size_t got = log_ring_read_since(&cursor, raw, sizeof(raw), &tr);
+        if (tr) truncated = true;
+        if (got == 0U) break;
+        size_t pos = 0U;
+        while (pos < got) {
+            if (used + 12U >= sizeof(out)) {
+                if (httpd_resp_send_chunk(request, out, (ssize_t)used) != ESP_OK) {
+                    return ESP_FAIL;
+                }
+                used = 0U;
+            }
+            const unsigned char c = (unsigned char)raw[pos++];
+            if (c == '"' || c == '\\') {
+                out[used++] = '\\';
+                out[used++] = (char)c;
+            } else if (c == '\n') {
+                out[used++] = '\\';
+                out[used++] = 'n';
+            } else if (c < 0x20U || c == 0x7fU) {
+                out[used++] = ' ';
+            } else {
+                out[used++] = (char)c;
+            }
+        }
+    }
+    used += (size_t)snprintf(out + used, sizeof(out) - used,
+                             "\",\"cursor\":%llu,\"truncated\":%s}",
+                             (unsigned long long)cursor,
+                             truncated ? "true" : "false");
+    const esp_err_t sent = httpd_resp_send_chunk(request, out, (ssize_t)used);
+    if (sent != ESP_OK) return sent;
+    return httpd_resp_send_chunk(request, NULL, 0);
+}
+
+/* Long-poll style tail: returns one JSON batch (new lines since `since`) and
+ * never holds the audio logging path; the panel stops calling when closed. */
+static esp_err_t logs_stream_get(httpd_req_t *request)
+{
+    return logs_get(request);
+}
+
 static esp_err_t diagnostics_get(httpd_req_t *request)
 {
     char ip[24];
@@ -881,8 +956,23 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
     const esp_partition_t *running = esp_ota_get_running_partition();
     esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
     if (running != NULL) (void)esp_ota_get_state_partition(running, &ota_state);
-    char json[768];
-    const bool ok = ykv_provision_diagnostics_json(
+    airplay_status_t airplay;
+    airplay_status(&airplay);
+    const ykv_provision_airplay_diag_t airplay_diag = {
+        .receiver_state = airplay_media_state_name(),
+        .media_state = airplay_media_state_name(),
+        .error_code = airplay.error_code,
+        .error_detail = airplay.error_detail,
+        .device_name = airplay.device_name,
+        .device_id = airplay.device_id,
+        .tcp_ready = airplay.tcp_ready,
+        .active = airplay.active,
+        .parked = airplay.parked,
+        .encrypted = airplay.encrypted,
+        .connections = airplay.connections,
+    };
+    char json[2048];
+    const bool ok = ykv_provision_diagnostics_airplay_json(
         json, sizeof(json),
         description != NULL ? description->version : "unknown",
         wifi_mgmt_sta_connected(), wifi_mgmt_ap_active(),
@@ -893,7 +983,8 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
         (size_t)(portal_html_end - portal_html_start),
         running != NULL ? running->label : "none",
         ykv_ota_state_name((unsigned)ota_state),
-        esp_ota_check_rollback_is_possible());
+        esp_ota_check_rollback_is_possible(),
+        &airplay_diag);
     if (!ok) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
     }
@@ -1447,7 +1538,11 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
     if ((uint64_t)request->content_len < 44U) {
         return request_error(request, "400 Bad Request", "invalid_wav", "body");
     }
-    if ((uint64_t)request->content_len > YKV_STT_TEST_MAX_WAV_BYTES) {
+    const size_t upload_budget = ykv_stt_budget_wav_bytes(
+        heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    uart_bridge_logf("STT-REQ: upload budget=%u bytes content=%ld",
+                     (unsigned)upload_budget, (long)request->content_len);
+    if ((uint64_t)request->content_len > (uint64_t)upload_budget) {
         return request_error(request, "413 Content Too Large", "too_large", "body");
     }
     char content_type[64];
@@ -1485,8 +1580,8 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
     stt_request_read_t ctx = {.request = request};
     int upstream_status = 0;
     const esp_err_t result = ykv_stt_test_transcribe(
-        config, allow, (size_t)request->content_len, stt_request_read, &ctx,
-        text, text_size, &upstream_status);
+        config, allow, upload_budget, (size_t)request->content_len,
+        stt_request_read, &ctx, text, text_size, &upstream_status);
     ykv_llm_test_wipe(config);
     free(config);
     if (result != ESP_OK) {
@@ -1563,11 +1658,10 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 
 /* Voice HAT STT capture: slot 0 only, 16 kHz PCM16 mono. The capture writes
  * 10 ms blocks into a small ring while a second worker task uploads them with
- * chunked multipart, so the recording length is bounded by time (30 s), not by
- * a contiguous RAM arena. A short silence after speech ends the capture; the
- * user can also end it early. Neither task is the HTTP server task, which stays
- * free for the status polls, diagnostics and the stop button. */
-#define STT_RECORD_MAX_MS 30000U
+ * chunked multipart, so the recording length is bounded by the live upload
+ * budget (70% of the free heap sampled when the session starts), not by a
+ * fixed time limit or a contiguous RAM arena. A short silence after speech
+ * ends the capture; the user can also end it early. */
 #define STT_RECORD_BYTES_PER_MS 32U
 #define STT_RECORD_MIN_SEND_BYTES 3200U
 #define STT_RECORD_RING_BYTES 40960U
@@ -1692,6 +1786,9 @@ typedef struct {
     volatile unsigned dropped;
     volatile bool speech;
     bool followup;
+    unsigned max_ms;
+    unsigned budget_wav_bytes;
+    bool no_speech;
     int upstream_status;
     const char *error;
     char *text;
@@ -1855,6 +1952,10 @@ typedef struct {
     int peak;
     bool speech;
     stt_record_end_t ended;
+    /* Live upload budget for this session: max WAV bytes and max PCM bytes. */
+    size_t budget_wav_bytes;
+    size_t budget_pcm_bytes;
+    volatile bool budget_exhausted;
 } stt_capture_t;
 
 static stt_record_status_t s_record;
@@ -1943,7 +2044,9 @@ static bool portal_exclusive_begin(void)
                       s_record.state == STT_RECORD_CAPTURING ||
                       s_record.state == STT_RECORD_TRANSCRIBING ||
                       s_pipeline.state == PIPELINE_LLM ||
-                      s_pipeline.state == PIPELINE_TTS;
+                      s_pipeline.state == PIPELINE_TTS ||
+                      airplay_media_is_active() ||
+                      airplay_media_is_parked();
     if (!busy) s_portal_exclusive = true;
     (void)xSemaphoreGive(s_record_lock);
     if (busy) return false;
@@ -1953,6 +2056,7 @@ static bool portal_exclusive_begin(void)
         (void)xSemaphoreGive(s_record_lock);
         return false;
     }
+    s_turn_abort = false;
     wake_set_enabled(false);
     return true;
 }
@@ -1999,6 +2103,9 @@ static void stt_record_end_locked(bool idle)
     s_record.dropped = 0U;
     s_record.speech = false;
     s_record.followup = false;
+    s_record.max_ms = 0U;
+    s_record.budget_wav_bytes = 0U;
+    s_record.no_speech = false;
     s_record.upstream_status = 0;
     s_record.error = NULL;
     text_release(&s_record.text);
@@ -2012,6 +2119,54 @@ static void stt_record_end_locked(bool idle)
     s_pipeline.samples = 0U;
     text_release(&s_pipeline.answer);
 }
+
+/* ---- AirPlay preemption and AirPlay-time wake coordination -------------- */
+static bool portal_audio_abort_check(void)
+{
+    return s_turn_abort;
+}
+
+static void portal_airplay_abort_turn(void)
+{
+    s_turn_abort = true;
+    turn_cancel_active();
+    /* Stop the thinking prompt (releases the audio session after its short
+     * fade-out) and end any active STT capture locally so the AirPlay player
+     * task can acquire the audio lock. No provider request or red LED follows:
+     * the capture closes as a normal no-speech/user stop. */
+    if (ykv_thinking_active()) ykv_thinking_stop();
+    (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+    if (s_record.state == STT_RECORD_CAPTURING) {
+        s_record_stop = true;
+        s_record_stop_requested = true;
+    }
+    if (s_followup_reserved) {
+        if (s_status_readers == 0U) {
+            s_handoff_cancel = false;
+            stt_record_end_locked(false);
+        } else {
+            s_handoff_cancel = true;
+        }
+    }
+    (void)xSemaphoreGive(s_record_lock);
+}
+
+static void portal_airplay_prepare(void *ctx)
+{
+    (void)ctx;
+    s_airplay_pause_next = false;
+    if (turn_is_busy() || portal_pipeline_busy()) {
+        uart_bridge_logf("AIRPLAY: preempting active voice turn");
+        portal_airplay_abort_turn();
+    }
+    /* Release the normal two-mic wake listener so the AirPlay player can take
+     * the shared audio session; AirPlay-time wake uses its own AFE task. */
+    wake_set_enabled(false);
+}
+
+static const airplay_callbacks_t kAirplayCallbacks = {
+    .prepare = portal_airplay_prepare,
+};
 
 /* Mirrors send_upstream_error() so the status JSON uses the same names. */
 static const char *stt_upstream_error_name(int upstream_status)
@@ -2064,6 +2219,13 @@ static bool stt_record_block(const int16_t *samples, size_t count,
     s_record.elapsed_ms = elapsed_ms;
     s_record.dropped = ctx->dropped;
     s_record.speech = ctx->speech;
+    /* The live budget is a byte allowance, not a RAM reservation. Reaching it
+     * ends the capture cleanly and uploads everything captured so far. */
+    if (ctx->budget_pcm_bytes != 0U &&
+        (size_t)ctx->captured >= ctx->budget_pcm_bytes) {
+        ctx->budget_exhausted = true;
+        return false;
+    }
     /* Follow-up uses exactly the same capture/VAD/warmup as a panel or wake
      * start. Only the no-speech window changes; the early PCM is still kept. */
     if (elapsed_ms < STT_RECORD_WARMUP_MS) {
@@ -2227,6 +2389,7 @@ static void stt_record_net(void *argument)
     while (!ctx->done &&
            (ctx->followup ? !ctx->speech
                           : ctx->captured < STT_RECORD_MIN_SEND_BYTES)) {
+        if (s_record_stop_requested) break;
         if (ctx->followup && !ctx->speech) {
             /* Keep the bounded pre-roll plus every block in the current
              * unconfirmed active run. Thus 5 active blocks can complete the
@@ -2281,9 +2444,9 @@ static void stt_record_net(void *argument)
             s_early_llm_attempted = false;
             stt_early_raw_release();
             result = ykv_stt_test_transcribe_stream_ex(
-                ctx->config, ctx->allow_insecure, stt_record_read, ctx, text,
-                text_size, &upstream_status, &pcm_bytes,
-                stt_early_delta, NULL);
+                ctx->config, ctx->allow_insecure, ctx->budget_wav_bytes,
+                stt_record_read, ctx, text, text_size, &upstream_status,
+                &pcm_bytes, stt_early_delta, NULL);
             uart_bridge_logf("STT-REC: heap after-upload result=%d status=%d "
                              "pcm=%u free=%lu largest=%lu stack=%u",
                              (int)result, upstream_status, (unsigned)pcm_bytes,
@@ -2317,8 +2480,10 @@ static void stt_record_net(void *argument)
         ctx->abort = true;
         s_record_stop = true;
         (void)xSemaphoreGive(s_record_lock);
-        ykv_thinking_stop();
-        status_led_report_error();
+        if (!s_turn_abort) {
+            ykv_thinking_stop();
+            status_led_report_error();
+        }
         uart_bridge_logf("STT-REC: upstream failed err=%d status=%d pcm=%u",
                          (int)result, upstream_status, (unsigned)pcm_bytes);
     }
@@ -2372,7 +2537,7 @@ static void stt_record_net(void *argument)
                 s_record.error = result == ESP_ERR_NO_MEM
                     ? "memory" : stt_upstream_error_name(upstream_status);
                 s_record.state = STT_RECORD_FAILED;
-                status_led_report_error();
+                if (!s_turn_abort) status_led_report_error();
             }
         }
         (void)xSemaphoreGive(s_record_lock);
@@ -2403,7 +2568,17 @@ static void stt_record_net(void *argument)
         s_early_llm_config = NULL;
         stt_early_raw_release();
     }
-    if (run_pipeline && transcript != NULL) pipeline_run((char *)transcript);
+    if (run_pipeline && transcript != NULL) {
+        /* An AirPlay ANNOUNCE that preempted this turn during STT/LLM/TTS has
+         * already cleared s_airplay_pause_next and owns the speaker; do not
+         * play TTS over it or claim a command for the parked AirPlay session. */
+        if (s_airplay_pause_next) {
+            s_airplay_pause_next = false;
+            uart_bridge_logf("AIRPLAY: wake command accepted; stopping session");
+            airplay_request_stop();
+        }
+        pipeline_run((char *)transcript);
+    }
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     /* The ring/config/capture semaphore are already gone. PIPELINE_DONE is
      * published only after a playback was started and successfully finished. */
@@ -2428,17 +2603,32 @@ static void stt_record_net(void *argument)
     }
     s_handoff_cancel = false;
     (void)xSemaphoreGive(s_record_lock);
+    if (s_airplay_pause_next) {
+        /* AirPlay was parked by a wake-word: a recognized command ends the
+         * session (the answer plays normally), while a silent/aborted turn
+         * resumes the paused session from its exact frame/position. */
+        s_airplay_pause_next = false;
+        uart_bridge_logf("AIRPLAY: wake silent; resuming session");
+        airplay_resume();
+    }
     vTaskDelete(NULL);
 }
 
 static void stt_record_fail(const char *error)
 {
+    const bool airplay_parked = s_airplay_pause_next;
+    s_airplay_pause_next = false;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_record.error = error;
     text_release(&s_record.text);
     s_record.state = STT_RECORD_FAILED;
     s_record_worker_busy = false;
     (void)xSemaphoreGive(s_record_lock);
+    if (airplay_parked) {
+        /* An AirPlay-paused wake that could not start recording returns to the
+         * paused session instead of leaving it parked forever. */
+        airplay_resume();
+    }
     status_led_report_error();
 }
 
@@ -2507,6 +2697,34 @@ static void stt_record_worker(void *argument)
         vTaskDelete(NULL);
         return;
     }
+    /* Live budget: 70% of the free heap at this wake/start moment, after the
+     * wake tone and before AFE/STT allocations; the recording itself streams
+     * through the ring and never reserves this amount. */
+    const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    const size_t budget_wav = ykv_stt_budget_wav_bytes(free_now);
+    ctx->budget_wav_bytes = budget_wav;
+    ctx->budget_pcm_bytes = budget_wav > YKV_STT_WAV_HEADER_BYTES
+        ? budget_wav - YKV_STT_WAV_HEADER_BYTES : 0U;
+    const unsigned budget_ms = ykv_stt_budget_ms(budget_wav);
+    {
+        (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
+        s_record.max_ms = budget_ms;
+        s_record.budget_wav_bytes = (unsigned)budget_wav;
+        (void)xSemaphoreGive(s_record_lock);
+    }
+    uart_bridge_logf("STT-REC: budget free=%lu pct=%u wav=%u ms=%u",
+                     (unsigned long)free_now, (unsigned)YKV_STT_BUDGET_PERCENT,
+                     (unsigned)budget_wav, budget_ms);
+    if (budget_wav == 0U) {
+        xSemaphoreGive(ctx->start_gate);
+        stt_record_fail("memory");
+        vSemaphoreDelete(ctx->start_gate);
+        ykv_llm_test_wipe(ctx->config);
+        free(ctx->config);
+        free(ctx);
+        vTaskDelete(NULL);
+        return;
+    }
     vSemaphoreDelete(ctx->start_gate);
     ctx->start_gate = NULL;
     uart_bridge_logf("STT-REC: ring bytes=%u free=%lu largest=%lu",
@@ -2517,23 +2735,31 @@ static void stt_record_worker(void *argument)
     size_t length = 0U;
     ctx->capture_call_us = esp_timer_get_time();
     audio_afe_capture_info_t afe_info;
+    unsigned capture_ms = ctx->followup
+        ? ctx->no_speech_limit_ms + ykv_stt_budget_ms(ctx->budget_wav_bytes)
+        : ykv_stt_budget_ms(ctx->budget_wav_bytes);
+    if (capture_ms > 3600000U) capture_ms = 3600000U;
     const esp_err_t capture = audio_product_capture_afe_pcm(
-        destination, &length, sizeof(destination),
-        ctx->followup ? ctx->no_speech_limit_ms + STT_RECORD_MAX_MS
-                      : STT_RECORD_MAX_MS,
+        destination, &length, sizeof(destination), capture_ms,
         &s_record_stop, stt_record_block, ctx, &afe_info);
     /* A burst that never reached the voiced-span threshold must be treated as
      * silence even though the transient speech bit may be set. */
     if (ctx->followup && ctx->ended == STT_RECORD_END_NO_SPEECH && !ctx->abort) {
         ctx->speech = false;
     }
+    const bool no_speech = capture == ESP_OK &&
+                           ctx->ended == STT_RECORD_END_NO_SPEECH &&
+                           !s_record_stop_requested && !s_record_stop &&
+                           ctx->budget_exhausted == false;
+    const bool stopped_by_user = capture == ESP_OK && s_record_stop_requested;
+    const bool too_short = capture == ESP_OK && !no_speech &&
+                            !stopped_by_user &&
+                            ctx->captured < STT_RECORD_MIN_SEND_BYTES;
     const char *error = NULL;
     if (capture != ESP_OK) {
         error = capture == ESP_ERR_INVALID_STATE ? "audio_unavailable"
                                                  : "capture_failed";
-    } else if (ctx->ended == STT_RECORD_END_NO_SPEECH) {
-        error = "no_speech";
-    } else if (ctx->captured < STT_RECORD_MIN_SEND_BYTES) {
+    } else if (too_short) {
         error = "too_short";
     }
     uart_bridge_logf(
@@ -2549,13 +2775,18 @@ static void stt_record_worker(void *argument)
     s_record.elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
     s_record.dropped = ctx->dropped;
     s_record.speech = ctx->speech;
-    ctx->local_close = ctx->followup &&
-                       (!ctx->speech || s_record_stop_requested) &&
-                       capture == ESP_OK && !ctx->capture_failed;
+    /* A silent (no-speech) or user-stopped capture is a normal end for every
+     * start mode, not an error: no provider call, no red LED, and the upload
+     * worker returns the device to idle/wake listening. */
+    ctx->local_close = capture == ESP_OK && !ctx->capture_failed &&
+                       (no_speech || stopped_by_user ||
+                        (ctx->followup && !ctx->speech));
     if (ctx->local_close) {
-        /* Local timeout/no-speech/stop: no provider call or thinking prompt. */
         ctx->abort = true;
+        s_record.error = NULL;
+        s_record.no_speech = true;
         s_record.state = STT_RECORD_CLOSING;
+        ctx->ended = STT_RECORD_END_NO_SPEECH;
     } else if (error != NULL) {
         /* A failed capture must never be downgraded to a silent timeout. */
         ctx->capture_failed = true;
@@ -2682,6 +2913,7 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
      * whole new-turn publication below is complete and start_gate is given. */
     s_record_stop = false;
     s_record_stop_requested = false;
+    s_turn_abort = false;
     if (followup) uart_bridge_logf("FOLLOWUP: task-create start");
     if (xTaskCreatePinnedToCore(stt_record_worker, "stt_rec",
                                 STT_RECORD_TASK_STACK, ctx,
@@ -2706,6 +2938,9 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
     s_record.dropped = 0U;
     s_record.speech = false;
     s_record.followup = followup;
+    s_record.max_ms = 0U;
+    s_record.budget_wav_bytes = 0U;
+    s_record.no_speech = false;
     s_record.upstream_status = 0;
     s_record.error = NULL;
     text_release(&s_record.text);
@@ -2820,10 +3055,12 @@ static esp_err_t stt_test_record_start_post(httpd_req_t *request)
     default:
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
-    char json[96];
+    char json[128];
     (void)snprintf(json, sizeof(json),
-                   "{\"ok\":true,\"state\":\"capturing\",\"max_ms\":%u}",
-                   STT_RECORD_MAX_MS);
+                   "{\"ok\":true,\"state\":\"capturing\",\"max_ms\":0,"
+                   "\"budget_bytes\":%u}",
+                   (unsigned)ykv_stt_budget_wav_bytes(
+                       heap_caps_get_free_size(MALLOC_CAP_8BIT)));
     return send_json(request, "202 Accepted", json);
 }
 
@@ -2861,6 +3098,26 @@ bool portal_pipeline_busy(void)
                       s_pipeline.state == PIPELINE_TTS;
     (void)xSemaphoreGive(s_record_lock);
     return busy;
+}
+
+bool portal_airplay_wake_poll(void)
+{
+    if (!wake_airplay_take_detected()) return false;
+    /* An AirPlay-time wake leaves the separate AirPlay listener immediately:
+     * the AirPlay task must yield the audio session before the STT worker can
+     * play the chime and open the microphone AFE. */
+    wake_airplay_stop();
+    status_led_notify_wake_detected();
+    uart_bridge_logf("AIRPLAY-WAKE Alexa detected; parking session for command");
+    airplay_park();
+    s_airplay_pause_next = true;
+    if (!portal_wake_record_start()) {
+        s_airplay_pause_next = false;
+        uart_bridge_logf("AIRPLAY-WAKE recording start refused; resuming session");
+        airplay_resume();
+        return false;
+    }
+    return true;
 }
 
 /* OTA firmware upload. The application image embeds the selected WakeNet
@@ -3081,6 +3338,8 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     const char *error = NULL, *pipeline_error = NULL;
     pipeline_state_t pipeline_state, failed_at;
     unsigned bytes = 0U, samples = 0U;
+    unsigned max_ms = 0U, budget_wav_bytes = 0U;
+    bool no_speech = false;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     state = s_record.state;
     captured = s_record.captured;
@@ -3088,6 +3347,9 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     dropped = s_record.dropped;
     speech = s_record.speech;
     followup = s_record.followup;
+    max_ms = s_record.max_ms;
+    budget_wav_bytes = s_record.budget_wav_bytes;
+    no_speech = s_record.no_speech;
     upstream_status = s_record.upstream_status;
     error = s_record.error;
     pipeline_state = s_pipeline.state;
@@ -3242,10 +3504,19 @@ static esp_err_t stt_test_record_status_get(httpd_req_t *request)
     } else if (state == STT_RECORD_CAPTURING) {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"capturing\",\"ok\":true,\"max_ms\":%u,"
-                       "\"elapsed_ms\":%u,\"speech\":%s,\"dropped\":%u,"
-                       "\"followup\":%s}", STT_RECORD_MAX_MS, elapsed_ms,
+                       "\"budget_bytes\":%u,\"elapsed_ms\":%u,\"speech\":%s,"
+                       "\"dropped\":%u,\"followup\":%s}", max_ms,
+                       budget_wav_bytes, elapsed_ms,
                        speech ? "true" : "false", dropped,
                        followup ? "true" : "false");
+    } else if (state == STT_RECORD_CLOSING) {
+        /* Normal silent/timeout close on every start mode: informational, not
+         * an error; no red LED and no provider request. */
+        (void)snprintf(json, sizeof(json),
+                       "{\"state\":\"idle\",\"ok\":true,\"no_speech\":%s,"
+                       "\"ms\":%u,\"captured\":0}",
+                       no_speech ? "true" : "false",
+                       captured / STT_RECORD_BYTES_PER_MS);
     } else if (state == STT_RECORD_TRANSCRIBING) {
         (void)snprintf(json, sizeof(json),
                        "{\"state\":\"transcribing\",\"ok\":true,\"ms\":%u,\"captured\":%u,"
@@ -3320,6 +3591,8 @@ static bool hw_audio_sink(const uint8_t *data, size_t length, void *opaque)
  * I2S pacing (which previously caused small-window TCP stalls and DMA gaps).
  * The PSRAM-backed raw ring (up to 2 MiB, ~43 s of 24 kHz mono PCM16) absorbs
  * upload/TCP retransmit stalls far beyond the old ~1 s cushion. */
+static bool portal_audio_abort_check(void);
+
 static void tts_play_decode_task(void *argument)
 {
     tts_play_ctx_t *ctx = (tts_play_ctx_t *)argument;
@@ -3330,10 +3603,11 @@ static void tts_play_decode_task(void *argument)
      * delay a large upload by many seconds). Short files start at EOF. */
     const size_t prime = (size_t)ctx->total < TTS_PLAY_PRIME_BYTES
                              ? (size_t)ctx->total : TTS_PLAY_PRIME_BYTES;
-    while (!ctx->stop && xStreamBufferBytesAvailable(ctx->ring) < prime) {
+    while (!ctx->stop && !portal_audio_abort_check() &&
+           xStreamBufferBytesAvailable(ctx->ring) < prime) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
-    while (!ctx->stop && consumed < ctx->total) {
+    while (!ctx->stop && !portal_audio_abort_check() && consumed < ctx->total) {
         const size_t got = xStreamBufferReceive(ctx->ring, raw, sizeof(raw),
                                                 pdMS_TO_TICKS(50));
         if (got == 0U) continue;
@@ -3366,6 +3640,7 @@ static void tts_play_decode_task(void *argument)
     xSemaphoreGive(ctx->done);
     vTaskDelete(NULL);
 }
+
 
 /* ---- Device-side STT -> LLM -> TTS -> Voice HAT pipeline ------------------ */
 
@@ -3643,13 +3918,18 @@ static void pipeline_play_task(void *argument)
     const int64_t prime_started = esp_timer_get_time();
     size_t prime = 8192U;
     if (prime > ctx->ring_capacity) prime = ctx->ring_capacity;
-    while (!ctx->stop && !ctx->eof &&
+    while (!ctx->stop && !ctx->eof && !portal_audio_abort_check() &&
            pipeline_ring_available(&ctx->ring) < prime) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
+    if (portal_audio_abort_check()) ctx->stop = true;
     ctx->prime_ms = (esp_timer_get_time() - prime_started) / 1000;
     bool waiting = false;
     while (!ctx->stop) {
+        if (portal_audio_abort_check()) {
+            ctx->stop = true;
+            break;
+        }
         if (ctx->failed || ctx->playback.error != ESP_OK) break;
         /* End of stream: leave immediately once every byte has been consumed.
          * Waiting on an empty ring after the provider ended leaves the TX
@@ -3704,6 +3984,7 @@ static esp_err_t pipeline_tts_start(void *opaque)
     /* The TTS answer is now playable (2xx + valid WAV header): fade the
      * thinking prompt out before the decode task enables the amplifier. */
     ykv_thinking_stop();
+    if (portal_audio_abort_check()) return ESP_FAIL;
     if (ctx->gain_percent < YKV_TTS_PLAYBACK_GAIN_MIN_PERCENT ||
         ctx->gain_percent > YKV_TTS_PLAYBACK_GAIN_MAX_PERCENT) {
         ctx->gain_percent = YKV_TTS_PLAYBACK_GAIN_DEFAULT_PERCENT;
@@ -3766,12 +4047,13 @@ static esp_err_t pipeline_stream_write(void *opaque, const uint8_t *data,
     if (ctx->ring.block_count == 0U || ctx->ring.lock == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (ctx->failed || ctx->playback.error != ESP_OK || ctx->stop) {
+    if (ctx->failed || ctx->playback.error != ESP_OK || ctx->stop ||
+        portal_audio_abort_check()) {
         return ESP_FAIL;
     }
     size_t sent = 0U;
     while (sent < length) {
-        if (ctx->failed || ctx->stop) return ESP_FAIL;
+        if (ctx->failed || ctx->stop || portal_audio_abort_check()) return ESP_FAIL;
         const size_t ask = length - sent;
         const int64_t blocked_started = esp_timer_get_time();
         const size_t pushed = pipeline_ring_send(&ctx->ring, data + sent, ask,
@@ -3830,7 +4112,7 @@ static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
     s_pipeline.llm_status = stage == PIPELINE_LLM ? status : s_pipeline.llm_status;
     s_pipeline.tts_status = stage == PIPELINE_TTS ? status : s_pipeline.tts_status;
     (void)xSemaphoreGive(s_record_lock);
-    status_led_report_error();
+    if (!s_turn_abort) status_led_report_error();
     uart_bridge_logf("PIPE: failed stage=%s error=%s status=%d",
                      pipeline_state_name(stage), error, status);
 }
@@ -4418,6 +4700,7 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
         if (got <= 0) { receive_failed = true; break; }
         timeouts = 0U;
         received += (size_t)got;
+        if (s_turn_abort) { decode_failed = true; break; }
         if (decode_failed) continue; /* drain the body so the 400 is delivered */
         if (ctx.failed) { decode_failed = true; continue; }
         size_t sent = 0U;
@@ -4514,11 +4797,19 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     s_callbacks = *callbacks;
     s_generation = initial_generation;
     stt_test_ready_refresh(s_allow_insecure);
+    /* AirPlay (RAOP) receiver: RTSP on TCP 5000 plus UDP audio/control/timing.
+     * An ANNOUNCE preempts an active voice turn through the prepare callback. */
+    if (s_config->network.device_name[0] != '\0') {
+        airplay_set_device_name(s_config->network.device_name);
+    }
+    ykv_http_set_abort_check(portal_audio_abort_check);
+    airplay_set_callbacks(&kAirplayCallbacks, NULL);
+    airplay_start();
     httpd_config_t configuration = HTTPD_DEFAULT_CONFIG();
-    configuration.max_uri_handlers = 32U;
-    /* Reserve lwIP sockets for the LLM/TTS outbound HTTP clients; the default
-     * 7 server sessions can exhaust CONFIG_LWIP_MAX_SOCKETS=10. */
-    configuration.max_open_sockets = 4U;
+    configuration.max_uri_handlers = 40U;
+    /* Extra sockets serve the log panel, AirPlay and the outbound
+     * STT/LLM/TTS clients with CONFIG_LWIP_MAX_SOCKETS=16. */
+    configuration.max_open_sockets = 6U;
     /* The LLM/TTS test-panel proxies perform HTTPS from the HTTP worker task. */
     configuration.stack_size = 12288U;
     /* Required for the wildcard captive-probe fallback route to match; the
@@ -4532,6 +4823,8 @@ esp_err_t portal_server_start(const ykv_app_config_t *initial,
     if (httpd_start(&s_server, &configuration) != ESP_OK) goto fail;
     const httpd_uri_t routes[] = {
         {.uri = "/", .method = HTTP_GET, .handler = root_get},
+        {.uri = "/api/logs", .method = HTTP_GET, .handler = logs_get},
+        {.uri = "/api/logs/stream", .method = HTTP_GET, .handler = logs_stream_get},
         {.uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_get},
         {.uri = "/api/config", .method = HTTP_GET, .handler = config_get},
         {.uri = "/api/config", .method = HTTP_POST, .handler = config_post},

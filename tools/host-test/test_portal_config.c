@@ -299,7 +299,7 @@ static void test_numeric_bounds(void)
         "{\"tts\":{\"max_chars\":1}}",
         "{\"tts\":{\"speed\":49}}",
         "{\"tts\":{\"speed\":201}}",
-        "{\"stt\":{\"max_upload_bytes\":1048577}}",
+        "{\"stt\":{\"max_upload_bytes\":\"big\"}}",
         "{\"stt\":{\"timeout_s\":03}}",
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
@@ -316,6 +316,12 @@ static void test_numeric_bounds(void)
     TEST_ASSERT_EQUAL_UINT16(121, candidate.stt.timeout_s);
     TEST_ASSERT_EQUAL_UINT16(600, candidate.llm.timeout_s);
     TEST_ASSERT_EQUAL_UINT16(65535, candidate.tts.timeout_s);
+    /* The removed STT upload cap is ignored on input (old backups/configs
+     * stay loadable) and is no longer serialized into backups. */
+    apply_ok(&current, "{\"stt\":{\"max_upload_bytes\":192044}}", &candidate);
+    char backup[APP_CONFIG_POST_MAX];
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json(&candidate, true, backup, sizeof(backup)));
+    TEST_ASSERT_NULL(strstr(backup, "max_upload_bytes"));
     /* The authoritative schema is version 4 (character-cap fields removed). */
     TEST_ASSERT_EQUAL_UINT32(4U, APP_CONFIG_SCHEMA_VERSION);
     TEST_ASSERT_EQUAL_UINT32(4U, candidate.version);
@@ -705,6 +711,28 @@ static void test_wifi_update_preserves_stage_and_complete(void)
     TEST_ASSERT_EQUAL_STRING("Bearer llm-canary-0002",
                              candidate.llm.authorization_value);
     TEST_ASSERT_EQUAL_STRING("alloy", candidate.voice_id);
+
+    /* Legacy backup carrying stt.max_upload_bytes restores; the field is
+     * dropped from the serialized output. */
+    char old_backup[APP_CONFIG_POST_MAX];
+    TEST_ASSERT_TRUE(ykv_app_config_backup_json(&current, true, old_backup,
+                                               sizeof(old_backup)));
+    TEST_ASSERT_NULL(strstr(old_backup, "max_upload_bytes"));
+    char injected[APP_CONFIG_POST_MAX];
+    const char *stt = strstr(old_backup, "\"stt\":{");
+    TEST_ASSERT_NOT_NULL(stt);
+    const size_t at = (size_t)(stt - old_backup);
+    const int n = snprintf(injected, sizeof(injected),
+                           "%.*s\"stt\":{\"max_upload_bytes\":192044,%s",
+                           (int)at, old_backup, old_backup + at + 7U);
+    TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(injected));
+    ykv_app_config_t restored_legacy;
+    ykv_app_config_defaults(&restored_legacy);
+    TEST_ASSERT_EQUAL_INT(YKV_CONFIG_INPUT_OK,
+        ykv_app_config_apply_backup_json(&current, injected, strlen(injected),
+                                         &restored_legacy, &error));
+    TEST_ASSERT_EQUAL_STRING("test-ssid", restored_legacy.network.ssid);
+    TEST_ASSERT_EQUAL_STRING("http://stt.local/v1", restored_legacy.stt.base_url);
 }
 
 static void test_stage_record_validity_and_attempt_marker(void)

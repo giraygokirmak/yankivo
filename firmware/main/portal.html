@@ -78,7 +78,7 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <label><input form="settings" id="sconfigured" type="checkbox" disabled> Mevcut Authorization kayıtlı</label>
 <label for="slang">Dil</label><input form="settings" id="slang" class="small" value="tr">
 <label for="stimeout">Zaman aşımı (s)</label><input form="settings" id="stimeout" class="small" type="number" value="30">
-<label for="smax">Azami yükleme (bayt; 44 + 320’nin katı)</label><input form="settings" id="smax" class="small" type="number" min="364" max="192044" step="320" value="192044">
+
 <label for="stt-silence">Sessizlikte bitiş (300…2000 ms)</label><input id="stt-silence" class="small" type="number" min="300" max="2000" step="50" value="600">
 <span class="muted">Sesli yanıtın hoparlörden çalınması tamamen bitince mikrofon hemen açılır; uyanma sözü ve chime tekrarlanmaz. Konuşma hiç başlamazsa ilk kayıtla aynı 6 saniyelik sürede oturum yerel olarak kapanır. Konuşma başladıktan sonraki kayıt bitişini yukarıdaki sessizlik süresi belirler; konuşma algılanan her yanıtın ardından dinleme yenilenir.</span>
 <div><strong>Özel başlıklar</strong> <button type="button" id="stt-add-header">Başlık ekle</button></div>
@@ -100,6 +100,13 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <div><button type="button" id="backup-restore">Yedeği geri yükle</button></div>
 <div id="backup-status" class="muted" role="status"></div>
 </fieldset>
+<fieldset id="log-panel"><legend>UART log (canlı)</legend>
+<p class="muted">Normalde kapalıdır. Açıldığında cihazın son log satırları yüklenir ve yeni satırlar birkaç saniyede bir sona eklenir (tail). Yalnızca tanılama amaçlıdır; parola ve yetkilendirme değerleri loglanmaz.</p>
+<div><button type="button" id="log-toggle">Logu aç</button><button type="button" id="log-clear">Temizle</button></div>
+<label for="log-filter">Süz (isteğe bağlı)</label><input id="log-filter" placeholder="ör. STT-REC, AIRPLAY" autocomplete="off">
+<pre id="log-output" class="muted" style="max-height:26em;overflow:auto;background:#eef1f6;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+<div id="log-status" class="muted" role="status"></div>
+</fieldset>
 <fieldset><legend>Cihaz tanılama</legend>
 <dl>
 <dt>Yazılım sürümü</dt><dd id="d-fw">—</dd>
@@ -112,10 +119,21 @@ fieldset{background:white;border:1px solid #ccd2dd;border-radius:8px;margin:15px
 <dt>Yapılandırma nesli</dt><dd id="d-gen">—</dd>
 <dt>Boş bellek</dt><dd id="d-heap">—</dd>
 <dt>Portal varlığı</dt><dd id="d-asset">—</dd>
+<dt>AirPlay alıcı</dt><dd id="d-airplay">—</dd>
+<dt>AirPlay medya durumu</dt><dd id="d-airplay-media">—</dd>
+<dt>AirPlay son hata</dt><dd id="d-airplay-error">—</dd>
 </dl>
 </fieldset>
+<fieldset id="airplay-panel"><legend>AirPlay hoparlör (AirPlay 1 / RAOP)</legend>
+<p class="muted">Cihaz LAN üzerinde AirPlay 1 (RAOP) hoparlörü olarak <code>_raop._tcp</code> mDNS reklamı ve TCP 5000 RTSP sunucusu ile görünür. iPhone, Mac, Apple Music, iTunes ve uyumlu AirPlay (RAOP) istemcileri AES-128 şifreli ALAC veya L16 PCM sesi doğrudan gönderebilir. AirPlay 2/HomeKit eşleştirmesi gerektiren modern istemciler desteklenmez ve hata olarak bildirilir. Çalma sırasında “Alexa” uyanma sözü etkin kalır: uyanınca AirPlay duraklatılır (PAUSED); komut verilirse oturum sonlandırılır ve komut normal STT→LLM→TTS akışıyla yanıtlanır, komut verilmezse AirPlay kaldığı yerden devam eder. AirPlay başlarken sürmekte olan ses turu kesilir.</p>
+<dl>
+<dt>Aygıt kimliği (MAC)</dt><dd id="airplay-id">—</dd>
+<dt>Cihaz adı</dt><dd id="airplay-name">—</dd>
+</dl>
+<div id="airplay-error" class="error" role="status"></div>
+</fieldset>
 <p class="muted">Authorization alanları boş bırakılırsa mevcut değerler korunur. Hiçbir sır, Wi‑Fi parolası veya maskeli kopyası normal ayar görünümlerinden geri okunmaz; yalnızca bu sayfadaki açık “Yedeği indir” düğmesi düz metin yedek dosyası üretir. Sağlayıcı URL’sinin yolu tam olarak <code>/v1</code> olmalıdır. Panel kaydet düğmeleri yalnızca ilgili test kaydını (llmtest/ttstest/stttest) günceller; ürün yapılandırmasını (appcfg) güncellemek için üstteki ana kaydet düğmesini kullanın.</p>
-<p class="muted">Bu kart için kayıt üst sınırı en fazla 6 saniye (192044 bayt WAV) ve TTS WAV yanıtı 192 KiB’tir. Kayıt yolu 36 katsayılı FIR süzgeç ve 3:1 seyreltme ile 16 kHz mono PCM üretir; VAD, AEC ve oturum/araç yoktur; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. WakeWord modeli (“Alexa”) ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Alexa” kabulü anlamına gelmez.</p>
+<p class="muted">Kayıt süresi sabit değildir: oturum başlarken boş belleğin %70’i kadar WAV girişine izin verilir (44 + 320’nin katı) ve bu bütçe önceden ayrılmaz. Kayıt yolu iki mikrofonlu AFE (AEC, SE/BSS, VADNet, AGC) ve NSNet2 ile 16 kHz mono PCM üretir; kayıt penceresi kullanıcının konuştuğu süreyi de içerir. Konuşma hiç algılanmazsa kayıt hata sayılmaz, sessizlik süresi sonunda dinlemeye dönülür. WakeWord modeli (“Alexa”) ve fiziksel ses kabulü ayrı cihaz testlerine tabidir; bir turun başarısı otomatik olarak “Alexa” kabulü anlamına gelmez.</p>
 <fieldset id="ota"><legend>Yazılım güncelleme (OTA)</legend>
 <p class="muted">Yalnızca güvendiğiniz ağda kullanın. Yükleme, uygulama yazılımını ve gömülü “Alexa” uyanma modelini birlikte günceller; işlem sırasında cihaz meşgul edilir ve başarılı yüklemeden sonra yeniden başlatılır. Mevcut yapılandırma ve test kayıtları korunur.</p>
 <dl>
@@ -174,6 +192,17 @@ function renderDiagnostics(d){
  $('d-gen').textContent=text(d.generation);
  $('d-heap').textContent=text(d.free_heap)+' bayt';
  $('d-asset').textContent=text(d.portal_asset_bytes)+' bayt';
+ const airplay=d.airplay||{};
+ $('d-airplay').textContent=(airplay.tcp_ready?'Port 5000 açık':'Port 5000 kapalı')+' · '+(airplay.active?'etkin':'boşta')+(airplay.parked?' (duraklatıldı)':'')+' · bağlantı '+Number(airplay.connections||0);
+ $('airplay-id').textContent=text(airplay.device_id||'—');
+ $('airplay-name').textContent=text(airplay.device_name||'—');
+ $('d-airplay-media').textContent=text(airplay.media_state||'IDLE')+(airplay.encrypted?' (AES-128)':'');
+ const airplayErr=String(airplay.error_code||'');
+ $('d-airplay-error').textContent=airplayErr?(airplayErr+(airplay.error_detail?' — '+airplay.error_detail:'')):'Yok';
+ if(airplayErr){
+  const map={unsupported_format:'Ses biçimi desteklenmiyor; yalnızca 44,1/48 kHz 16 bit ALAC veya L16 PCM kullanın.',unsupported_pairing:'AirPlay 2/HomeKit eşleştirmesi gereken istemci desteklenmiyor; AirPlay (RAOP) hoparlörünü kullanın.',encryption_key:'Oturum anahtarı çözülemedi; sertifika/anahtar uyuşmazlığı.',decoder:'ALAC çözücüsü başlatılamadı.',audio_busy:'Hoparlör başka bir oturumla meşgul; sonra tekrar deneyin.',audio_failed:'Voice HAT ses çıkışı başarısız.',memory:'Cihazda yeterli bellek yok.',listener:'RTSP 5000 portu dinlenemiyor.',socket:'UDP ses/kontrol/zamanlama soketi açılamadı.'};
+  $('airplay-error').textContent=(map[airplayErr]||('AirPlay hatası: '+airplayErr))+(airplay.error_detail&&!map[airplayErr]?' ('+airplay.error_detail+')':'');
+ }else{ $('airplay-error').textContent=''; }
  if(!d.sta_connected&&d.last_error){
   const map={auth_failed:'Wi‑Fi parolası reddedildi (kimlik doğrulama hatası). Parolayı kontrol edip tekrar deneyin.',ap_not_found:'Wi‑Fi ağı bulunamadı. SSID’yi kontrol edip tekrar deneyin.',join_timeout:'Wi‑Fi katılımı zaman aşımına uğradı. Tekrar deneyin.',join_failed:'Wi‑Fi ağına katılım başarısız oldu. Ayarları kontrol edip tekrar deneyin.'};
   report((map[d.last_error]||('Wi‑Fi katılımı başarısız: '+d.last_error))+' Kurulum AP açık; aşağıdan tekrar kaydedebilirsiniz.',true);
@@ -195,7 +224,7 @@ async function load(){
   $('open').checked=false;
   $('wifi-state').textContent=c.wifi.password_configured?'Kayıtlı parola var; değeri gösterilmez.':'Kayıtlı parola yok.';
   service(c.stt,'s');
-  $('smax').value=Number(c.stt.max_upload_bytes||192044);
+
   service(c.llm,'l');
   service(c.tts,'t');
   $('slang').value=text(c.stt.language||'tr');$('voice').value=text(c.tts.voice_id);
@@ -241,7 +270,7 @@ $('settings').addEventListener('submit',async event=>{event.preventDefault();
   let body;
   if(fullSave){
    body={wifi,
-   stt:{base_url:$('surl').value,model_id:$('smodel').value,authorization_header:$('sauth').value,language:$('slang').value,timeout_s:Number($('stimeout').value),max_upload_bytes:Number($('smax').value)},
+   stt:{base_url:$('surl').value,model_id:$('smodel').value,authorization_header:$('sauth').value,language:$('slang').value,timeout_s:Number($('stimeout').value)},
    llm:{base_url:$('lurl').value,model_id:$('lmodel').value,authorization_header:$('lauth').value,timeout_s:Number($('ltimeout').value)},
    tts:{base_url:$('turl').value,model_id:$('tmodel').value,authorization_header:$('tauth').value,voice_id:$('voice').value,timeout_s:Number($('ttimeout').value),speed:Number($('speed').value)}};
   }else{
@@ -794,7 +823,7 @@ function sttError(v,r){
  if(v.error==='invalid_wav')return Error('Kayıt geçerli WAV olarak algılanmadı.');
  if(v.error==='too_large')return Error('Kayıt cihaz için çok büyük.');
  if(v.error==='too_short')return Error('Kayıt çok kısa; düğmeye bastıktan sonra konuşun.');
- if(v.error==='no_speech')return Error('Konuşma algılanmadı; kayıt sessizlik nedeniyle gönderilmedi.');
+ if(v.error==='no_speech')return Error('Konuşma algılanmadı; dinlemeye dönüldü.');
  if(v.error==='busy')return Error('Cihazda zaten bir kayıt sürüyor.');
  if(v.error==='not_recording')return Error('Kayıt veya takip oturumu zaten durmuş.');
  if(v.error==='memory')return Error('Cihazda yeterli bellek yok.');
@@ -842,6 +871,9 @@ async function sttDevPoll(){
    if(v.text!=null)$('stt-response').textContent=text(v.text);
    if(v.answer)$('llm-response').textContent=text(v.answer);
    sttStatus(kind,true);
+   sttDevIdle();return;
+  }else if(v.no_speech){
+   sttStatus('Konuşma algılanmadı; kayıt sessizlik nedeniyle gönderilmedi ve dinlemeye dönüldü.');
    sttDevIdle();return;
   }else{sttDevIdle();return;}
  }catch(e){sttStatus('STT isteği başarısız: '+e.message,true);sttDevIdle();return;}
@@ -987,14 +1019,51 @@ $('stt-record').addEventListener('click',async()=>{
   };
   rec.start();
   button.textContent='Kaydı durdur ve gönder';button.disabled=false;
-  sttStatus('Kaydediliyor… En fazla 30 saniye.');
+  sttStatus('Kaydediliyor…');
   $('stt-response').textContent='';
-  sttTimer=setTimeout(()=>{if(sttRecorder){try{sttRecorder.stop();}catch(_){}}},30000);
+  sttTimer=null;
  }catch(e){button.disabled=false;sttStatus('Mikrofon açılamadı: '+e.message,true);}
 });
 load().then(()=>{loadLlmTest();loadTtsTest();loadSttTest();});
 loadOta();
 sttDevPoll();
+let logOpen=false,logTimer=null,logCursor=0;
+function logStatus(s,bad=false){const el=$('log-status');el.textContent=s;el.className=bad?'error':'muted';}
+function logAppend(textValue){
+ const output=$('log-output');const filter=$('log-filter').value.trim().toLowerCase();
+ const lines=String(textValue||'').split('\n');
+ let added=[];
+ for(const line of lines){if(!line)continue;if(filter&&!line.toLowerCase().includes(filter))continue;added.push(line);}
+ if(!added.length)return;
+ const nearBottom=output.scrollTop+output.clientHeight>=output.scrollHeight-30;
+ output.textContent=(output.textContent?output.textContent+'\n':'')+added.join('\n');
+ while(output.textContent.length>120000){const cut=output.textContent.indexOf('\n',output.textContent.length-100000);if(cut<0)break;output.textContent=output.textContent.slice(cut+1);}
+ if(nearBottom)output.scrollTop=output.scrollHeight;
+}
+async function logPoll(){
+ logTimer=null;if(!logOpen)return;
+ try{
+  const r=await fetch('/api/logs?since='+encodeURIComponent(logCursor),{cache:'no-store'});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const v=await r.json();
+  if(v.truncated)logStatus('Eski log satırlarının bir kısmı halka tampondan düştü.');
+  logAppend(v.lines);
+  logCursor=Number(v.cursor||v.total||logCursor);
+  if(r.ok&&$('log-status').className==='error')logStatus('');
+ }catch(e){logStatus('Log akışı koptu: '+e.message,true);}
+ if(logOpen)logTimer=setTimeout(logPoll,1500);
+}
+$('log-toggle').addEventListener('click',()=>{
+ logOpen=!logOpen;
+ $('log-toggle').textContent=logOpen?'Logu kapat':'Logu aç';
+ if(logOpen){
+  logCursor=0;$('log-output').textContent='';logStatus('Log akışı açılıyor…');
+  logPoll();
+ }else{
+  if(logTimer){clearTimeout(logTimer);logTimer=null;}logStatus('Log kapalı.');
+ }
+});
+$('log-clear').addEventListener('click',()=>{$('log-output').textContent='';});
 setInterval(()=>{if(sttDevState==='idle'&&!sttDevTimer&&!document.hidden)sttDevPoll();},2000);
 setInterval(()=>loadDiagnostics(true),2000);
 </script>

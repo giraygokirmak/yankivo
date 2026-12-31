@@ -1,5 +1,7 @@
 #include "wifi_mgmt.h"
 #include "captive_portal.h"
+#include "airplay.h"
+#include "airplay_proto.h"
 #include "status_led.h"
 #include "uart_bridge.h"
 
@@ -8,6 +10,7 @@
 #include "esp_netif_sntp.h"
 #include "esp_sntp.h"
 #include "esp_wifi.h"
+#include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/timers.h"
@@ -53,6 +56,48 @@ static void apply_mdns(void)
         (void)mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
         uart_bridge_logf("Portal mDNS: http://%s.local", name);
     }
+    /* AirPlay (RAOP, AirPlay 1) advertisement: iOS/macOS/Apple Music and
+     * pyatv browse _raop._tcp and read the instance name (MAC@Name) plus the
+     * AirPlay 1 TXT records below. The MAC-derived device id keeps the mDNS
+     * instance, RTSP /info deviceID, Apple-Challenge response and diagnostics
+     * consistent. */
+    airplay_set_device_name(name);
+    uint8_t mac[6];
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) memset(mac, 0, sizeof(mac));
+    char device_id[16];
+    char instance[96];
+    airplay_format_device_id(mac, device_id, sizeof(device_id));
+    airplay_raop_instance(mac, airplay_device_name(), instance, sizeof(instance));
+    mdns_txt_item_t raop_txt[] = {
+        {"txtvers", "1"},
+        {"ch", "2"},
+        {"cn", "0,1"},
+        {"et", "0,1"},
+        {"sv", "false"},
+        {"da", "true"},
+        {"sr", "44100"},
+        {"ss", "16"},
+        {"pw", "false"},
+        {"vn", "65537"},
+        {"tp", "TCP,UDP"},
+        {"vs", "105.1"},
+        {"am", "Yankivo1,1"},
+        {"sf", "0x4"},
+        {"md", "0,2"},
+        {"ek", "1"},
+        {"fv", "yankivo-1.0"},
+    };
+    const esp_err_t raop_err = mdns_service_add(
+        instance, "_raop", "_tcp", 5000, raop_txt,
+        sizeof(raop_txt) / sizeof(raop_txt[0]));
+    if (raop_err == ESP_OK) {
+        uart_bridge_logf("AirPlay mDNS: _raop._tcp port=5000 instance=%s",
+                         instance);
+    } else {
+        uart_bridge_logf("AirPlay mDNS registration failed: %ld",
+                         (long)raop_err);
+    }
+    (void)device_id;
 }
 
 static void retry_timer_callback(TimerHandle_t timer)
@@ -100,9 +145,8 @@ static esp_err_t configure_ap_dhcp_dns(void)
     if (ap == NULL) return ESP_ERR_INVALID_STATE;
     esp_netif_dns_info_t dns;
     memset(&dns, 0, sizeof(dns));
-    /* CONFIG_LWIP_IPV6 is disabled: lwIP's IP_ADDR4 expects an ip4_addr_t*. */
-    dns.ip.type = ESP_IPADDR_TYPE_V4;
-    IP_ADDR4(&dns.ip.u_addr.ip4, 192, 168, 4, 1);
+    /* IPv6-capable build: ip_addr_t is a union; IP_ADDR4 takes ip_addr_t*. */
+    IP_ADDR4(&dns.ip, 192, 168, 4, 1);
     /* Stop our own DHCP server (not the client) to change options atomically. */
     (void)esp_netif_dhcps_stop(ap);
     esp_err_t result = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
@@ -219,10 +263,14 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap)
     (void)strncpy((char *)wifi.sta.ssid, config->network.ssid, sizeof(wifi.sta.ssid) - 1U);
     (void)strncpy((char *)wifi.sta.password, config->network.password,
                   sizeof(wifi.sta.password) - 1U);
+    /* WPA3-SAE capable with WPA2 transition; PMF capable, not forced so
+     * existing WPA2 APs keep joining. Threshold stays WPA2 for a secured
+     * target because SAE is attempted when the AP advertises it. */
     wifi.sta.threshold.authmode = config->network.password[0] != '\0'
                                       ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     wifi.sta.pmf_cfg.capable = true;
     wifi.sta.pmf_cfg.required = false;
+    wifi.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     wifi.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wifi.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
 

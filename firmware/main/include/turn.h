@@ -37,6 +37,10 @@ void turn_exclusive_release(void);
 void turn_poll(void);
 void turn_set_status(turn_status_fn callback);
 bool turn_is_busy(void);
+/* Cooperatively interrupt an in-flight turn (capture stop or between STT/LLM/
+ * TTS stages) when an AirPlay ANNOUNCE preempts the speaker. The worker returns
+ * to IDLE without latching a red error for the cancellation. */
+void turn_cancel_active(void);
 const char *turn_last_error(void);
 
 #endif

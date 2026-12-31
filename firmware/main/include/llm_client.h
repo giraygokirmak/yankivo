@@ -13,7 +13,8 @@
 #define YKV_STT_RESPONSE_MAX (8U * 1024U)
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U
-#define YKV_STT_TEST_MAX_WAV_BYTES (1024U * 1024U)
+/* Upload, streaming STT and browser-upload limits are live session budgets
+ * (70% of free heap, see stt_budget.h); no compile-time WAV cap remains. */
 
 #ifndef YKV_TEXT_DELTA_FN_DEFINED
 #define YKV_TEXT_DELTA_FN_DEFINED
@@ -25,6 +26,7 @@ typedef struct ykv_stt_stream_s ykv_stt_stream_request_t;
 
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                const uint8_t *wav, size_t wav_length,
+                               size_t max_wav_bytes,
                                char *text, size_t text_size);
 esp_err_t ykv_direct_chat(const ykv_app_config_t *config,
                          const char *system_prompt, const char *text,
@@ -61,7 +63,7 @@ esp_err_t ykv_llm_test_chat(const ykv_llm_test_config_t *config,
  * failure. status_out receives the upstream HTTP status once headers arrive. */
 esp_err_t ykv_stt_test_transcribe(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
-    size_t wav_length,
+    size_t max_wav_bytes, size_t wav_length,
     bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
                        size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out);
@@ -73,6 +75,7 @@ esp_err_t ykv_stt_test_transcribe(
  * even when the upstream call fails. */
 esp_err_t ykv_stt_test_transcribe_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t max_wav_bytes,
     bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
                      size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
@@ -82,13 +85,14 @@ esp_err_t ykv_stt_test_transcribe_stream(
  * transcript/answer fragment before the provider stream ends. */
 esp_err_t ykv_stt_test_transcribe_ex(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
-    size_t wav_length,
+    size_t max_wav_bytes, size_t wav_length,
     bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
                        size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
     ykv_text_delta_fn on_delta, void *delta_ctx);
 esp_err_t ykv_stt_test_transcribe_stream_ex(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t max_wav_bytes,
     bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
                      size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
@@ -143,4 +147,9 @@ esp_err_t ykv_pipeline_llm_tts_stream(
     const char *transcript, char *answer, size_t answer_size,
     int *llm_status_out, ykv_text_delta_fn on_llm_delta, void *llm_ctx,
     ykv_tts_stream_request_t *tts_stream);
+
+/* Optional cooperative cancellation hook for in-flight HTTP streams (used
+ * when an AirPlay ANNOUNCE preempts an active turn). Checked between socket
+ * reads; it must not block. */
+void ykv_http_set_abort_check(bool (*check)(void));
 #endif

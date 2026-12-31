@@ -61,6 +61,9 @@ idf_component_register(
          "portal_server.c" "llm_client.c" "turn.c"
          "llm_test_config.c" "llm_test_store.c"
          "json_protocol.c" "ota_support.c" "wav.c" "wake.c"
+         "stt_budget.c" "log_ring.c"
+         "airplay_proto.c" "airplay.c"
+         "third_party/alac_impl.c"
          ${YKV_WAKE_COMPAT_SRCS}
          "thinking_loop.c" "thinking_loop_data.c" "audio_thinking.c"
          "status_led.c" "status_led_pattern.c"
@@ -75,6 +78,11 @@ idf_component_register(
 )
 # Require warnings in the product component to fail the firmware build.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Werror)
+# The vendored ALAC decoder is kept verbatim and may emit warnings under the
+# project's -Werror policy; keep it isolated per file.
+set_source_files_properties(
+    "third_party/alac_impl.c"
+    PROPERTIES COMPILE_OPTIONS "-w")
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     get_target_property(YKV_MAIN_TARGET_TYPE ${COMPONENT_LIB} TYPE)
     if(NOT YKV_MAIN_TARGET_TYPE STREQUAL "INTERFACE_LIBRARY")

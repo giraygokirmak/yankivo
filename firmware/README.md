@@ -51,6 +51,40 @@ files or Git history.
 - The portal “Cihaz adi” (`wifi.device_name`) value is set on the STA and AP netifs with
   `esp_netif_set_hostname()` before `esp_wifi_start()`, so DHCP advertises it instead of the IDF
   default `espressif`; the same value is used for the mDNS hostname and instance name.
+- mDNS advertises the portal (`_http._tcp`) plus an AirPlay 1 (RAOP) speaker
+  (`_raop._tcp`, port 5000, instance `AABBCCDDEEFF@<device_name>` where the prefix is the STA
+  MAC). AirPlay 2 `_airplay._tcp` and the removed Chromecast `_googlecast._tcp` are not
+  advertised. `GET /api/diagnostics` includes an `airplay` object (`receiver_state`, `media_state`,
+  `error_code`, `error_detail`, `device_name`, `device_id`, `tcp_ready`, `active`, `parked`,
+  `encrypted`, `connections`).
+
+## AirPlay (RAOP, AirPlay 1) receiver
+
+- LAN audio receiver on TCP 5000 (RTSP) plus UDP audio/control/timing sockets, advertised as
+  `_raop._tcp`. Supported senders are AirPlay 1/RAOP clients (iOS/macOS AirPlay speaker selection,
+  Apple Music/iTunes RAOP, pyatv). Modern AirPlay 2/HomeKit pairing endpoints (`POST /pair-*`,
+  `/fp-setup`) are rejected with `unsupported_pairing`; optional AirPlay 1 helpers (`/feedback`,
+  `/auth-setup`) are declined without latching an error.
+- ANNOUNCE accepts 44.1/48 kHz 16-bit stereo (or mono) ALAC (`a=fmtp:` ALAC config) or
+  uncompressed L16 PCM; an L16 `a=rtpmap` wins when both are present (pyatv sends both).
+  Encrypted sessions decrypt the 16-byte AES-128-CBC session key with RSAES-OAEP (SHA-1) and a
+  static RSA-2048 key; `Apple-Challenge` is answered with a PKCS#1 v1.5 type-1 signature.
+  Unsupported codec/rate/encryption parameters are reported as `unsupported_format` /
+  `encryption_key` errors in UART logs and the WebUI diagnostics panel.
+- `SETUP` still accepts dynamic `control_port`/`timing_port` selection (`interleaved=0-1`) and
+  replies with its UDP audio/control/timing ports; the receiver also sends NTP-style timing
+  requests to the sender's timing port. `RECORD`, `FLUSH`, `PAUSE`, `SET_PARAMETER`
+  (volume/progress) and `GET_PARAMETER` (volume) are handled; `TEARDOWN` and connection loss end
+  the session.
+- Same interaction rules as the removed Chromecast receiver: an ANNOUNCE preempts/cancels an
+  active turn/STT/LLM/TTS/manual TTS; while AirPlay is playing or connecting, the normal wake
+  listener stays off and the AirPlay-time AFE wake listener uses the AirPlay audio as its AEC
+  reference. A wake word parks AirPlay (state `PAUSED`, audio session released, buffered PCM
+  kept in a PSRAM ring), plays the chime and starts the normal STT/follow-up flow. A spoken
+  command ends the AirPlay session (`airplay_request_stop()`/TEARDOWN) and the answer plays
+  through the normal TTS path; a silent/aborted turn resumes AirPlay from the paused position.
+  The wake task and the AirPlay RTSP/timing tasks use PSRAM stacks so the internal-RAM budget
+  still fits the wake/AFE model allocation.
 
 ## OTA firmware update and rollback
 

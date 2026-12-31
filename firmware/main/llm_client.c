@@ -22,6 +22,17 @@
 /* Stage-only diagnostics: piece numbers, byte counts and error names. Provider
  * bodies, URLs and header values are never logged. */
 static const char *const TTS_TAG = "ykv-tts";
+static bool (*s_abort_check)(void);
+
+void ykv_http_set_abort_check(bool (*check)(void))
+{
+    s_abort_check = check;
+}
+
+static bool http_aborted(void)
+{
+    return s_abort_check != NULL && s_abort_check();
+}
 /* The speech provider is asked for the whole answer in ONE OpenAI-compatible
  * streaming request: response_format:"pcm" + stream:true. Splitting an answer
  * into sentence pieces made every piece a separate HTTP request; each boundary
@@ -165,6 +176,10 @@ static esp_err_t read_llm_answer_cb(esp_http_client_handle_t client,
     esp_err_t result = ESP_OK;
     answer[0] = '\0';
     for (;;) {
+        if (http_aborted()) {
+            result = ESP_ERR_INVALID_STATE;
+            break;
+        }
         const int got = esp_http_client_read(client, (char *)chunk, (int)sizeof(chunk));
         if (got < 0) {
             result = ESP_FAIL;
@@ -312,6 +327,7 @@ static esp_err_t read_stt_response(esp_http_client_handle_t client,
     esp_err_t result = ESP_OK;
     text[0] = '\0';
     for (;;) {
+        if (http_aborted()) { result = ESP_ERR_INVALID_STATE; break; }
         const int got = esp_http_client_read(client, (char *)chunk, (int)sizeof(chunk));
         if (got < 0) { result = ESP_FAIL; break; }
         if (got == 0) break;
@@ -453,10 +469,11 @@ static esp_err_t request_stream_finish(request_writer_stream_t *stream)
 
 esp_err_t ykv_direct_transcribe(const ykv_app_config_t *config,
                                 const uint8_t *wav, size_t wav_length,
+                                size_t max_wav_bytes,
                                 char *text, size_t text_size)
 {
-    if (config == NULL || wav == NULL || wav_length > config->stt_max_upload_bytes ||
-        wav_length > APP_CONFIG_STT_UPLOAD_MAX || text == NULL || text_size < 2U) {
+    if (config == NULL || wav == NULL || max_wav_bytes < YKV_WAV_HEADER_BYTES ||
+        wav_length > max_wav_bytes || text == NULL || text_size < 2U) {
         return ESP_ERR_INVALID_ARG;
     }
     size_t sizes[YKV_STT_MULTIPART_PARTS];
@@ -710,7 +727,7 @@ static size_t stt_head_size(const ykv_llm_test_config_t *config, size_t parts)
 
 static esp_err_t stt_test_transcribe_cb(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
-    size_t wav_length,
+    size_t max_wav_bytes, size_t wav_length,
     bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
                        size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
@@ -719,7 +736,8 @@ static esp_err_t stt_test_transcribe_cb(
     if (status_out != NULL) *status_out = 0;
     if (text != NULL && text_size > 0U) text[0] = '\0';
     if (config == NULL || read_audio == NULL || text == NULL || text_size < 2U ||
-        wav_length < 44U || wav_length > YKV_STT_TEST_MAX_WAV_BYTES ||
+        max_wav_bytes < 44U || wav_length < 44U ||
+        wav_length > max_wav_bytes ||
         !ykv_stt_test_config_valid(config, allow_insecure_http)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -874,6 +892,7 @@ static esp_err_t write_stream_chunk(esp_http_client_handle_t client,
  * captured and returns false once the capture is complete. */
 static esp_err_t stt_test_transcribe_stream_cb(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t max_wav_bytes,
     bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
                      size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
@@ -883,6 +902,7 @@ static esp_err_t stt_test_transcribe_stream_cb(
     if (pcm_bytes_out != NULL) *pcm_bytes_out = 0U;
     if (text != NULL && text_size > 0U) text[0] = '\0';
     if (config == NULL || read_pcm == NULL || text == NULL || text_size < 2U ||
+        max_wav_bytes < YKV_WAV_HEADER_BYTES ||
         !ykv_stt_test_config_valid(config, allow_insecure_http)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -986,8 +1006,7 @@ static esp_err_t stt_test_transcribe_stream_cb(
                         break;
                     }
                     if (received > YKV_STT_STREAM_CHUNK - filled ||
-                        pcm_bytes > YKV_STT_TEST_MAX_WAV_BYTES -
-                                         YKV_WAV_HEADER_BYTES -
+                        pcm_bytes > max_wav_bytes - YKV_WAV_HEADER_BYTES -
                                          filled - received) {
                         result = ESP_ERR_INVALID_SIZE;
                         break;
@@ -1062,49 +1081,53 @@ static esp_err_t stt_test_transcribe_stream_cb(
 
 esp_err_t ykv_stt_test_transcribe(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
-    size_t wav_length,
+    size_t max_wav_bytes, size_t wav_length,
     bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
                        size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out)
 {
-    return stt_test_transcribe_cb(config, allow_insecure_http, wav_length,
-                                  read_audio, read_ctx, text, text_size,
-                                  status_out, NULL, NULL);
+    return stt_test_transcribe_cb(config, allow_insecure_http, max_wav_bytes,
+                                  wav_length, read_audio, read_ctx, text,
+                                  text_size, status_out, NULL, NULL);
 }
 
 esp_err_t ykv_stt_test_transcribe_ex(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
-    size_t wav_length,
+    size_t max_wav_bytes, size_t wav_length,
     bool (*read_audio)(void *ctx, uint8_t *buffer, size_t capacity,
                        size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
     ykv_text_delta_fn on_delta, void *delta_ctx)
 {
-    return stt_test_transcribe_cb(config, allow_insecure_http, wav_length,
-                                  read_audio, read_ctx, text, text_size,
-                                  status_out, on_delta, delta_ctx);
+    return stt_test_transcribe_cb(config, allow_insecure_http, max_wav_bytes,
+                                  wav_length, read_audio, read_ctx, text,
+                                  text_size, status_out, on_delta, delta_ctx);
 }
 
 esp_err_t ykv_stt_test_transcribe_stream(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t max_wav_bytes,
     bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
                      size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
     size_t *pcm_bytes_out)
 {
-    return stt_test_transcribe_stream_cb(config, allow_insecure_http, read_pcm,
+    return stt_test_transcribe_stream_cb(config, allow_insecure_http,
+                                         max_wav_bytes, read_pcm,
                                          read_ctx, text, text_size, status_out,
                                          pcm_bytes_out, NULL, NULL);
 }
 
 esp_err_t ykv_stt_test_transcribe_stream_ex(
     const ykv_llm_test_config_t *config, bool allow_insecure_http,
+    size_t max_wav_bytes,
     bool (*read_pcm)(void *ctx, uint8_t *buffer, size_t capacity,
                      size_t *received),
     void *read_ctx, char *text, size_t text_size, int *status_out,
     size_t *pcm_bytes_out, ykv_text_delta_fn on_delta, void *delta_ctx)
 {
-    return stt_test_transcribe_stream_cb(config, allow_insecure_http, read_pcm,
+    return stt_test_transcribe_stream_cb(config, allow_insecure_http,
+                                         max_wav_bytes, read_pcm,
                                          read_ctx, text, text_size, status_out,
                                          pcm_bytes_out, on_delta, delta_ctx);
 }
@@ -1350,6 +1373,7 @@ static esp_err_t tts_forward_data(esp_http_client_handle_t client,
     const bool unknown = data_length == 0xffffffffU;
     uint32_t left = data_length;
     while (unknown || left > 0U) {
+        if (http_aborted()) return ESP_ERR_INVALID_STATE;
         size_t want = capacity;
         if (!unknown && left < want) want = left;
         const int got = esp_http_client_read(client, (char *)buffer, (int)want);
@@ -1537,6 +1561,7 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
             }
             bool sse_done = st == YKV_LLM_SSE_DONE;
             while (result == ESP_OK && !sse_done && !stream->failed) {
+                if (http_aborted()) { result = ESP_ERR_INVALID_STATE; break; }
                 const int got = esp_http_client_read(client, (char *)buffer,
                                                      (int)TTS_STREAM_CHUNK);
                 if (got < 0) { result = ESP_FAIL; break; }

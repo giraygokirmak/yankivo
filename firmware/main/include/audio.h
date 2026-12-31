@@ -83,6 +83,17 @@ _Static_assert(sizeof(uint32_t) == 4 &&
 esp_err_t audio_init(void);
 #define AUDIO_PRODUCT_PCM_BYTES 320U
 #define AUDIO_PRODUCT_BLOCK_SAMPLES 160U
+/* Full-duplex AirPlay playback + capture: the shared audio lock is owned
+ * by the playback task; capture runs as its own task reading RX blocks. */
+esp_err_t audio_airplay_session_start(void);
+esp_err_t audio_airplay_session_stop(void);
+esp_err_t audio_airplay_write_pcm(const uint8_t *data, size_t length);
+esp_err_t audio_airplay_read_block(int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES],
+                                int16_t mic1[AUDIO_PRODUCT_BLOCK_SAMPLES],
+                                int16_t ref[AUDIO_PRODUCT_BLOCK_SAMPLES]);
+bool audio_airplay_session_active(void);
+void audio_airplay_abort_session(void);
+void audio_airplay_ref_stretch(uint32_t ppm);
 
 /* One product session retains the audio lock. Capture uses 16k PCM16 mono;
  * an optional callback receives selected PCM blocks, independently of the

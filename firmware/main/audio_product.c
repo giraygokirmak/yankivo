@@ -65,6 +65,20 @@ static void audio_ref_pop(int16_t *out, size_t frames)
     }
 }
 
+/* Prefill the reference ring with silence so the reference is delayed by the
+ * requested number of 16 kHz samples relative to the TX writes (DMA/acoustic
+ * path latency). Must be called right after audio_ref_reset(). */
+static void audio_ref_prefill(size_t frames)
+{
+    size_t count = frames;
+    if (count > AUDIO_REF_RING_SAMPLES) count = AUDIO_REF_RING_SAMPLES;
+    for (size_t i = 0U; i < count; ++i) {
+        s_ref_ring[s_ref_head] = 0;
+        s_ref_head = (s_ref_head + 1U) % AUDIO_REF_RING_SAMPLES;
+        ++s_ref_used;
+    }
+}
+
 typedef struct {
     ykv_afe_block_fn callback;
     void *ctx;
@@ -246,6 +260,7 @@ esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
  * real-time decode path and no second PCM ring/task is needed. */
 
 static bool s_product_playing;
+static bool s_cast_playing;
 static volatile esp_err_t s_play_error;
 /* One-line playback telemetry: wall time of the session and DMA underruns so a
  * slow upload or a starved TX queue is visible in the serial log. */
@@ -469,6 +484,9 @@ static esp_err_t product_write_block(const uint8_t *data, size_t length)
      * the reference still tracks the real TX stream so enabling future
      * barge-in does not change the AFE input contract. */
     audio_ref_push_playback(data, length);
+    /* An AirPlay session also runs a concurrent capture that drains the RX path,
+     * so the persistent playback RX drainer is not reading on its behalf. */
+    if (s_cast_playing) return ESP_OK;
     s_product_write_offset = (s_product_write_offset + written) % AUDIO_BLOCK_BYTES;
     return s_tone_rx_drain_errors == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -634,6 +652,159 @@ esp_err_t audio_playback_finish(void)
  * tries to take exclusive microphone control. */
 _Static_assert(AUDIO_BLOCK_BYTES == YKV_WAKE_TONE_BLOCK_OUTPUT_BYTES,
                "Wake tone block must match the shared TX DMA block");
+
+/* ---- AirPlay full-duplex playback + AEC-referenced capture --------------
+ * The AirPlay player task owns the audio session mutex for the whole playback
+ * (registering itself as the lock owner), starts/stops TX/RX, and writes
+ * I2S blocks. The capture task reads RX blocks concurrently and feeds the
+ * wake AFE using the decimated TX reference ring. */
+#define audio_airplay_REF_DELAY_SAMPLES 960U
+static audio_dsp_converter_t s_cast_conv0;
+static audio_dsp_converter_t s_cast_conv1;
+static TaskHandle_t s_cast_owner;
+static volatile bool s_cast_stop;
+static uint32_t s_cast_ref_ppm;
+
+void audio_airplay_ref_stretch(uint32_t ppm)
+{
+    s_cast_ref_ppm = ppm > 20000U ? 20000U : ppm;
+}
+
+bool audio_airplay_session_active(void)
+{
+    return s_cast_playing;
+}
+
+/* Interrupt the cast playback from another task (wake-word preemption). The
+ * I2S write in progress returns within its 100 ms timeout and the media task
+ * observes the stop flag at its next block. */
+void audio_airplay_abort_session(void)
+{
+    s_cast_stop = true;
+}
+
+esp_err_t audio_airplay_session_start(void)
+{
+    if (!s_ready || s_product_playing || s_tone_worker_shutdown_failed ||
+        s_tone_rx_task != NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* Hand the session mutex to the playback task so it can release it when
+     * playback ends or is stopped, exactly like audio_playback_start/finish. */
+    s_cast_owner = xTaskGetCurrentTaskHandle();
+    s_play_error = ESP_OK;
+    esp_err_t result = channels_disable(false);
+    if (result == ESP_OK) result = request_amplifier(false, false);
+    if (result == ESP_OK) result = preload_all_silence();
+    if (result == ESP_OK) result = i2s_channel_enable(s_tx);
+    if (result == ESP_OK) {
+        s_tx_enabled = true;
+        result = i2s_channel_enable(s_rx);
+    }
+    if (result == ESP_OK) s_rx_enabled = true;
+    if (result == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(6));
+        result = request_amplifier(true, false);
+    }
+    if (result != ESP_OK) {
+        (void)channels_disable(true);
+        s_cast_owner = NULL;
+        xSemaphoreGive(s_lock);
+        return result;
+    }
+    s_cast_stop = false;
+    s_product_playing = true;
+    s_cast_playing = true;
+    s_play_start_us = esp_timer_get_time();
+    s_play_ovf_start = s_tx_all_queue_overflow_events;
+    s_play_active_ovf_start = s_tx_queue_overflow_events;
+    s_play_dma_start = s_tx_dma_sent_count;
+    s_play_nonsilent_start = s_tx_nonsilent_sent_count;
+    s_product_write_offset = 0U;
+    audio_ref_reset();
+    audio_ref_prefill(audio_airplay_REF_DELAY_SAMPLES);
+    audio_dsp_converter_init(&s_cast_conv0);
+    audio_dsp_converter_init(&s_cast_conv1);
+    return ESP_OK;
+}
+
+esp_err_t audio_airplay_write_pcm(const uint8_t *data, size_t length)
+{
+    if (!s_cast_playing || data == NULL || length != AUDIO_BLOCK_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_cast_stop) return ESP_ERR_INVALID_STATE;
+    return audio_playback_write(data, length);
+}
+
+esp_err_t audio_airplay_read_block(int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES],
+                                int16_t mic1[AUDIO_PRODUCT_BLOCK_SAMPLES],
+                                int16_t ref[AUDIO_PRODUCT_BLOCK_SAMPLES])
+{
+    if (!s_cast_playing || mic0 == NULL || mic1 == NULL || ref == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t read = read_long_block(s_rx_discard);
+    if (read != ESP_OK) return read;
+    const int32_t *source = (const int32_t *)s_rx_discard;
+    const size_t produced0 = audio_dsp_convert_slot_s32(
+        &s_cast_conv0, source, 2U, 0U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic0);
+    const size_t produced1 = audio_dsp_convert_slot_s32(
+        &s_cast_conv1, source, 2U, 1U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic1);
+    if (produced0 != AUDIO_PRODUCT_BLOCK_SAMPLES ||
+        produced1 != AUDIO_PRODUCT_BLOCK_SAMPLES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    /* Optional drift compensation: duplicate/drop reference frames so the
+     * AEC reference stays aligned with the RX capture clock. */
+    if (s_cast_ref_ppm != 0U) {
+        static uint32_t accumulator;
+        accumulator += s_cast_ref_ppm;
+        if (accumulator >= 1000000U) {
+            accumulator -= 1000000U;
+            int16_t skip[AUDIO_PRODUCT_BLOCK_SAMPLES];
+            audio_ref_pop(skip, AUDIO_PRODUCT_BLOCK_SAMPLES);
+        }
+    }
+    audio_ref_pop(ref, AUDIO_PRODUCT_BLOCK_SAMPLES);
+    return ESP_OK;
+}
+
+esp_err_t audio_airplay_session_stop(void)
+{
+    if (!s_cast_playing) return ESP_OK;
+    s_cast_stop = true;
+    const TaskHandle_t owner = s_cast_owner;
+    if (owner != NULL && owner != xTaskGetCurrentTaskHandle()) {
+        /* Wait for the playback task to end the session itself. */
+        for (unsigned i = 0U; i < 500U && s_cast_playing; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+        return s_cast_playing ? ESP_ERR_TIMEOUT : ESP_OK;
+    }
+    if (owner != xTaskGetCurrentTaskHandle() && owner != NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint32_t elapsed_ms =
+        (uint32_t)((esp_timer_get_time() - s_play_start_us) / 1000);
+    esp_err_t result = s_play_error;
+    if (result == ESP_OK) result = product_stop_audio(false, ESP_OK, true);
+    else result = product_stop_audio(false, result, false);
+    uart_bridge_logf("CAST-PLAY: ms=%u result=%d dma_ovf=%u dma_active=%u",
+                     (unsigned)elapsed_ms, (int)result,
+                     (unsigned)(s_tx_all_queue_overflow_events - s_play_ovf_start),
+                     (unsigned)(s_tx_queue_overflow_events - s_play_active_ovf_start));
+    s_tx_pad_seen_high = 0U;
+    s_tx_pad_seen_low = 0U;
+    s_amp_seen_high = false;
+    s_amp_seen_low = false;
+    s_product_playing = false;
+    s_cast_playing = false;
+    s_cast_owner = NULL;
+    xSemaphoreGive(s_lock);
+    return result;
+}
 
 esp_err_t audio_play_wake_tone(void)
 {

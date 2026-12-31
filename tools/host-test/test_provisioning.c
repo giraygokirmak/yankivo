@@ -151,6 +151,38 @@ static void test_scan_and_diagnostics_json(void)
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"ota_slot\":\"ota_0\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"ota_state\":\"valid\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"rollback_possible\":false"));
+    ykv_provision_airplay_diag_t airplay_diag;
+    memset(&airplay_diag, 0, sizeof(airplay_diag));
+    airplay_diag.receiver_state = "PLAYING";
+    airplay_diag.media_state = "PLAYING";
+    airplay_diag.error_code = "unsupported_pairing";
+    airplay_diag.error_detail = "AirPlay 2 pair \"setup\"";
+    airplay_diag.device_name = "Salon";
+    airplay_diag.device_id = "AABBCCDDEEFF";
+    airplay_diag.tcp_ready = true;
+    airplay_diag.active = true;
+    airplay_diag.parked = false;
+    airplay_diag.encrypted = true;
+    airplay_diag.connections = 2U;
+    char adiag[4096];
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_airplay_json(
+        adiag, sizeof(adiag), "1.2.3", true, false, "192.168.1.50", true, -55,
+        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false,
+        &airplay_diag));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"airplay\":{\"receiver_state\":\"PLAYING\""));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"error_code\":\"unsupported_pairing\""));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"error_detail\":\"AirPlay 2 pair \\\"setup\\\"\""));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"device_id\":\"AABBCCDDEEFF\""));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"tcp_ready\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"active\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"parked\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"encrypted\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(adiag, "\"connections\":2"));
+    /* A NULL AirPlay diagnostic keeps the base JSON without AirPlay keys. */
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_airplay_json(
+        adiag, sizeof(adiag), "1.2.3", true, false, "192.168.1.50", true, -55,
+        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false, NULL));
+    TEST_ASSERT_NULL(strstr(adiag, "\"airplay\""));
 }
 
 static void test_portal_html_has_no_external_assets(void)
@@ -274,7 +306,7 @@ static void test_portal_html_has_no_external_assets(void)
     }
     static const char *const stt_fields[] = {
         "id=\"surl\"", "id=\"smodel\"", "id=\"sauth\"", "id=\"sconfigured\"",
-        "id=\"slang\"", "id=\"stimeout\"", "id=\"smax\"",
+        "id=\"slang\"", "id=\"stimeout\"",
     };
     static const char *const llm_fields[] = {
         "id=\"lurl\"", "id=\"lmodel\"", "id=\"lauth\"", "id=\"lconfigured\"",
@@ -533,7 +565,7 @@ static void test_portal_html_has_no_external_assets(void)
                      save > settings_form && save < form_end);
     static const char *const service_controls[] = {
         "id=\"surl\"", "id=\"smodel\"", "id=\"sauth\"", "id=\"sconfigured\"",
-        "id=\"slang\"", "id=\"stimeout\"", "id=\"smax\"",
+        "id=\"slang\"", "id=\"stimeout\"",
         "id=\"lurl\"", "id=\"lmodel\"", "id=\"lauth\"", "id=\"lconfigured\"",
         "id=\"ltimeout\"", "id=\"turl\"", "id=\"tmodel\"", "id=\"tauth\"",
         "id=\"tconfigured\"", "id=\"voice\"", "id=\"ttimeout\"", "id=\"speed\"",
@@ -559,6 +591,21 @@ static void test_portal_html_has_no_external_assets(void)
             }
         }
     }
+    /* The static STT upload cap field is gone; the UART log panel is off by
+     * default and tails on demand. */
+    TEST_ASSERT_NULL(strstr(html, "id=\"smax\""));
+    TEST_ASSERT_NULL(strstr(html, "max_upload_bytes"));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"log-panel\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"airplay-panel\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"d-airplay\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"airplay-id\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "id=\"airplay-error\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "unsupported_pairing"));
+    TEST_ASSERT_NULL(strstr(html, "Chromecast"));
+    TEST_ASSERT_NULL(strstr(html, "_googlecast"));
+    TEST_ASSERT_NULL(strstr(html, "id=\"cast-panel\""));
+    TEST_ASSERT_NOT_NULL(strstr(html, "/api/logs?since="));
+    TEST_ASSERT_NOT_NULL(strstr(html, "let logOpen=false"));
     TEST_ASSERT_NOT_NULL(strstr(html, "for(const id of ['llm-test','tts-test','stt-test'])"));
     TEST_ASSERT_NOT_NULL(strstr(html, "fs.hidden=!enabled;"));
     TEST_ASSERT_NOT_NULL(strstr(html, "fs.disabled=!enabled;"));

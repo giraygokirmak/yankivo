@@ -196,3 +196,69 @@ bool ykv_provision_diagnostics_json(
         ota_rollback_possible ? "true" : "false");
     return written > 0 && (size_t)written < output_size;
 }
+
+bool ykv_provision_diagnostics_airplay_json(
+    char *output, size_t output_size,
+    const char *firmware_version,
+    bool sta_connected, bool ap_active,
+    const char *ip_address,
+    bool rssi_valid, int rssi,
+    const char *join_state, const char *last_error,
+    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_airplay_diag_t *airplay)
+{
+    if (output == NULL || output_size == 0U) return false;
+    if (airplay == NULL) {
+        return ykv_provision_diagnostics_json(
+            output, output_size, firmware_version, sta_connected, ap_active,
+            ip_address, rssi_valid, rssi, join_state, last_error, generation,
+            free_heap, portal_asset_bytes, ota_slot, ota_state,
+            ota_rollback_possible);
+    }
+    char base[1024];
+    if (!ykv_provision_diagnostics_json(
+            base, sizeof(base), firmware_version, sta_connected, ap_active,
+            ip_address, rssi_valid, rssi, join_state, last_error, generation,
+            free_heap, portal_asset_bytes, ota_slot, ota_state,
+            ota_rollback_possible)) {
+        return false;
+    }
+    const size_t base_len = strlen(base);
+    if (base_len < 2U || base[base_len - 1U] != '}') return false;
+    char receiver[96];
+    char media[96];
+    char code[160];
+    char detail[1024];
+    char device[128];
+    char device_id[64];
+    if (!ykv_json_escape(airplay->device_id != NULL ? airplay->device_id : "",
+                         device_id, sizeof(device_id)) ||
+        !ykv_json_escape(airplay->receiver_state != NULL ? airplay->receiver_state : "IDLE",
+                         receiver, sizeof(receiver)) ||
+        !ykv_json_escape(airplay->media_state != NULL ? airplay->media_state : "IDLE",
+                         media, sizeof(media)) ||
+        !ykv_json_escape(airplay->error_code != NULL ? airplay->error_code : "",
+                         code, sizeof(code)) ||
+        !ykv_json_escape(airplay->error_detail != NULL ? airplay->error_detail : "",
+                         detail, sizeof(detail)) ||
+        !ykv_json_escape(airplay->device_name != NULL ? airplay->device_name : "",
+                         device, sizeof(device))) {
+        return false;
+    }
+    const int written = snprintf(
+        output, output_size,
+        "%.*s,\"airplay\":{\"receiver_state\":\"%s\",\"media_state\":\"%s\","
+        "\"error_code\":\"%s\",\"error_detail\":\"%s\",\"device_name\":\"%s\","
+        "\"device_id\":\"%s\","
+        "\"tcp_ready\":%s,\"active\":%s,\"parked\":%s,\"encrypted\":%s,"
+        "\"connections\":%u}}",
+        (int)(base_len - 1U), base, receiver, media, code, detail, device,
+        device_id,
+        airplay->tcp_ready ? "true" : "false",
+        airplay->active ? "true" : "false",
+        airplay->parked ? "true" : "false",
+        airplay->encrypted ? "true" : "false",
+        (unsigned)airplay->connections);
+    return written > 0 && (size_t)written < output_size;
+}

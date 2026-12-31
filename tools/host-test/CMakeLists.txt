@@ -125,6 +125,18 @@ add_test(NAME provisioning COMMAND test_provisioning)
 add_test(NAME ota_support COMMAND test_ota_support)
 add_test(NAME status_led_pattern COMMAND test_status_led_pattern)
 
+add_executable(test_airplay_proto
+    "${TEST_SOURCE_DIR}/test_airplay_proto.c"
+    "${FROZEN_FIRMWARE_DIR}/airplay_proto.c"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_airplay_proto PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${UNITY_DIR}"
+)
+ykv_test_options(test_airplay_proto)
+add_test(NAME airplay_proto COMMAND test_airplay_proto)
+
 set(CJSON_SOURCE "" CACHE FILEPATH "cJSON implementation used only by protocol host tests")
 if(NOT CJSON_SOURCE)
     message(FATAL_ERROR "Set CJSON_SOURCE to the approved IDF-compatible cJSON.c explicitly")

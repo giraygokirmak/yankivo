@@ -57,6 +57,9 @@ typedef struct {
     int peak;
     bool speech;
     stt_record_end_t ended;
+    size_t budget_wav_bytes;
+    size_t budget_pcm_bytes;
+    volatile bool budget_exhausted;
 } stt_capture_t;
 
 typedef struct {

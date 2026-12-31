@@ -1583,3 +1583,34 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `2,940,864` B (64% OTA-slot free). Wake/model validation and AFE metadata/log paths were
   exercised on device; acoustic microphone slot/far-field quality, live Alexa wake and the
   spoken "Naber" transcription with the new AFE still require a human voice test.
+
+## 2026-12-31 AirPlay 1 (RAOP) receiver replaces Chromecast/CastV2
+
+- Removed the abandoned Chromecast/CastV2 stack (`castv2.c`, `cast_media.c`, its headers,
+  local HTTP media decoders `minimp3`/`dr_flac`/`stb_vorbis`, `_googlecast._tcp` mDNS and the
+  WebUI Cast panel). The portal now shows an AirPlay receiver panel driven by the `airplay`
+  diagnostics object; unsupported codec/rate/encryption/pairing errors are shown in the WebUI and
+  written to UART logs.
+- Added a LAN AirPlay 1/RAOP receiver: `airplay_proto.c` (host-tested base64, SDP/ANNOUNCE,
+  RTSP header, RTP/control/timing parsing, challenge input, MAC device id/instance) and
+  `airplay.c` (RTSP TCP 5000, UDP audio/control/timing, Apple-Challenge RSA signature, RSAES-OAEP
+  session key, AES-128-CBC, ALAC via vendored `alac.c` or L16 PCM, 44.1 kHz -> 48 kHz output,
+  PSRAM park ring, power set volume). `wifi_mgmt.c` advertises `_raop._tcp` port 5000 with AirPlay 1
+  TXT records and instance `AABBCCDDEEFF@<device_name>` derived from the STA MAC.
+- Same interaction rules as the earlier receiver: `ANNOUNCE` preempts an active turn/stage before
+  taking the audio session; while AirPlay owns the session (`CONNECTING`/`PLAYING`/parked) the
+  normal wake listener is disabled and the AirPlay-time AFE wake listener uses the AirPlay audio as
+  its AEC reference; wake parks AirPlay (`PAUSED`, buffered PCM kept in a PSRAM ring), a spoken
+  command ends the session and runs normal TTS, a silent/aborted turn resumes from the paused
+  position. The wake task and AirPlay RTSP/timing tasks use PSRAM stacks so `wake_init()` still
+  succeeds on the N16R8 internal-RAM budget.
+- Host evidence: `test_airplay_proto` plus updated provisioning/HTML tests, full host suite 14/14
+  PASS (`-Wall -Wextra -Wpedantic -Werror`). Firmware app-only flash (`0x30000`, NVS preserved):
+  boot shows `AIRPLAY: RTSP listening port=5000 device_id=1C290423A6A8 name=yankivo`,
+  `AirPlay mDNS: _raop._tcp port=5000 instance=1C290423A6A8@yankivo`, `Wake init ... result=0`,
+  LED ready/blue. Device evidence: `/api/diagnostics` exposes `tcp_ready:true`; OPTIONS/GET
+  `/info`/Apple-Challenge signature verified (RSA-2048 PKCS#1 v1.5 payload matches challenge+IP+MAC);
+  L16 and AES-128-CBC sessions reach `PLAYING` and return to `IDLE` on TEARDOWN; pyatv 0.18 discovers
+  `yankivo` over `_raop._tcp`, streams a local WAV to completion (`PLAYING -> IDLE`) and pause
+  closes the session. AirPlay ALAC playback with a real Apple sender and the acoustic wake-word
+  park/resume flow remain physical/manual tests.

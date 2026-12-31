@@ -25,11 +25,9 @@ extern "C" {
 #define APP_CONFIG_SSID_MAX 32U
 #define APP_CONFIG_WIFI_PASS_MAX 64U
 #define APP_CONFIG_DEVICE_NAME_MAX 32U
-/* Six seconds of 16 kHz mono PCM plus its 44-byte WAV header. This is the
- * actual plain-ESP32 product arena limit, not a value silently reduced later. */
-#define APP_CONFIG_STT_UPLOAD_MAX 192044U
-#define APP_CONFIG_STT_UPLOAD_DEFAULT APP_CONFIG_STT_UPLOAD_MAX
-#define APP_CONFIG_STT_UPLOAD_STEP 320U
+/* STT capture/upload size is no longer a stored setting: each session derives
+ * it live from 70% of free heap (stt_budget.h). The legacy struct field and
+ * JSON key stay read-compatible for existing NVS records and backups. */
 #define APP_CONFIG_MISSING_MAX 192U
 #define APP_CONFIG_POST_MAX 7680U
 /* Local Voice HAT TTS playback gain, stored in the ttstest record as a
@@ -65,6 +63,8 @@ typedef struct {
     ykv_network_config_t network;
     ykv_service_config_t stt;
     char language[APP_CONFIG_LANGUAGE_MAX + 1U];
+    /* Deprecated: kept only to preserve the NVS record layout and to accept
+     * old backups/POSTs; ignored everywhere. */
     uint32_t stt_max_upload_bytes;
     ykv_service_config_t llm;
     ykv_service_config_t tts;

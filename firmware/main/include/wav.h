@@ -9,10 +9,8 @@
 #define YKV_WAV_HEADER_BYTES 44U
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U
-/* Plain ESP32 has no PSRAM. Product PCM reuses the H1 capture arena, keeping
- * a separate contiguous TTS response bounded at <= 192 KiB. */
-#define YKV_PRODUCT_RECORD_MS 6000U
-#define YKV_PRODUCT_PCM_BYTES (APP_CONFIG_STT_UPLOAD_MAX - YKV_WAV_HEADER_BYTES)
+/* Product PCM reuses the legacy capture arena only as an upper storage bound;
+ * the per-session recording limit is the live heap budget (stt_budget.h). */
 
 typedef bool (*ykv_wav_block_sink_t)(const uint8_t *ptr, size_t length, void *context);
 

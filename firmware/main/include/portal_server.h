@@ -44,4 +44,9 @@ bool portal_wake_record_start(void);
  * later poll returns true when main may restart. */
 bool portal_ota_take_restart(void);
 
+/* Main loop: detect an AirPlay-time wake word (AirPlay often runs while the normal
+ * turn/wake path is busy or paused) and start the same STT flow with AirPlay
+ * parked. Returns true when a wake recording was accepted. */
+bool portal_airplay_wake_poll(void);
+
 #endif

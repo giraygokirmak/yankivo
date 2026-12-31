@@ -38,28 +38,19 @@ CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT=y
 CONFIG_I2S_ENABLE_DEBUG_LOG=n
 
 # Wi-Fi stack: one STA + one recovery AP concurrently; upstream uses TLS by default.
-# RAM-trimmed for the single-radio, trusted-LAN product: Bluetooth is disabled,
-# IPv6 is disabled, and a WPA2-PSK/open STA never needs WPA3/OWE/Enterprise.
-CONFIG_BT_ENABLED=n
-CONFIG_LWIP_IPV6=n
-CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=n
+# Bluetooth (BLE only on the S3), IPv6 and WPA3-SAE are enabled. OWE/Enterprise
+# stay off by operator decision. Buffer and stack sizes use IDF defaults; the
+# S3 target file keeps the larger streaming TCP buffers.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_LWIP_IPV6=y
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
 CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
-# ESP32-S3 IDF requires RX_BA_WIN <= 2 * STATIC_RX_BUFFER_NUM (3 -> max 6);
-# without an explicit value it would default to 16 and fail the build check.
-CONFIG_ESP_WIFI_RX_BA_WIN=6
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
-CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
-CONFIG_ESP_WIFI_STATIC_RX_MGMT_BUFFER=n
-CONFIG_ESP_WIFI_DYNAMIC_RX_MGMT_BUFFER=y
-CONFIG_ESP_WIFI_RX_MGMT_BUF_NUM_DEF=4
-CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
-CONFIG_ESP_WIFI_SOFTAP_BEACON_MAX_LEN=752
-CONFIG_LWIP_MAX_SOCKETS=10
-# Larger TCP windows/send buffers keep concurrent portal streaming (browser
-# download + outbound TTS response read) from stalling on the default 5760-byte
-# lwIP buffers; the test-panel endpoints still fit the available heap.
+# Extra sockets: portal, cast TLS, media download and STT/LLM/TTS clients.
+CONFIG_LWIP_MAX_SOCKETS=16
+# TCP windows/send buffers keep concurrent portal streaming and cast media
+# downloads from stalling; the S3 target file raises them to 32768.
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
 CONFIG_LWIP_TCP_WND_DEFAULT=16384
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
@@ -81,22 +72,15 @@ CONFIG_LWIP_SO_REUSE=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=256
 
-# Task stacks trimmed to their measured workloads (HTTPD and the audio decode
-# task sizes are set explicitly in code).
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=3072
-CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
-CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2048
-CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=1024
-
-# mDNS component (host yankivo.local): advertise one HTTP service on the STA
-# interface only, without console CLI/browse/multiple-instance machinery.
+# mDNS: yankivo.local HTTP portal plus the Chromecast _googlecast._tcp
+# advertisement; console CLI, browse and multiple instances enabled.
 CONFIG_MDNS_MAX_INTERFACES=1
-CONFIG_MDNS_MAX_SERVICES=1
-CONFIG_MDNS_ACTION_QUEUE_LEN=8
+CONFIG_MDNS_MAX_SERVICES=4
+CONFIG_MDNS_ACTION_QUEUE_LEN=16
 CONFIG_MDNS_TASK_STACK_SIZE=4096
-CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
-CONFIG_MDNS_ENABLE_BROWSE=n
-CONFIG_MDNS_MULTIPLE_INSTANCE=n
+CONFIG_MDNS_ENABLE_CONSOLE_CLI=y
+CONFIG_MDNS_ENABLE_BROWSE=y
+CONFIG_MDNS_MULTIPLE_INSTANCE=y
 CONFIG_MDNS_PREDEF_NETIF_STA=y
 CONFIG_MDNS_PREDEF_NETIF_AP=n
 CONFIG_MDNS_PREDEF_NETIF_ETH=n
