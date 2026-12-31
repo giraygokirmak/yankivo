@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "audio_afe.h"
 
 #define AUDIO_RAW_BLOCK_BYTES 3840
 #define AUDIO_RAW_BLOCK_COUNT 10
@@ -88,6 +89,24 @@ esp_err_t audio_init(void);
  * optional raw-I2S observer. Amp is never enabled during capture. */
 /* Returning false ends capture cleanly; use this for wake-word detection. */
 typedef bool (*audio_product_block_fn)(const int16_t *samples160, void *ctx);
+
+/* AFE capture path: feeds MMNR (mic0, mic1, unused, playback reference) through
+ * AEC + SE(BSS) + VADNet + WebRTC AGC, then NSNet2, and delivers enhanced
+ * 10 ms mono blocks to callback (or copies them to destination). The optional
+ * vad_speech_blocks counter reports VADNet speech blocks. */
+typedef struct {
+    unsigned vad_speech_blocks;
+    unsigned emitted_blocks;
+    unsigned fed_frames;
+} audio_afe_capture_info_t;
+
+esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
+                                        size_t capacity, unsigned duration_ms,
+                                        volatile const bool *stop,
+                                        ykv_afe_block_fn callback,
+                                        void *ctx,
+                                        audio_afe_capture_info_t *info);
+
 esp_err_t audio_product_capture_pcm(uint8_t *destination, size_t *length,
                                     size_t capacity, unsigned duration_ms,
                                     unsigned slot,

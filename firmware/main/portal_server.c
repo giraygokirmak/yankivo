@@ -1,5 +1,6 @@
 #include "portal_server.h"
 #include "audio.h"
+#include "audio_afe.h"
 #include "audio_thinking.h"
 #include "status_led.h"
 #include "json_protocol.h"
@@ -1614,7 +1615,7 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 /* audio_product_capture_pcm() reuses the audio session's RX block instead of
  * reserving a multi-kilobyte raw block on the capture stack; the network
  * worker runs the HTTP client on its own stack. */
-#define STT_RECORD_TASK_STACK 12288U
+#define STT_RECORD_TASK_STACK 16384U
 #define STT_RECORD_NET_STACK 12288U
 
 typedef enum {
@@ -2019,18 +2020,23 @@ static const char *stt_upstream_error_name(int upstream_status)
 /* Capture callback: runs once per 10 ms block inside audio_product_capture_pcm.
  * The I2S RX DMA holds roughly 40 ms, so this must not wait: the block is
  * copied into the ring without blocking and the network worker drains it. */
-static bool stt_record_block(const int16_t *samples, void *opaque)
+static bool stt_record_block(const int16_t *samples, size_t count,
+                             const ykv_afe_frame_info_t *info, void *opaque)
 {
     stt_capture_t *ctx = (stt_capture_t *)opaque;
+    if (count == 0U || count > AUDIO_PRODUCT_BLOCK_SAMPLES) {
+        return false;
+    }
+    const bool afe_vad_speech = info != NULL && info->speech;
     unsigned sum = 0U;
     int block_peak = 0;
-    for (unsigned i = 0U; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
+    for (unsigned i = 0U; i < (unsigned)count; ++i) {
         const int value = samples[i];
         const int absolute = value < 0 ? -value : value;
         sum += (unsigned)absolute;
         if (absolute > block_peak) block_peak = absolute;
     }
-    const int level = (int)(sum / AUDIO_PRODUCT_BLOCK_SAMPLES);
+    const int level = (int)(sum / (unsigned)count);
     if (ctx->followup && ctx->first_block_us == 0) {
         ctx->first_block_us = esp_timer_get_time();
         uart_bridge_logf("FOLLOWUP: audio first-block handoff_ms=%u capture_call_ms=%u "
@@ -2040,10 +2046,10 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
                          level, block_peak);
     }
     if (!stt_ring_push(&ctx->ring, (const uint8_t *)samples,
-                       AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t))) {
+                       count * sizeof(int16_t))) {
         ++ctx->dropped;
     }
-    ctx->captured += AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t);
+    ctx->captured += (unsigned)(count * sizeof(int16_t));
     const unsigned elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
     s_record.captured = ctx->captured - ctx->trimmed;
     s_record.elapsed_ms = elapsed_ms;
@@ -2064,7 +2070,7 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
         ? ctx->noise * 2 : STT_RECORD_LEVEL_FLOOR;
     const int end_threshold = ctx->noise * 3 / 2 > STT_RECORD_END_LEVEL
         ? ctx->noise * 3 / 2 : STT_RECORD_END_LEVEL;
-    const bool active = level > start_threshold ||
+    const bool active = afe_vad_speech || level > start_threshold ||
                         block_peak > STT_RECORD_PEAK_LEVEL;
     if (!ctx->speech) {
         if (level < ctx->noise * 2 && level > 0) {
@@ -2090,7 +2096,8 @@ static bool stt_record_block(const int16_t *samples, void *opaque)
         }
         return true;
     }
-    if (level > end_threshold || block_peak > STT_RECORD_PEAK_LEVEL) {
+    if (afe_vad_speech || level > end_threshold ||
+        block_peak > STT_RECORD_PEAK_LEVEL) {
         ctx->silence_ms = 0U;
         ctx->active_ms += 10U;
     } else {
@@ -2498,11 +2505,12 @@ static void stt_record_worker(void *argument)
     uint8_t destination[AUDIO_PRODUCT_PCM_BYTES];
     size_t length = 0U;
     ctx->capture_call_us = esp_timer_get_time();
-    const esp_err_t capture = audio_product_capture_pcm(
+    audio_afe_capture_info_t afe_info;
+    const esp_err_t capture = audio_product_capture_afe_pcm(
         destination, &length, sizeof(destination),
         ctx->followup ? ctx->no_speech_limit_ms + STT_RECORD_MAX_MS
                       : STT_RECORD_MAX_MS,
-        STT_RECORD_SLOT, &s_record_stop, stt_record_block, NULL, ctx);
+        &s_record_stop, stt_record_block, ctx, &afe_info);
     /* A burst that never reached the voiced-span threshold must be treated as
      * silence even though the transient speech bit may be set. */
     if (ctx->followup && ctx->ended == STT_RECORD_END_NO_SPEECH && !ctx->abort) {
@@ -2519,11 +2527,12 @@ static void stt_record_worker(void *argument)
     }
     uart_bridge_logf(
         "STT-REC: ms=%u captured=%u peak=%d level_max=%d noise=%d speech=%u "
-        "dropped=%u ended=%d result=%d silence=%u",
+        "dropped=%u ended=%d result=%d silence=%u afe_vad_blocks=%u",
         (unsigned)(ctx->captured / STT_RECORD_BYTES_PER_MS),
         (unsigned)(ctx->captured - ctx->trimmed), ctx->peak, ctx->max_level, ctx->noise,
         ctx->speech ? 1U : 0U, (unsigned)ctx->dropped, (int)ctx->ended,
-        (int)capture, ctx->silence_limit_ms);
+        (int)capture, ctx->silence_limit_ms,
+        (unsigned)afe_info.vad_speech_blocks);
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     s_record.captured = ctx->captured - ctx->trimmed;
     s_record.elapsed_ms = ctx->captured / STT_RECORD_BYTES_PER_MS;
@@ -2703,6 +2712,11 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
 static stt_start_result_t stt_record_start_common(stt_start_mode_t mode)
 {
     if (!wifi_mgmt_sta_connected()) return STT_START_STA_DOWN;
+    /* Release the wake listener (AFE + WakeNet heap and audio ownership)
+     * before taking the portal record lock and creating the STT worker. From
+     * the wake task itself this only clears s_enabled; from HTTP it waits for
+     * the wake AFE session to close, freeing internal RAM for the new stack. */
+    wake_set_enabled(false);
     if (s_record_lock == NULL) return STT_START_MEMORY;
     (void)xSemaphoreTake(s_record_lock, portMAX_DELAY);
     const stt_start_result_t result = stt_record_start_locked(mode);

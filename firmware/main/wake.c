@@ -1,6 +1,7 @@
 #include "wake.h"
 
 #include "audio.h"
+#include "audio_afe.h"
 #include "portal_server.h"
 #include "status_led.h"
 #include "turn.h"
@@ -39,7 +40,9 @@ extern const uint8_t ykv_srmodels_bin_end[] __asm("_binary_srmodels_bin_end");
 /* WakeNet10 is an ESP-DL/flatbuffers C++ model; creating it uses markedly
  * deeper call chains than the older C WakeNet9s path. Keep headroom so the
  * model constructor never overflows the wake task stack. */
-#define WAKE_TASK_STACK_BYTES 24576U
+/* AFE creation + NSNet2 + WakeNet10 model handling now runs on this task;
+ * keep extra stack headroom for the two prebuilt neural front ends. */
+#define WAKE_TASK_STACK_BYTES 32768U
 /* Vendor model_create() has unchecked allocations after its outer malloc.
  * Require enough free/internal largest-block headroom before calling it so a
  * transient low-memory state skips listening instead of partially building a
@@ -111,6 +114,13 @@ static esp_err_t wake_validate_model(srmodel_list_t *models)
 #else
     if (models == NULL || models->num <= 0 || models->model_data == NULL ||
         models->model_name == NULL) return ESP_ERR_NOT_FOUND;
+    /* The two-mic AFE pipeline also requires the VADNet and NSNet2 models.
+     * Validate exact names so a partial srmodels.bin can never silently
+     * downgrade to WebRTC VAD or skip noise suppression. */
+    if (esp_srmodel_exists(models, (char *)"vadnet1_medium") < 0 ||
+        esp_srmodel_exists(models, (char *)"nsnet2") < 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
     int found = -1;
     for (int i = 0; i < models->num; ++i) {
         if (models->model_name[i] != NULL &&
@@ -246,11 +256,25 @@ static void wake_destroy_model(model_iface_data_t *model, const char *reason)
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
-static bool wake_capture_block(const int16_t *samples, void *opaque)
+static bool wake_capture_block(const int16_t *samples, size_t count,
+                               const ykv_afe_frame_info_t *info, void *opaque)
 {
+    (void)info;
     wake_context_t *context = (wake_context_t *)opaque;
-    if (context->model == NULL || s_blocked || !wake_ready()) return false;
-    for (unsigned i = 0U; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) {
+    if (context->model == NULL || s_blocked || !wake_ready()) {
+        if (!s_blocked && context->model != NULL) {
+            uart_bridge_logf("WAKE-CB stop: enabled=%u blocked=%u turn=%u sta=%u "
+                             "time=%u allowed=%u",
+                             wake_enabled() ? 1U : 0U, s_blocked ? 1U : 0U,
+                             turn_is_busy() ? 1U : 0U,
+                             wifi_mgmt_sta_connected() ? 1U : 0U,
+                             wifi_mgmt_time_synchronized() ? 1U : 0U,
+                             portal_wake_allowed() ? 1U : 0U);
+        }
+        return false;
+    }
+    if (count > AUDIO_PRODUCT_BLOCK_SAMPLES) count = AUDIO_PRODUCT_BLOCK_SAMPLES;
+    for (unsigned i = 0U; i < (unsigned)count; ++i) {
         context->chunk[context->filled++] = samples[i];
         if (context->filled != context->chunk_samples) continue;
         /* The selected WakeNet model consumes its own chunk size (for
@@ -305,13 +329,15 @@ static void wake_task(void *argument)
             context->filled = 0;
             if (wake_ready()) {
                 size_t discarded = 0U;
-                /* The callback mode ignores destination apart from validating
-                 * its non-NULL pointer and minimum capacity; the chunk buffer
-                 * meets both without a second PCM arena. */
-                const esp_err_t result = audio_product_capture_pcm(
+                audio_afe_capture_info_t afe_info;
+                /* AFE capture feeds MMNR (mic0, mic1, unused, playback ref)
+                 * through AEC + SE(BSS) + VADNet + WebRTC AGC, then NSNet2.
+                 * The callback receives the denoised 16 kHz mono blocks for
+                 * the external validated WakeNet10 model. */
+                const esp_err_t result = audio_product_capture_afe_pcm(
                     (uint8_t *)context->chunk, &discarded, sizeof(context->chunk),
-                    WAKE_CAPTURE_DURATION_MS, 0U, NULL, wake_capture_block, NULL,
-                    context);
+                    WAKE_CAPTURE_DURATION_MS, NULL, wake_capture_block, context,
+                    &afe_info);
                 if (context->detected && result != ESP_OK) {
                     uart_bridge_logf("WakeNet detection capture ended with error=%ld",
                                      (long)result);
@@ -372,8 +398,10 @@ esp_err_t wake_init(void)
         return ESP_ERR_NOT_FOUND;
     }
     s_iface = iface;
-    uart_bridge_logf("WakeNet Alexa model validated in embedded srmodels (direct WakeNet, "
-                     "no AFE); bytes=%lu heap free=%lu largest=%lu",
+    ykv_afe_set_models(models);
+    uart_bridge_logf("WakeNet Alexa + vadnet1_medium + nsnet2 models validated in "
+                     "embedded srmodels (two-mic AFE MMNR path); bytes=%lu heap free=%lu "
+                     "largest=%lu",
                      (unsigned long)embedded_bytes,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

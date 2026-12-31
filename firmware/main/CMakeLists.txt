@@ -55,7 +55,7 @@ if(CONFIG_IDF_TARGET_ESP32S3)
     list(APPEND YKV_WAKE_COMPAT_SRCS "esp_aes_soft_compat.c")
 endif()
 idf_component_register(
-    SRCS "main.c" "board.c" "audio.c" "audio_dsp.c" "uart_bridge.c"
+    SRCS "main.c" "board.c" "audio.c" "audio_dsp.c" "audio_afe.c" "uart_bridge.c"
          "app_config.c" "config_store.c" "config_store_esp.c"
          "wifi_mgmt.c" "captive_portal.c" "provisioning.c"
          "portal_server.c" "llm_client.c" "turn.c"

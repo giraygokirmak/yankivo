@@ -62,19 +62,33 @@ Wi-Fi-only record (`complete:false`) an edit limited to Wi-Fi/device fields is s
 
 The Voice HAT format is 48 kHz stereo 32-bit Philips/MSB slots. The production capture path
 (`audio_product.c` -> `audio_dsp_convert_slot_s32()`) keeps one 288-byte converter per session and
-runs the shared 36-tap Q15 symmetric FIR + 3:1 decimation loop on the selected slot only (slot 0 in
-wake and STT capture). Input is treated as signed PCM16 in bits 31:16 (`pcm16 << 16`), clipped to
+runs the shared 36-tap Q15 symmetric FIR + 3:1 decimation loop on each selected slot. Wake, STT and
+legacy product turns use the two-microphone AFE path (`audio_product_capture_afe_pcm()`): slot 0 is
+mic0, slot 1 is mic1, and the finished I2S TX playback stream is decimated into a playback-reference
+ring (empty/zero during capture-only half-duplex sessions; populated from the real TX stream for the
+future barge-in path). Input is treated as signed PCM16 in bits 31:16 (`pcm16 << 16`), clipped to
 +/-2147418112, and converted with the documented rounded `/2^31` single-slot scale contract. The
 ~17.5-sample (~0.36 ms) group delay and initial startup attenuation are documented and not
 compensated. The legacy stereo host API remains a thin wrapper over the same loop and uses the
 equal-weight `/2^32` stereo average. Measurements are software evidence only; see
 [audio measurements](capture-dsp-measurements.md).
 
-The pre-trained ESP-SR WakeNet10 `wn10_alexa` model is packed into `srmodels.bin` at build time
-and embedded in the application image (`.rodata`/DROM); `wake_init()` loads it with
-`srmodel_load()` and there is no model partition. It confirms both model and phrase at runtime. The ESP32 has no PSRAM; the listener drives WakeNet directly
-without the PSRAM-requiring AFE pipeline. It accumulates 10 ms capture blocks into the model's
-runtime chunks. Detection leads to the wake-only acknowledgement cue and then Voice HAT capture.
+The two-mic front end uses ESP-SR AFE `MMNR` (mic0, mic1, unused, playback reference) at 16 kHz with
+AEC (SR high performance), SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC. ESP-SR's two-mic SE path
+cannot enable its internal NS at the same time (`afe_config_check()` clears `ns_init` when
+`se_init` is set), so `nsnet2` runs as the external NS stage on the AFE enhanced mono output before
+STT and external WakeNet10. The wake listener and STT recorder create a per-session AFE + NSNet2
+session; no AFE ring or model is shared between sessions. Barge-in remains disabled by product
+policy (`wake_ready()`/`turn_is_busy()` gates), while AEC reference and the MMNR contract are always
+present so barge-in can be enabled without changing the audio front end. The AFE feed/fetch sizes on
+the N16R8 are 1024/512 samples (64/32 ms); NSNet2 is 512 samples (32 ms).
+
+The pre-trained ESP-SR WakeNet10 `wn10_alexa` model plus `vadnet1_medium` and `nsnet2` are packed
+into `srmodels.bin` at build time and embedded in the application image (`.rodata`/DROM);
+`wake_init()` loads them with `srmodel_load()` and there is no model partition. It validates all
+three model names and confirms the WakeNet phrase at runtime. WakeNet10 consumes the denoised
+16 kHz mono AFE output and accumulates 10 ms capture blocks into its runtime chunks. Detection
+leads to the wake-only acknowledgement cue and then Voice HAT capture.
 The acknowledgement cue is played before the heap-aware STT ring is sized so the persistent RX
 drain task is accounted for; the capture ring is chosen from the current heap, the answer ring is
 built from 4 KiB segments sized from free heap so fragmentation cannot shrink the provider-stall

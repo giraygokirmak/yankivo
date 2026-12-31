@@ -20,6 +20,11 @@ void tearDown(void) {}
 
 #define AUDIO_PRODUCT_BLOCK_SAMPLES 160U
 #define STT_RECORD_BYTES_PER_MS 32U
+typedef struct {
+    bool speech;
+    float volume_dbfs;
+    int trigger_channel;
+} ykv_afe_frame_info_t;
 #define STT_RECORD_LEVEL_FLOOR 130
 #define STT_RECORD_PEAK_LEVEL 1500
 #define STT_RECORD_END_LEVEL 90
@@ -148,8 +153,10 @@ static bool run_blocks(stt_capture_t *ctx, int16_t value, unsigned count)
 {
     int16_t samples[AUDIO_PRODUCT_BLOCK_SAMPLES];
     for (unsigned i = 0U; i < AUDIO_PRODUCT_BLOCK_SAMPLES; ++i) samples[i] = value;
+    static const ykv_afe_frame_info_t no_afe_vad = {0};
     for (unsigned i = 0U; i < count; ++i) {
-        if (!stt_record_block(samples, ctx)) return false;
+        if (!stt_record_block(samples, AUDIO_PRODUCT_BLOCK_SAMPLES,
+                              &no_afe_vad, ctx)) return false;
     }
     return true;
 }

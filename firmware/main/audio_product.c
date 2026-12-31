@@ -4,6 +4,222 @@
 #include "audio_dsp.h"
 #include "wake_tone.h"
 
+/* Playback reference ring for future full-duplex/AEC operation. The current
+ * product policy is half-duplex (no barge-in), so during a capture-only
+ * session the ring is empty and the reference channel is zero. The path is
+ * always wired so enabling barge-in later does not change the AFE format. */
+#define AUDIO_REF_RING_SAMPLES 2048U
+static int16_t s_ref_ring[AUDIO_REF_RING_SAMPLES];
+static size_t s_ref_head;
+static size_t s_ref_tail;
+static size_t s_ref_used;
+static audio_dsp_converter_t s_ref_converter;
+static bool s_ref_converter_ready;
+
+static void audio_ref_reset(void)
+{
+    s_ref_head = 0U;
+    s_ref_tail = 0U;
+    s_ref_used = 0U;
+    audio_dsp_converter_init(&s_ref_converter);
+    s_ref_converter_ready = true;
+}
+
+static void audio_ref_push_playback(const uint8_t *data, size_t length)
+{
+    if (!s_ref_converter_ready) audio_ref_reset();
+    if (data == NULL || length < 8U) return;
+    const size_t frames = length / 8U;
+    int16_t mono[480];
+    size_t at = 0U;
+    while (at < frames) {
+        size_t take = frames - at;
+        if (take > 480U) take = 480U;
+        const size_t produced = audio_dsp_convert_stereo_s32(
+            &s_ref_converter, (const int32_t *)(data + at * 8U), take, mono);
+        for (size_t i = 0U; i < produced; ++i) {
+            if (s_ref_used == AUDIO_REF_RING_SAMPLES) {
+                s_ref_tail = (s_ref_tail + 1U) % AUDIO_REF_RING_SAMPLES;
+                --s_ref_used;
+            }
+            s_ref_ring[s_ref_head] = mono[i];
+            s_ref_head = (s_ref_head + 1U) % AUDIO_REF_RING_SAMPLES;
+            ++s_ref_used;
+        }
+        at += take;
+    }
+}
+
+static void audio_ref_pop(int16_t *out, size_t frames)
+{
+    for (size_t i = 0U; i < frames; ++i) {
+        if (s_ref_used == 0U) {
+            out[i] = 0;
+        } else {
+            out[i] = s_ref_ring[s_ref_tail];
+            s_ref_tail = (s_ref_tail + 1U) % AUDIO_REF_RING_SAMPLES;
+            --s_ref_used;
+        }
+    }
+}
+
+typedef struct {
+    ykv_afe_block_fn callback;
+    void *ctx;
+    uint8_t *destination;
+    size_t capacity;
+    size_t written;
+    unsigned emitted;
+    unsigned vad_speech;
+    volatile const bool *stop;
+    bool stopped;
+    bool capacity_error;
+} afe_capture_ctx_t;
+
+static bool afe_capture_block(const int16_t *samples, size_t count,
+                              const ykv_afe_frame_info_t *info, void *opaque)
+{
+    afe_capture_ctx_t *ctx = (afe_capture_ctx_t *)opaque;
+    if (ctx->stop != NULL && *ctx->stop) {
+        ctx->stopped = true;
+        return false;
+    }
+    if (info != NULL && info->speech) ++ctx->vad_speech;
+    ++ctx->emitted;
+    if (ctx->callback == NULL) {
+        if (ctx->written + count * sizeof(int16_t) > ctx->capacity) {
+            ctx->capacity_error = true;
+            ctx->stopped = true;
+            return false;
+        }
+        memcpy(ctx->destination + ctx->written, samples,
+               count * sizeof(int16_t));
+        ctx->written += count * sizeof(int16_t);
+    } else if (!ctx->callback(samples, count, info, ctx->ctx)) {
+        ctx->stopped = true;
+        return false;
+    }
+    return true;
+}
+
+esp_err_t audio_product_capture_afe_pcm(uint8_t *destination, size_t *length,
+                                        size_t capacity, unsigned duration_ms,
+                                        volatile const bool *stop,
+                                        ykv_afe_block_fn callback,
+                                        void *ctx,
+                                        audio_afe_capture_info_t *info)
+{
+    if (length != NULL) *length = 0U;
+    if (info != NULL) memset(info, 0, sizeof(*info));
+    if (s_tone_worker_shutdown_failed || !s_ready || destination == NULL ||
+        length == NULL || duration_ms == 0U ||
+        duration_ms > (callback == NULL ? 30000U : 3600000U) ||
+        capacity < AUDIO_PRODUCT_PCM_BYTES ||
+        (callback == NULL && capacity < (size_t)(duration_ms / 10U) * AUDIO_PRODUCT_PCM_BYTES)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* Creating AFE + models takes hundreds of milliseconds. Do it before I2S
+     * RX starts so its 4-block DMA queue cannot overflow while the session
+     * is being built. */
+    esp_err_t result = ESP_OK;
+    ykv_afe_session_t *afe = NULL;
+    const char *afe_error = NULL;
+    result = ykv_afe_session_open(&afe, &afe_error);
+    if (result != ESP_OK) {
+        uart_bridge_logf("AFE capture open failed: %s (%ld)",
+                         afe_error != NULL ? afe_error : "unknown",
+                         (long)result);
+    }
+    if (result == ESP_OK) result = channels_disable(false);
+    if (result == ESP_OK) result = request_amplifier(false, false);
+    if (result == ESP_OK) result = preload_all_silence();
+    if (result == ESP_OK) result = i2s_channel_enable(s_tx);
+    if (result == ESP_OK) { s_tx_enabled = true; result = i2s_channel_enable(s_rx); }
+    if (result == ESP_OK) s_rx_enabled = true;
+    const uint32_t overflow_start = s_rx_dma_overflow_count;
+    for (unsigned discard = 0; discard < AUDIO_STARTUP_DISCARD_BLOCKS && result == ESP_OK; ++discard) {
+        result = read_long_block(s_rx_discard);
+    }
+    /* Capture-only sessions are half-duplex today: discard any stale playback
+     * reference tail so the AEC reference starts at silence. */
+    audio_ref_reset();
+    audio_dsp_converter_t conv0;
+    audio_dsp_converter_t conv1;
+    audio_dsp_converter_init(&conv0);
+    audio_dsp_converter_init(&conv1);
+    afe_capture_ctx_t capture = {
+        .callback = callback, .ctx = ctx, .destination = destination,
+        .capacity = capacity, .stop = stop,
+    };
+    const unsigned total_blocks = duration_ms / 10U;
+    size_t written = 0U;
+    unsigned fed_blocks = 0U;
+    for (unsigned block = 0; block < total_blocks && result == ESP_OK; ++block) {
+        if (stop != NULL && *stop) break;
+        result = read_long_block(s_rx_discard);
+        if (result != ESP_OK) break;
+        const int32_t *source = (const int32_t *)s_rx_discard;
+        int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES];
+        int16_t mic1[AUDIO_PRODUCT_BLOCK_SAMPLES];
+        int16_t ref[AUDIO_PRODUCT_BLOCK_SAMPLES];
+        const size_t produced0 = audio_dsp_convert_slot_s32(
+            &conv0, source, 2U, 0U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic0);
+        const size_t produced1 = audio_dsp_convert_slot_s32(
+            &conv1, source, 2U, 1U, 3U * AUDIO_PRODUCT_BLOCK_SAMPLES, mic1);
+        audio_ref_pop(ref, AUDIO_PRODUCT_BLOCK_SAMPLES);
+        if (produced0 != AUDIO_PRODUCT_BLOCK_SAMPLES ||
+            produced1 != AUDIO_PRODUCT_BLOCK_SAMPLES) {
+            result = ESP_ERR_INVALID_SIZE;
+            break;
+        }
+        ++fed_blocks;
+        bool stopped = false;
+        result = ykv_afe_session_feed(afe, mic0, mic1, ref,
+                                      AUDIO_PRODUCT_BLOCK_SAMPLES,
+                                      afe_capture_block, &capture, &stopped);
+        if (stopped || capture.stopped) break;
+    }
+    const bool was_stopped = capture.stopped;
+    if (result == ESP_OK && !was_stopped && afe != NULL) {
+        /* Push enough zero frames to flush the last partial feed/fetch frame,
+         * then close the NSNet2 32 ms frame. This does not extend the session
+         * beyond the requested duration. */
+        ykv_afe_session_finish(afe, afe_capture_block, &capture);
+    }
+    written = capture.callback == NULL ? capture.written
+                                       : (size_t)capture.emitted *
+                                         AUDIO_PRODUCT_BLOCK_SAMPLES *
+                                         sizeof(int16_t);
+    (void)fed_blocks;
+    if (capture.capacity_error && result == ESP_OK) result = ESP_ERR_INVALID_SIZE;
+    if (afe != NULL) {
+        ykv_afe_stats_t stats;
+        ykv_afe_session_stats(afe, &stats);
+        uart_bridge_logf("AFE-CAP: emitted=%u vad_speech=%u fed=%u fetched=%u "
+                         "feed_chunk=%d fetch_chunk=%d",
+                         (unsigned)stats.emitted_blocks,
+                         (unsigned)stats.vad_speech_blocks,
+                         (unsigned)stats.fed_frames,
+                         (unsigned)stats.fetched_samples,
+                         stats.feed_chunk, stats.fetch_chunk);
+        if (info != NULL) {
+            info->vad_speech_blocks = capture.vad_speech;
+            info->emitted_blocks = capture.emitted;
+            info->fed_frames = (unsigned)stats.fed_frames;
+        }
+        ykv_afe_session_close(afe);
+    }
+    const esp_err_t disable_result = channels_disable(false);
+    if (result == ESP_OK) result = disable_result;
+    if (result == ESP_OK && s_rx_dma_overflow_count != overflow_start) {
+        result = ESP_ERR_INVALID_STATE;
+    }
+    *length = written;
+    xSemaphoreGive(s_lock);
+    return result;
+}
+
 /* The HTTP receiver fills a WAV ring buffer; the decode task drains it and
  * writes I2S blocks synchronously, so network jitter is absorbed before the
  * real-time decode path and no second PCM ring/task is needed. */
@@ -162,6 +378,11 @@ static esp_err_t product_write_block(const uint8_t *data, size_t length)
         return result;
     }
     if (written != length) return ESP_ERR_TIMEOUT;
+    /* Keep the decimated output reference for AEC. In the current
+     * half-duplex policy capture never runs while this ring is non-empty;
+     * the reference still tracks the real TX stream so enabling future
+     * barge-in does not change the AFE input contract. */
+    audio_ref_push_playback(data, length);
     s_product_write_offset = (s_product_write_offset + written) % AUDIO_BLOCK_BYTES;
     return s_tone_rx_drain_errors == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
@@ -263,6 +484,7 @@ esp_err_t audio_playback_start(void)
     s_play_dma_start = s_tx_dma_sent_count;
     s_play_nonsilent_start = s_tx_nonsilent_sent_count;
     s_product_write_offset = 0U;
+    audio_ref_reset();
     return ESP_OK;
 }
 

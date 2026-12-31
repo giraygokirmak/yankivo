@@ -123,6 +123,14 @@ Configuration rules:
 - Timeout validation accepts any positive integer seconds in the 16-bit field (1–65535 s, default
   30 s) with no HTML min/max attributes or loader clamping. Panel timeouts and schema-4
   `stt.timeout_s`/`llm.timeout_s`/`tts.timeout_s` share this contract.
+- Two-microphone front end: Voice HAT capture uses ESP-SR AFE `MMNR` (mic0=slot 0, mic1=slot 1,
+  unused, playback reference) with AEC, SE/BSS, VADNet (`vadnet1_medium`) and WebRTC AGC; NSNet2
+  (`nsnet2`) runs as the external noise-suppression stage on the enhanced mono output because the
+  vendor two-mic SE path cannot enable internal NS simultaneously. WakeNet10 `wn10_alexa` consumes
+  the denoised output. Barge-in remains disabled; the playback-reference ring is wired for future
+  barge-in. `sdkconfig.defaults` selects `CONFIG_SR_NSN_NSNET2=y` and
+  `CONFIG_SR_VADN_VADNET1_MEDIUM=y` alongside `CONFIG_SR_WN_WN10_ALEXA=y`, and `wake_init()`
+  requires all three models in `srmodels.bin`.
 - The TTS test record also stores `playback_gain_percent` (integer 50-400, default 100;
   `#ttsgain` in the TTS panel). It is a local Voice HAT output gain applied to every decoded 48 kHz
   stereo frame of the TTS WAV after decode/resampling, before the 32-bit I2S frame is written
