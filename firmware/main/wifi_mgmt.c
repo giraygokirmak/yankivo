@@ -1,5 +1,6 @@
 #include "wifi_mgmt.h"
 #include "captive_portal.h"
+#include "status_led.h"
 #include "uart_bridge.h"
 
 #include "esp_event.h"
@@ -134,6 +135,7 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     s_retry_s = 1U;
     s_connect_tick = 0;
     s_last_error[0] = '\0';
+    status_led_clear_error_events();
     (void)xTimerStop(s_retry_timer, pdMS_TO_TICKS(100));
     (void)snprintf(s_sta_ip_text, sizeof(s_sta_ip_text), IPSTR, IP2STR(&event->ip_info.ip));
     wifi_mgmt_stop_fallback_ap();
@@ -150,6 +152,7 @@ static void on_sta_disconnect(void *arg, esp_event_base_t base, int32_t id, void
     const bool had_connection = s_sta_connected;
     const uint8_t reason = event != NULL ? event->reason : 0U;
     s_sta_connected = false;
+    status_led_report_error();
     (void)snprintf(s_last_error, sizeof(s_last_error), "%s", disconnect_error_name(reason));
     uart_bridge_logf("STA down reason=%u (%s, %s); retry scheduled, AP %s",
                      (unsigned)reason, s_last_error,

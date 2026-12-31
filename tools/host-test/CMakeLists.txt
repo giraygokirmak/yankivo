@@ -109,10 +109,21 @@ target_include_directories(test_ota_support PRIVATE
 )
 ykv_test_options(test_ota_support)
 enable_testing()
+add_executable(test_status_led_pattern
+    "${TEST_SOURCE_DIR}/test_status_led_pattern.c"
+    "${FROZEN_FIRMWARE_DIR}/status_led_pattern.c"
+    "${UNITY_DIR}/unity.c"
+)
+target_include_directories(test_status_led_pattern PRIVATE
+    "${FROZEN_FIRMWARE_DIR}/include"
+    "${UNITY_DIR}"
+)
+ykv_test_options(test_status_led_pattern)
 add_test(NAME audio_dsp COMMAND test_audio_dsp)
 add_test(NAME portal_config COMMAND test_portal_config)
 add_test(NAME provisioning COMMAND test_provisioning)
 add_test(NAME ota_support COMMAND test_ota_support)
+add_test(NAME status_led_pattern COMMAND test_status_led_pattern)
 
 set(CJSON_SOURCE "" CACHE FILEPATH "cJSON implementation used only by protocol host tests")
 if(NOT CJSON_SOURCE)

@@ -2,6 +2,7 @@
 
 #include "audio.h"
 #include "portal_server.h"
+#include "status_led.h"
 #include "turn.h"
 #include "uart_bridge.h"
 #include "wifi_mgmt.h"
@@ -334,6 +335,7 @@ static void wake_task(void *argument)
              * re-checks every busy/exclusive/configuration gate, so a lost
              * race is simply ignored and the listener can resume. */
             if (wake_ready()) {
+                status_led_notify_wake_detected();
                 uart_bridge_logf("WakeNet Alexa detected; heap free=%lu largest=%lu",
                                  (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

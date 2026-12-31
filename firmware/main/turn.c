@@ -1,6 +1,7 @@
 #include "turn.h"
 
 #include "audio.h"
+#include "status_led.h"
 #include "llm_client.h"
 #include "llm_test_store.h"
 #include "uart_bridge.h"
@@ -143,8 +144,11 @@ static void task_main(void *argument)
             const unsigned slot = next_error++ % 12U;
             (void)snprintf(errors[slot], sizeof(errors[slot]), "turn_error_%d", (int)result);
             s_error = errors[slot];
+            status_led_report_error();
             uart_bridge_logf("Turn failed: %s", s_error);
             publish_state(TURN_ERROR, result);
+        } else {
+            status_led_clear_error_events();
         }
         /* Report post-phase heap and the lifetime low-water mark. These samples
          * are not a claim that the minimum allocation within every phase was

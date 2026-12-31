@@ -1,6 +1,7 @@
 #include "portal_server.h"
 #include "audio.h"
 #include "audio_thinking.h"
+#include "status_led.h"
 #include "json_protocol.h"
 #include "llm_client.h"
 #include "llm_test_config.h"
@@ -2301,6 +2302,7 @@ static void stt_record_net(void *argument)
         s_record_stop = true;
         (void)xSemaphoreGive(s_record_lock);
         ykv_thinking_stop();
+        status_led_report_error();
         uart_bridge_logf("STT-REC: upstream failed err=%d status=%d pcm=%u",
                          (int)result, upstream_status, (unsigned)pcm_bytes);
     }
@@ -2354,6 +2356,7 @@ static void stt_record_net(void *argument)
                 s_record.error = result == ESP_ERR_NO_MEM
                     ? "memory" : stt_upstream_error_name(upstream_status);
                 s_record.state = STT_RECORD_FAILED;
+                status_led_report_error();
             }
         }
         (void)xSemaphoreGive(s_record_lock);
@@ -2420,6 +2423,7 @@ static void stt_record_fail(const char *error)
     s_record.state = STT_RECORD_FAILED;
     s_record_worker_busy = false;
     (void)xSemaphoreGive(s_record_lock);
+    status_led_report_error();
 }
 
 static void stt_record_worker(void *argument)
@@ -2538,6 +2542,7 @@ static void stt_record_worker(void *argument)
         s_record.error = error;
         text_release(&s_record.text);
         s_record.state = STT_RECORD_FAILED;
+        status_led_report_error();
     } else if (!ctx->abort) {
         s_record.state = STT_RECORD_TRANSCRIBING;
     }
@@ -3779,6 +3784,7 @@ static void pipeline_fail(pipeline_state_t stage, const char *error, int status)
     s_pipeline.llm_status = stage == PIPELINE_LLM ? status : s_pipeline.llm_status;
     s_pipeline.tts_status = stage == PIPELINE_TTS ? status : s_pipeline.tts_status;
     (void)xSemaphoreGive(s_record_lock);
+    status_led_report_error();
     uart_bridge_logf("PIPE: failed stage=%s error=%s status=%d",
                      pipeline_state_name(stage), error, status);
 }
@@ -4086,6 +4092,7 @@ static void pipeline_run(char *transcript)
     s_pipeline.error = NULL;
     portal_note_successful_playback();
     (void)xSemaphoreGive(s_record_lock);
+    status_led_clear_error_events();
     uart_bridge_logf("PIPE: done llm=%d tts=%d bytes=%lu samples=%lu",
                      llm_status, tts_status,
                      (unsigned long)tts_consumed, (unsigned long)tts_samples);

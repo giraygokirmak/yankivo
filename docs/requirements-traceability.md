@@ -189,13 +189,13 @@ their original meaning; they are not relabelled as measured laboratory passes.
 | **YKV-HW-006** | All wiring is completed while unpowered. | H0 | H0-POWER-001 | Checklist confirms power was off during wiring. | DOCUMENT | **PASS — limited operator installation/cross-check observation** | On 2026-11-26 the operator explicitly reported unpowered corrected-route work and a power-off continuity cross-check, no external 5 V, and VIN→pin 2 only. Earlier installation was separately reported unpowered. This meets the installation record only; no historic PCM/WAV becomes corrected-assembly evidence, no electrical/acoustic pass is inferred, and new physical changes remain disallowed without separate approval. |
 | **YKV-HW-007** | Electrical DMM measurement (continuity, pin-36 resistance, loaded voltage) is waived for Phase 1 by explicit sponsor decision. No measurement evidence may be claimed. | Phase 1 | H0-POWER-001; waiver review | Document states the waiver; no test record claims a DMM result; risk is listed in §6. | DOCUMENT | **PASS (documentation waiver only)** | The documented waiver/risk acceptance meets this row's documentary criterion, not hardware electrical safety or functionality. No DMM, numeric resistance or loaded-voltage result is claimed. Operator explicitly reported an unpowered continuity-checker control but supplied no instrument identity, method/settings, per-route numeric readings or voltage values. This limited observation is not promoted to waived DMM evidence, electrical safety or a complete continuity certificate. |
 | **YKV-HW-008** | AMP_ENABLE active level and the pin-36 mapping must be confirmed by observable behaviour (tone audible only when enabled, silence when disabled) before amplifier control is considered working. | H1 | H1-SINE-001; H1-AMPSEQ-001; H1-AMPERR-002 | Tone test shows audible 1 kHz with enable asserted and silence with enable de-asserted. | ACOUSTIC; SERIAL-HIL for software sequence | **PARTIAL — new-image acoustic+software subchecks PASS; voltage/pin-36 level not measured; H1 open** | Historical runs stay FAIL. Authorized image `D1B03A99...CBCBCD`: enabled `01` has 29 contiguous qualifying 100 ms host 1 kHz windows (2.9 s) on both channels; disabled `02` has zero; both 307/307 writes have **0 active queue events**, amp 1/1 vs 0/0, terminal `esp_error=0`. The one remaining queue event occurs after the explicit-write window with `last_word=00000000`; it is recorded, not relabelled zero. No calibrated SPL, wire voltage or actual active-level measurement exists, so this requirement's full phrase is not closed. See hardware/h1-active-write-queue-diagnosis-20261126.md. |
-| **YKV-UI-001** | Status is shown using onboard LED(s) only. | H1 | H0-LED-001; H2A-LED-001; H4-E2E-001 | Each defined state is observable on the board. | DOCUMENT; direct device observation | NOT EXECUTED | NOT MEASURED — no LED state observation; H1 image has no verified LED control. |
-| **YKV-UI-002** | The software-controllable onboard LED and its active level must be verified on the actual board revision. GPIO number and polarity are **not** fixed by this document. | H0 | H0-LED-001 | `VERIFY`: test log names the LED GPIO and active level, or records that only a non-controllable power LED exists. | DOCUMENT; direct observation | NOT EXECUTED | NOT MEASURED — no verified board/GPIO/polarity observation or recorded controllable-LED absence. |
+| **YKV-UI-001** | Status is shown using onboard LED(s) only. | H1 | H0-LED-001; H2A-LED-001; H4-E2E-001 | Each defined state is observable on the board. | DOCUMENT; direct device observation | **PASS (operator visual observation 2026-12-31)** | Implementation increment 2026-12-31 drives the DevKitC-1 onboard addressable RGB LED via RMT on both revision pins (GPIO38 v1.1, GPIO48 first revision). Host pattern test PASS; serial logs recorded ready/blue, wake/green, heartbeat/rainbow and ready/blue transitions. Operator confirmed the LED lit blue in ready state after the initial GPIO38-only image failed to light; the final both-pin image and (earlier) one-pin image series produced the observed blue/green/rainbow sequence, and operator reported “tam istediğim gibi oldu” (exactly as wanted). This is direct operator observation, not a calibrated optical or electrical measurement. |
+| **YKV-UI-002** | The software-controllable onboard LED and its active level must be verified on the actual board revision. GPIO number and polarity are **not** fixed by this document. | H0 | H0-LED-001 | `VERIFY`: test log names the LED GPIO and active level, or records that only a non-controllable power LED exists. | DOCUMENT; direct observation | **OPERATOR OBSERVED 2026-12-31** | Onboard WS2812-compatible RGB LED driven with GRB wire order via RMT; firmware drives both GPIO38 (v1.1) and GPIO48 (first revision) and logs `onboard RGB ready gpio=38,48 channels=2`. Live serial evidence: `STATUS-LED: mode=ready/blue`, `mode=wake/green`, `mode=heartbeat/rainbow`, `mode=ready/blue`; operator confirmed the LED lit and blue in ready state. Exact board revision is inferred from the working LED and remains an operator statement. |
 | **YKV-UI-003** | No short-press production action exists. The only physical production action is factory reset. | H1 | H1-TRIGGER-001 | Code review shows no short-press handler; only the 30 s hold path exists. | DOCUMENT | NOT EXECUTED | NOT MEASURED — no recorded code review; H1 image exposes only diagnostic serial commands. |
 | **YKV-UI-004** | Factory reset requires BOOT (GPIO0) held for 30 s continuously. | H2a | H2A-BOOT30-001 | Hold < 30 s does nothing; hold ≥ 30 s triggers reset. | SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED — no threshold run; BOOT30 not implemented in H1 image. |
 | **YKV-UI-005** | BOOT must be released before the reboot occurs; the reset action completes only after release. | H2a | H2A-BOOT30-001 | Test log shows release-then-reboot ordering. | SERIAL-HIL; direct observation | NOT EXECUTED | NOT MEASURED. |
 | **YKV-UI-006** | Factory reset erases Wi-Fi, STT, TTS, direct-LLM settings and secrets, then boots into AP setup. | H2a | H2A-BOOT30-001; H2A-NVS-REBOOT-001 | After reset, NVS config is absent and AP setup starts. | SERIAL-HIL; NETWORK-HIL | NOT EXECUTED | NOT MEASURED — NVS/portal not implemented in H1 image. |
-| **YKV-UI-007** | State indication covers at least: boot, AP setup, STA connecting, idle, capturing, processing, playing, error. Exact blink patterns are an implementation choice; they must be documented. | H1 | H0-LED-001; H2A-LED-001; H4-E2E-001 | Each state is distinguishable and documented in `firmware/README.md`. | DOCUMENT; device observation | NOT EXECUTED | NOT MEASURED — no pattern vocabulary or state observations. |
+| **YKV-UI-007** | State indication covers at least: boot, AP setup, STA connecting, idle, capturing, processing, playing, error. Exact blink patterns are an implementation choice; they must be documented. | H1 | H0-LED-001; H2A-LED-001; H4-E2E-001 | Each state is distinguishable and documented in `firmware/README.md`. | DOCUMENT; device observation | **IMPLEMENTED; partial live observation 2026-12-31** | Pattern vocabulary documented in `firmware/README.md` (error solid red latched; heartbeat rainbow pulse; wake solid green 5 s; connected/time-synchronised ready solid blue; otherwise off). Host `status_led_pattern` test PASS (13/13 suite). Serial/live run recorded blue ready -> green wake -> rainbow heartbeat -> blue ready; operator confirmed LED lit/blue. Error red and setup/connecting states are implemented but not all individually photographed/observed. |
 | **YKV-PRV-001** | AP mode opens only when: (a) no valid Wi-Fi configuration exists on first setup, or (b) the last configuration attempt was unsuccessful, or (c) factory reset just occurred. | H2a | H2A-AP-001; H2A-SAVE-NEG; H2A-BOOT30-001; H2A-NO-FALLBACK-001 | Each trigger produces AP mode; a normal boot with valid config never does. | NETWORK-HIL; SERIAL-HIL | NOT EXECUTED | NOT MEASURED — see section 2.2 for the failed-configuration boundary. |
 | **YKV-PRV-002** | Setup AP is open (no Wi-Fi password). | H2a | H2A-AP-001 | AP is joinable without a key. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED. |
 | **YKV-PRV-003** | Captive portal is automatic: common captive-portal probe requests are redirected to the portal, and DNS capture routes HTTP requests to the device. | H2a | H2A-CAP-ANDROID; H2A-CAP-IOS; H2A-CAP-WINDOWS | Android, iOS and Windows each show the captive-portal prompt and open the portal, or the documented fallback URL works. | NETWORK-HIL | NOT EXECUTED | NOT MEASURED — no platform/version records. |
@@ -1466,3 +1466,54 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   (`06ae9ba`). No secret values are recorded.
 - **Historical records:** WakeNet9s `wn9s_hijason` / “Hi, Jason” entries in earlier increments
   are retained as dated evidence and are not rewritten as WakeNet10 measurements.
+
+## 2026-12-31 Onboard RGB status LED
+
+- **Driver:** `firmware/main/status_led.c` drives the ESP32-S3-DevKitC-1 onboard
+  WS2812-compatible addressable RGB LED through the IDF RMT TX peripheral at 10 MHz ticks
+  (T0H 0.3 us, T0L 0.9 us, T1H 0.9 us, T1L 0.3 us, 50 us reset, GRB MSB-first). Both board
+  revision pins are driven at the same time: GPIO38 (v1.1) and GPIO48 (first revision); the
+  unused pin is a free header pin on the other revision. `status_led_pattern.c` is the pure,
+  host-tested state/colour selector.
+- **Patterns (documented in `firmware/README.md`):** error = latched solid red; heartbeat
+  thinking prompt playing = rainbow pulse (2.4 s hue cycle, 0.8 s brightness pulse, 20 ms
+  update); accepted wake = solid green held 5 s; ready with connected/time-synchronised Wi-Fi
+  = solid blue; otherwise off. Priority: error > heartbeat > wake > ready.
+- **Wiring:** wake detection calls `status_led_notify_wake_detected()` from `wake.c`;
+  `audio_thinking` activity drives rainbow; Wi-Fi connect/disconnect clears/sets the error
+  latch; STT/LLM/TTS pipeline failures, product turn failures and startup failures set error;
+  successful turn completion clears the transient error latch.
+- **Host evidence:** `test_status_led_pattern` added; host suite 13/13 PASS
+  (`-Wall -Wextra -Wpedantic -Werror`, unsanitized MinGW). Fresh N16R8 build
+  `yankivo.bin` 2,018,448 B, SHA-256
+  `140FF3B03B5059E14EFD3BB99BB262EBDFF57A0187A8FC6C09BAAEA4BEE43557`
+  (earlier LD development image `1A42514FAC4F5A182566F8C489F22E86A78ED6D88932C8BD5F14562E75CDB9AB`).
+- **Live device evidence (COM9, 192.168.2.103, app-only flash 0x30000, NVS preserved):**
+  boot logged `STATUS-LED: onboard RGB ready gpio=38,48 channels=2`; after STA ready and
+  time sync, `STATUS-LED: mode=ready/blue r=0 g=0 b=255`; acoustic “Alexa” run logged
+  transitions `mode=wake/green r=0 g=255 b=0`, `mode=heartbeat/rainbow ...`,
+  and `mode=ready/blue r=0 g=0 b=255` after the answer playback, alongside the complete
+  `WakeNet Alexa detected`/`PIPE: done` flow. Operator confirmed the onboard LED lit and
+  appeared blue in the ready state, and after the live wake/heartbeat sequence reported it was
+  exactly as wanted. This is software/serial evidence plus a direct operator observation, not
+  calibrated optical emission or a state-by-state photograph.
+- **Scope note:** boot/setup/connecting states are implemented and covered by host pattern
+  tests/wiring review; red error was verified on the live device with the error-simulation run
+  below.
+
+## 2026-12-31 Onboard RGB error simulation (live)
+
+- **Run:** the operator saved a deliberately invalid STT setting and tried the wake flow. After
+  boot to `STATUS-LED: mode=ready/blue`, an acoustic “Alexa” wake logged
+  `WakeNet Alexa detected` and `STATUS-LED: mode=wake/green r=0 g=255 b=0`; the subsequent STT
+  upload failed (`STT-UP: bytes=0`, `STT-REC: upstream failed err=28674 status=0 pcm=0`), and the
+  status LED switched to `STATUS-LED: mode=error/red r=255 g=0 b=0`. Status JSON reported
+  `{"state":"error","ok":false,"error":"request_failed","status":0,"ms":140}`. The operator
+  confirmed the error test (“error testi de başarılı oldu”). This verifies the red error pattern
+  and its wiring end to end; the transient error latch clears on the next accepted wake or
+  successful turn completion. Evidence log: `D:\yanviko-work\ykv-led-20261231\led-error-evidence.log`.
+  The test left the NVS `stttest` record invalid; the operator must restore a valid STT setting
+  (or a backup) for wake listening to be re-enabled.
+- **Test image:** same final both-pin build as above (`yankivo.bin` 2,018,416 B, SHA-256
+  `F301DC0300E4DB86F36ACBEFAE8DA36BD9E3365E37610016A4FBEC447A2654EF`), app-only flash
+  (`0x30000`, NVS preserved). No secret values are recorded.

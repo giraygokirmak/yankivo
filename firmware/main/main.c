@@ -4,6 +4,7 @@
 #include "config_store.h"
 #include "llm_test_store.h"
 #include "portal_server.h"
+#include "status_led.h"
 #include "turn.h"
 #include "uart_bridge.h"
 #include "wake.h"
@@ -81,6 +82,7 @@ void app_main(void)
     board_init_safety();
     esp_log_set_vprintf(yankivo_uart_vprintf);
     uart_bridge_init(false);
+    (void)status_led_init();
     uart_bridge_logf("Yankivo product: UART STATUS only; H1 audio commands disabled");
     uart_bridge_logf("Trusted-LAN HTTP portal and plaintext NVS are explicitly accepted");
 
@@ -88,6 +90,7 @@ void app_main(void)
     g_config = calloc(1U, sizeof(*g_config));
     if (g_config == NULL) {
         uart_bridge_logf("Configuration allocation failed: %ld", (long)ESP_ERR_NO_MEM);
+        status_led_set_fatal_error(true);
         (void)board_set_amplifier(false);
         for (;;) {
             uart_bridge_poll();
@@ -127,6 +130,7 @@ void app_main(void)
     esp_err_t result = wifi_mgmt_init(g_config, setup_ap);
     if (result != ESP_OK) {
         uart_bridge_logf("Wi-Fi initialization failed: %ld", (long)result);
+        status_led_set_fatal_error(true);
         (void)board_set_amplifier(false);
         /* Portal is not reached if the network driver/config backing is unavailable. */
         for (;;) {
@@ -137,6 +141,7 @@ void app_main(void)
     if (audio_result != ESP_OK) {
         uart_bridge_logf("Audio initialization failed: %ld; portal remains available",
                          (long)audio_result);
+        status_led_set_fatal_error(true);
         (void)board_set_amplifier(false);
     }
     const portal_callbacks_t callbacks = {
@@ -170,8 +175,11 @@ void app_main(void)
     }
     if (result != ESP_OK) {
         uart_bridge_logf("Product startup failed: %ld", (long)result);
+        status_led_set_fatal_error(true);
         (void)board_set_amplifier(false);
     }
+    status_led_set_ready(result == ESP_OK && portal_result == ESP_OK &&
+                         audio_result == ESP_OK);
     /* Rollback confirmation: an OTA image boots in PENDING_VERIFY. Only mark
      * it valid after portal, turn/wake initialization and audio completed and
      * the embedded WakeNet model validated. A fatal startup failure on a

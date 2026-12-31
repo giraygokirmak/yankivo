@@ -40,10 +40,10 @@ yönleri ve HAT fiziksel pin numaraları değişmez.
   açıkça atanır.
 - **PSRAM/flash ayrılmış pinler kullanılmaz:** N16R8'de dahili flash ve Octal PSRAM GPIO26–32 ile
   GPIO33–37'yi kullanır; bu şemada bu pinlere sinyal atanmamıştır.
-- **Strapping/buton/LED pinleri kullanılmaz:** GPIO0 (BOOT), GPIO3, GPIO45, GPIO46 ve kart
-  üzerindeki RGB LED bu şemadan dışarıda bırakılmıştır. RGB LED v1.1 kartta GPIO38, ilk revizyonda
-  GPIO48'dir; iki pin de boş bırakılır. Durum LED'i gerekirse kart üzerindeki adreslenebilir RGB
-  LED kullanılır (ayrı LED kablosu gerekmez).
+- **Strapping/buton/LED pinleri:** GPIO0 (BOOT), GPIO3, GPIO45, GPIO46 ses şemasından dışarıda
+  bırakılmıştır. Kart üzerindeki adreslenebilir RGB LED v1.1 kartta GPIO38, ilk revizyonda
+  GPIO48'dir; firmware durum LED'i için her iki pine de aynı RMT/WS2812 örnekli sinyali sürer
+  (ayrı LED kablosu gerekmez).
 - **Yön ve seviye:** BCLK/LRCLK/DOUT ve AMP_ENABLE S3 çıkışıdır; DIN mikrofon girişidir.
   AMP_ENABLE için MAX98357A'nın SD_MODE aktif seviyesi ve kart revizyonundaki devre (pull-up/pull-down)
   ilk açılışta ölçülerek doğrulanmalıdır; önyükleme sırasında amplifikatörün kapalı kalması gerekir.

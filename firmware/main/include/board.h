@@ -14,9 +14,12 @@
 #define YANKIVO_GPIO_DIN 18
 #define YANKIVO_GPIO_AMP_ENABLE 21
 #define YANKIVO_GPIO_BOOT 0
-// DevKitC-1 v1.1 has an addressable RGB LED on GPIO38 (v1.0: GPIO48).
-// It is not driven by this firmware until its own driver is verified.
-#define YANKIVO_GPIO_LED_CANDIDATE 38
+/* DevKitC-1 revisions place the onboard addressable RGB LED on different
+ * pins: v1.1 uses GPIO38, the first revision uses GPIO48. Both are driven
+ * (the unused pin is a harmless free header pin on the other revision). */
+#define YANKIVO_GPIO_LED_V11 38
+#define YANKIVO_GPIO_LED_V10 48
+#define YANKIVO_GPIO_LED_CANDIDATE YANKIVO_GPIO_LED_V11
 
 void board_init_safety(void);
 esp_err_t board_set_amplifier(bool enabled);

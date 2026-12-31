@@ -63,10 +63,11 @@ idf_component_register(
          "json_protocol.c" "ota_support.c" "wav.c" "wake.c"
          ${YKV_WAKE_COMPAT_SRCS}
          "thinking_loop.c" "thinking_loop_data.c" "audio_thinking.c"
+         "status_led.c" "status_led_pattern.c"
          "wake_tone.c" "wake_tone_data.c"
     INCLUDE_DIRS "include"
     EMBED_FILES "${YKV_PORTAL_GZ}"
-    REQUIRES esp_driver_i2s esp_driver_gpio esp_driver_uart esp_timer esp_system
+    REQUIRES esp_driver_i2s esp_driver_gpio esp_driver_uart esp_driver_rmt esp_timer esp_system
              log heap nvs_flash esp_wifi esp_http_server esp_http_client
              esp_netif esp_event espressif__esp-sr mdns json mbedtls lwip
              esp_app_format app_update esp_driver_usb_serial_jtag

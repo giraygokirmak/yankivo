@@ -351,6 +351,30 @@ the sole owner of the playback session (`audio_playback_start`, `_write`, `_fini
 splitting start/finish across tasks violates FreeRTOS mutex ownership). Status JSON includes
 `thinking` and `think_level` (0..100, 0 during the silent gap) in `transcribing` and `pipeline`.
 
+## Onboard RGB status LED
+
+The ESP32-S3-DevKitC-1 onboard addressable RGB LED (WS2812-compatible, GRB wire order) is
+driven through the RMT peripheral on **both** revision pins at once: GPIO38 (v1.1 board) and
+GPIO48 (first revision). The unused pin is a free header pin on the other revision, so the same
+image works on either board without a build option. The transmitter uses 10 MHz ticks (T0H 0.3 us,
+T0L 0.9 us, T1H 0.9 us, T1L 0.3 us) and ends each frame with a 50 us low reset; the unused RMT
+channel, encoder and 25-symbol stack frame are released or small enough to fit the dedicated
+`status_led` task (3 KiB stack, 20 ms period, priority 4).
+
+Priority and documented pattern vocabulary (`status_led_pattern.c` is pure and host-tested):
+
+| Priority | State | Pattern |
+| --- | --- | --- |
+| 1 | Error (`error`) | **Solid red** (`255,0,0`), latched until the next successful turn completion, accepted wake or Wi-Fi reconnect (fatal startup errors stay red until restart). Raised by STT/LLM/TTS/pipeline failures, product turn failures, Wi-Fi initialization/audio startup failure, and STA disconnects. A successful allocator/redirect/gateway completion clears the transient latch. |
+| 2 | Heartbeat prompt playing (`heartbeat`) | **Rainbow pulse**: full RGB hue cycle every 2.4 s with a 0.8 s brightness pulse (0 -> 255 -> 0), updated every 20 ms while `ykv_thinking_active()` is true. |
+| 3 | Wake word accepted (`wake`) | **Solid green** (`0,255,0`) held for 5 s after `WakeNet Alexa detected` (unless the heartbeat prompt has already started). |
+| 4 | Wi-Fi ready (`wifi_ready`) | **Solid blue** (`0,0,255`) after startup succeeded and the STA is connected; otherwise the LED is off. |
+| 5 | Off | Nothing to indicate (booting, setup AP, STA connecting, unconfigured/failed startup). |
+
+The LED driver logs each mode transition (`STATUS-LED: mode=...`) and its initialization
+(`STATUS-LED: onboard RGB ready gpio=38,48 channels=2`) for serial evidence. Direct visual color
+verification remains an operator observation.
+
 ## Retained diagnostics and evidence limits
 
 The retained H1 bridge tools (`tools/h1_bridge.py`, bounded `YKH+0x01` USB records) and host tests
@@ -358,5 +382,6 @@ under `tools/host-test/` are development diagnostics, not the product network pr
 physical microphone/speaker operation. Host or build checks must not be relabelled as physical,
 serial, acoustic or end-to-end acceptance. See [H1 diagnostic framing](../docs/h1-serial-diagnostics.md)
 and the [H1 evidence summary](../docs/h1-evidence-summary.md) for the historical diagnostic record
-and its limits. LED state patterns and direct LED observations are not claimed; no GPIO is guessed
-as physical or acoustic proof.
+and its limits. The status LED mode log is software evidence; the live green/red/green/blue/rainbow
+observations are operator observations and are not relabelled as calibrated optical or electrical
+measurements.
