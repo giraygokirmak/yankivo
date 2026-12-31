@@ -83,6 +83,7 @@ static const esp_wn_iface_t *s_iface;
 static bool s_enabled;
 static volatile bool s_audio_active;
 static volatile bool s_blocked;
+static volatile bool s_detected;
 static TaskHandle_t s_task;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -98,7 +99,7 @@ static bool wake_enabled(void)
  * and a portal that can accept the shared Voice HAT STT recording. */
 static bool wake_ready(void)
 {
-    return wake_enabled() && !s_blocked && !turn_is_busy() &&
+    return wake_enabled() && !s_blocked && !s_detected && !turn_is_busy() &&
            wifi_mgmt_sta_connected() && wifi_mgmt_time_synchronized() &&
            portal_wake_allowed();
 }
@@ -424,23 +425,17 @@ static void wake_task(void *argument)
         const bool detected = context->detected;
         wake_state_release();
         if (detected && !s_blocked) {
-            /* On detection start the same portal Voice HAT STT recording flow
-             * as the STT panel button. The portal start is atomic and
-             * re-checks every busy/exclusive/configuration gate, so a lost
-             * race is simply ignored and the listener can resume. */
-            if (wake_ready()) {
-                status_led_notify_wake_detected();
-                uart_bridge_logf("WakeNet Alexa detected; heap free=%lu largest=%lu",
-                                 (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                                 (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-                if (!portal_wake_record_start()) {
-                    uart_bridge_logf("WakeNet recording start refused; heap free=%lu largest=%lu",
-                                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-                }
-            } else {
-                uart_bridge_logf("WakeNet detection discarded: state became busy before start");
-            }
+            /* This task's stack is in PSRAM (internal RAM does not fit the
+             * 32 KB wake stack on this N16R8 image). NVS/flash-backed work
+             * such as loading the STT config must not run on a PSRAM stack,
+             * so only latch the detection here; the main loop (internal stack)
+             * starts the portal Voice HAT STT recording flow. `s_detected`
+             * also keeps wake_ready() false until the main loop consumes it,
+             * so the model is not recreated in between. */
+            s_detected = true;
+            uart_bridge_logf("WakeNet Alexa detected; heap free=%lu largest=%lu",
+                             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         }
         if (create_error == ESP_ERR_NO_MEM) {
             vTaskDelay(pdMS_TO_TICKS(WAKE_RETRY_DELAY_MS));
@@ -473,9 +468,10 @@ esp_err_t wake_init(void)
                      (unsigned long)embedded_bytes,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    /* Wake/airplay runtime keeps internal RAM for Wi-Fi/lwIP and the
-     * model allocations; put the 32 KB wake task stack in PSRAM like the
-     * AirPlay-time wake task. */
+    /* Wake/airplay runtime keeps internal RAM for Wi-Fi/lwIP and the model
+     * allocations; put the 32 KB wake task stack in PSRAM. The wake task
+     * only runs WakeNet detection and latches the result; the main loop
+     * starts the STT recording from its internal stack. */
     if (xTaskCreatePinnedToCoreWithCaps(wake_task, "wake", WAKE_TASK_STACK_BYTES,
                                         NULL, WAKE_TASK_PRIORITY, &s_task, 0,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
@@ -510,6 +506,13 @@ void wake_notify_capture_complete(void)
     /* Compatibility entry point for diagnostics: stop listening, never trigger
      * a new turn. The next idle owner may explicitly re-enable the task. */
     wake_set_enabled(false);
+}
+
+bool wake_take_detected(void)
+{
+    const bool detected = s_detected;
+    s_detected = false;
+    return detected;
 }
 
 /* ---- AirPlay full-duplex wake capture ---------------------------------- */

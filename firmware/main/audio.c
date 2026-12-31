@@ -325,8 +325,14 @@ esp_err_t audio_init(void)
 static uint8_t *ensure_capture_arena(void)
 {
     if (s_capture == NULL) {
+        /* CPU-only diagnostic/legacy capture arena (192 KiB): PSRAM first so
+         * the internal SRAM stays with the live DMA blocks and stacks. */
         s_capture = heap_caps_malloc(AUDIO_PRODUCT_ARENA_BYTES,
-                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_capture == NULL) {
+            s_capture = heap_caps_malloc(AUDIO_PRODUCT_ARENA_BYTES,
+                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
         if (s_capture == NULL) {
             uart_bridge_logf("Audio capture arena unavailable; I2S playback remains available");
         }

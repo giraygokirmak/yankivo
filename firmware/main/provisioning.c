@@ -160,7 +160,8 @@ bool ykv_provision_diagnostics_json(
     bool rssi_valid, int rssi,
     const char *join_state, const char *last_error,
     uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
-    const char *ota_slot, const char *ota_state, bool ota_rollback_possible)
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_memory_diag_t *memory)
 {
     if (output == NULL || output_size == 0U) return false;
     char version[128];
@@ -183,17 +184,33 @@ bool ykv_provision_diagnostics_json(
     } else {
         memcpy(rssi_text, "null", 5U);
     }
+    char memory_text[192];
+    memory_text[0] = '\0';
+    if (memory != NULL) {
+        const int memory_written = snprintf(
+            memory_text, sizeof(memory_text),
+            ",\"memory\":{\"internal_free\":%lu,\"internal_largest\":%lu,"
+            "\"psram_free\":%lu,\"psram_largest\":%lu,\"total_free\":%lu}",
+            (unsigned long)memory->internal_free,
+            (unsigned long)memory->internal_largest,
+            (unsigned long)memory->psram_free,
+            (unsigned long)memory->psram_largest,
+            (unsigned long)memory->total_free);
+        if (memory_written < 0 || (size_t)memory_written >= sizeof(memory_text)) {
+            return false;
+        }
+    }
     const int written = snprintf(
         output, output_size,
         "{\"firmware_version\":\"%s\",\"sta_connected\":%s,\"ap_active\":%s,"
         "\"ip\":\"%s\",\"rssi\":%s,\"join_state\":\"%s\",\"last_error\":\"%s\","
         "\"generation\":%lu,\"free_heap\":%lu,\"portal_asset_bytes\":%lu,"
-        "\"ota_slot\":\"%s\",\"ota_state\":\"%s\",\"rollback_possible\":%s}",
+        "\"ota_slot\":\"%s\",\"ota_state\":\"%s\",\"rollback_possible\":%s%s}",
         version, sta_connected ? "true" : "false", ap_active ? "true" : "false",
         ip, rssi_text, state, error,
         (unsigned long)generation, (unsigned long)free_heap,
         (unsigned long)portal_asset_bytes, slot, ota,
-        ota_rollback_possible ? "true" : "false");
+        ota_rollback_possible ? "true" : "false", memory_text);
     return written > 0 && (size_t)written < output_size;
 }
 
@@ -206,6 +223,7 @@ bool ykv_provision_diagnostics_airplay_json(
     const char *join_state, const char *last_error,
     uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
     const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_memory_diag_t *memory,
     const ykv_provision_airplay_diag_t *airplay)
 {
     if (output == NULL || output_size == 0U) return false;
@@ -214,14 +232,14 @@ bool ykv_provision_diagnostics_airplay_json(
             output, output_size, firmware_version, sta_connected, ap_active,
             ip_address, rssi_valid, rssi, join_state, last_error, generation,
             free_heap, portal_asset_bytes, ota_slot, ota_state,
-            ota_rollback_possible);
+            ota_rollback_possible, memory);
     }
-    char base[1024];
+    char base[1280];
     if (!ykv_provision_diagnostics_json(
             base, sizeof(base), firmware_version, sta_connected, ap_active,
             ip_address, rssi_valid, rssi, join_state, last_error, generation,
             free_heap, portal_asset_bytes, ota_slot, ota_state,
-            ota_rollback_possible)) {
+            ota_rollback_possible, memory)) {
         return false;
     }
     const size_t base_len = strlen(base);

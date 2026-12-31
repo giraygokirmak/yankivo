@@ -2,6 +2,8 @@
 
 #include "airplay_proto.h"
 #include "audio.h"
+#include "memory_plan.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -211,7 +213,10 @@ typedef struct {
     uint8_t i2s[AP_OUT_BYTES];
 } ap_stream_t;
 
-static ap_stream_t s_stream;
+/* The AirPlay stream scratch, client receive buffers and RTSP response
+ * buffers are large static DRAM consumers (~25 KB). Keep them in PSRAM BSS so
+ * internal RAM stays available for the wake/AFE model and STT upload stacks. */
+static EXT_RAM_BSS_ATTR ap_stream_t s_stream;
 static float s_gain = 1.0f;
 static float s_volume_db = 0.0f;
 
@@ -231,11 +236,11 @@ typedef struct {
     bool owns_session;
 } ap_client_t;
 
-static ap_client_t s_clients[AP_MAX_CLIENTS];
+static EXT_RAM_BSS_ATTR ap_client_t s_clients[AP_MAX_CLIENTS];
 static int s_owner = -1;
 static ap_client_t *s_active_client;
 
-static uint8_t s_udp_pkt[AP_PACKET_CAPACITY];
+static EXT_RAM_BSS_ATTR uint8_t s_udp_pkt[AP_PACKET_CAPACITY];
 static int s_listen_fd = -1;
 static int s_audio_fd = -1;
 static int s_control_fd = -1;
@@ -430,8 +435,7 @@ static bool ap_ring_ensure(void)
 {
     if (s_ring != NULL) return true;
     const size_t bytes = (size_t)AP_RING_BLOCKS * AP_RING_BLOCK_BYTES;
-    s_ring = (int16_t *)heap_caps_malloc(bytes,
-                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_ring = (int16_t *)memory_plan_alloc(bytes, MEMORY_PLAN_PSRAM_ONLY);
     if (s_ring == NULL) return false;
     s_ring_cap = AP_RING_BLOCKS;
     s_ring_head = 0U;
@@ -532,7 +536,8 @@ static bool ap_stream_prepare(const airplay_sdp_t *sdp)
                        s_stream.channels * 2U;
     if (pcm_bytes < AP_PACKET_CAPACITY) pcm_bytes = AP_PACKET_CAPACITY;
     s_stream.pcm_capacity = pcm_bytes;
-    s_stream.pcm = (uint8_t *)malloc(s_stream.pcm_capacity);
+    s_stream.pcm = (uint8_t *)memory_plan_alloc(s_stream.pcm_capacity,
+                                                MEMORY_PLAN_PSRAM_PREFERRED);
     if (s_stream.pcm == NULL) {
         ap_set_error("memory", "audio decoder buffer allocation failed");
         ap_stream_close();
@@ -835,12 +840,12 @@ static void ap_send_all(int fd, const char *data, size_t len)
 
 /* Single AirPlay task scratch buffers: keep the task's internal-RAM stack
  * small so wake/AFE model allocation still fits. */
-static char s_resp_head[2048];
-static char s_resp_apple[512];
-static char s_rx_chunk[1024];
-static char s_req_head[AP_HEAD_CAPACITY];
-static char s_req_body[AP_BODY_CAPACITY + 1U];
-static char s_plist[640];
+static EXT_RAM_BSS_ATTR char s_resp_head[2048];
+static EXT_RAM_BSS_ATTR char s_resp_apple[512];
+static EXT_RAM_BSS_ATTR char s_rx_chunk[1024];
+static EXT_RAM_BSS_ATTR char s_req_head[AP_HEAD_CAPACITY];
+static EXT_RAM_BSS_ATTR char s_req_body[AP_BODY_CAPACITY + 1U];
+static EXT_RAM_BSS_ATTR char s_plist[640];
 
 static void ap_send_response(ap_client_t *c, const char *req_head, int code,
                              const char *extra, const char *content_type,

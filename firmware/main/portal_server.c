@@ -9,6 +9,7 @@
 #include "llm_test_config.h"
 #include "llm_test_store.h"
 #include "log_ring.h"
+#include "memory_plan.h"
 #include "stt_budget.h"
 #include "turn.h"
 #include "uart_bridge.h"
@@ -98,7 +99,8 @@ static esp_err_t favicon_get(httpd_req_t *request)
 
 static esp_err_t config_get(httpd_req_t *request)
 {
-    char *json = (char *)malloc(APP_CONFIG_POST_MAX);
+    char *json = (char *)memory_plan_alloc(APP_CONFIG_POST_MAX,
+                                             MEMORY_PLAN_PSRAM_PREFERRED);
     ykv_app_config_t *copy = (ykv_app_config_t *)malloc(sizeof(*copy));
     if (json == NULL || copy == NULL) {
         free(json);
@@ -182,7 +184,8 @@ static bool read_json_body_max(httpd_req_t *request, size_t maximum,
         (void)request_error(request, "415 Unsupported Media Type", "json_required", "Content-Type");
         return false;
     }
-    char *body = (char *)malloc(request->content_len + 1U);
+    char *body = (char *)memory_plan_alloc(request->content_len + 1U,
+                                              MEMORY_PLAN_PSRAM_PREFERRED);
     if (body == NULL) {
         (void)request_error(request, "503 Service Unavailable", "memory", NULL);
         return false;
@@ -535,7 +538,9 @@ static esp_err_t backup_get(httpd_req_t *request)
     }
     if (ok) {
         appcfg_size = ykv_app_config_backup_json_size(copy, complete);
-        appcfg = appcfg_size != 0U ? (char *)malloc(appcfg_size) : NULL;
+        appcfg = appcfg_size != 0U
+            ? (char *)memory_plan_alloc(appcfg_size, MEMORY_PLAN_PSRAM_PREFERRED)
+            : NULL;
         if (appcfg == NULL) {
             ok = false;
             (void)snprintf(failed_reason, sizeof(failed_reason), "%s",
@@ -866,7 +871,8 @@ static esp_err_t wifi_scan_get(httpd_req_t *request)
         return send_json(request, "503 Service Unavailable", "{\"error\":\"scan_failed\"}");
     }
     const size_t capacity = 1024U + YKV_PROVISION_SCAN_MAX * 256U;
-    char *json = (char *)malloc(capacity);
+    char *json = (char *)memory_plan_alloc(capacity,
+                                             MEMORY_PLAN_PSRAM_PREFERRED);
     if (json == NULL) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
@@ -971,6 +977,15 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
         .encrypted = airplay.encrypted,
         .connections = airplay.connections,
     };
+    memory_plan_stats_t memory;
+    memory_plan_stats(&memory);
+    const ykv_provision_memory_diag_t memory_diag = {
+        .internal_free = memory.internal_free,
+        .internal_largest = memory.internal_largest,
+        .psram_free = memory.psram_free,
+        .psram_largest = memory.psram_largest,
+        .total_free = memory.total_free,
+    };
     char json[2048];
     const bool ok = ykv_provision_diagnostics_airplay_json(
         json, sizeof(json),
@@ -979,11 +994,12 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
         ip, rssi_valid, rssi,
         wifi_mgmt_join_state(), wifi_mgmt_last_error(),
         generation,
-        (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+        (uint32_t)memory.total_free,
         (size_t)(portal_html_end - portal_html_start),
         running != NULL ? running->label : "none",
         ykv_ota_state_name((unsigned)ota_state),
         esp_ota_check_rollback_is_possible(),
+        &memory_diag,
         &airplay_diag);
     if (!ok) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
@@ -1031,7 +1047,7 @@ static esp_err_t test_config_get(httpd_req_t *request, const char *key)
     (void)ykv_llm_test_store_load_key(key, config, NULL);
     const size_t json_size = ykv_llm_test_json_size(config, true);
     char *json = json_size != 0U
-        ? (char *)malloc(json_size)
+        ? (char *)memory_plan_alloc(json_size, MEMORY_PLAN_PSRAM_PREFERRED)
         : NULL;
     if (json == NULL) {
         ykv_llm_test_wipe(config);
@@ -1221,7 +1237,8 @@ static esp_err_t llm_test_request_post_impl(httpd_req_t *request)
     size_t used = 0U;
     if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
     const size_t prompt_size = used + 1U;
-    char *prompt = (char *)malloc(prompt_size);
+    char *prompt = (char *)memory_plan_alloc(prompt_size,
+                                               MEMORY_PLAN_PSRAM_PREFERRED);
     if (prompt == NULL) {
         memset(body, 0, used);
         free(body);
@@ -1233,21 +1250,22 @@ static esp_err_t llm_test_request_post_impl(httpd_req_t *request)
     free(body);
     if (!parsed_prompt) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return request_error(request, "400 Bad Request", "invalid_input", "input");
     }
     if (!wifi_mgmt_sta_connected()) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
     }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     const size_t answer_size = YKV_HTTP_RESPONSE_MAX + 1U;
-    char *answer = (char *)malloc(answer_size);
+    char *answer = (char *)memory_plan_alloc(answer_size,
+                                               MEMORY_PLAN_PSRAM_PREFERRED);
     if (config == NULL || answer == NULL) {
         memset(prompt, 0, prompt_size);
-        free(prompt); free(config); free(answer);
+        heap_caps_free(prompt); free(config); heap_caps_free(answer);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     ykv_llm_test_defaults(config);
@@ -1259,7 +1277,7 @@ static esp_err_t llm_test_request_post_impl(httpd_req_t *request)
         memset(prompt, 0, prompt_size);
         ykv_llm_test_wipe(config);
         memset(answer, 0, answer_size);
-        free(prompt); free(config); free(answer);
+        heap_caps_free(prompt); free(config); heap_caps_free(answer);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
     int upstream_status = 0;
@@ -1267,28 +1285,30 @@ static esp_err_t llm_test_request_post_impl(httpd_req_t *request)
                                                answer_size, &upstream_status);
     memset(prompt, 0, prompt_size);
     ykv_llm_test_wipe(config);
-    free(prompt);
+    heap_caps_free(prompt);
     free(config);
     if (result != ESP_OK) {
         memset(answer, 0, answer_size);
-        free(answer);
+        heap_caps_free(answer);
         return send_upstream_error(request, upstream_status);
     }
     const size_t answer_length = strlen(answer);
     const size_t escaped_size = answer_length * 6U + 1U;
-    char *escaped = (char *)malloc(escaped_size);
-    char *response = (char *)malloc(escaped_size + 96U);
+    char *escaped = (char *)memory_plan_alloc(escaped_size,
+                                                MEMORY_PLAN_PSRAM_PREFERRED);
+    char *response = (char *)memory_plan_alloc(escaped_size + 96U,
+                                                 MEMORY_PLAN_PSRAM_PREFERRED);
     if (escaped == NULL || response == NULL) {
-        free(escaped); free(response);
+        heap_caps_free(escaped); heap_caps_free(response);
         memset(answer, 0, answer_size);
-        free(answer);
+        heap_caps_free(answer);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     const bool escaped_ok = ykv_json_escape(answer, escaped, escaped_size);
     memset(answer, 0, answer_size);
-    free(answer);
+    heap_caps_free(answer);
     if (!escaped_ok) {
-        free(escaped); free(response);
+        heap_caps_free(escaped); heap_caps_free(response);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
     }
     (void)snprintf(response, escaped_size + 96U,
@@ -1297,8 +1317,8 @@ static esp_err_t llm_test_request_post_impl(httpd_req_t *request)
     const esp_err_t sent = send_json(request, "200 OK", response);
     memset(escaped, 0, escaped_size);
     memset(response, 0, escaped_size + 96U);
-    free(escaped);
-    free(response);
+    heap_caps_free(escaped);
+    heap_caps_free(response);
     return sent;
 }
 
@@ -1410,7 +1430,8 @@ static esp_err_t tts_test_request_post_impl(httpd_req_t *request)
     size_t used = 0U;
     if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
     const size_t prompt_size = used + 1U;
-    char *prompt = (char *)malloc(prompt_size);
+    char *prompt = (char *)memory_plan_alloc(prompt_size,
+                                               MEMORY_PLAN_PSRAM_PREFERRED);
     if (prompt == NULL) {
         memset(body, 0, used);
         free(body);
@@ -1422,19 +1443,19 @@ static esp_err_t tts_test_request_post_impl(httpd_req_t *request)
     free(body);
     if (!parsed_prompt) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return request_error(request, "400 Bad Request", "invalid_input", "input");
     }
     if (!wifi_mgmt_sta_connected()) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
     }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     if (config == NULL) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     ykv_llm_test_defaults(config);
@@ -1445,7 +1466,7 @@ static esp_err_t tts_test_request_post_impl(httpd_req_t *request)
         !ykv_tts_test_config_valid(config, allow)) {
         memset(prompt, 0, prompt_size);
         ykv_llm_test_wipe(config);
-        free(prompt); free(config);
+        heap_caps_free(prompt); free(config);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
     const int tts_fd = httpd_req_to_sockfd(request);
@@ -1462,7 +1483,7 @@ static esp_err_t tts_test_request_post_impl(httpd_req_t *request)
         tts_stream_start, tts_stream_write, &context);
     memset(prompt, 0, prompt_size);
     ykv_llm_test_wipe(config);
-    free(prompt);
+    heap_caps_free(prompt);
     free(config);
     if (result != ESP_OK && !context.started) {
         if (tts_fd >= 0) {
@@ -1560,10 +1581,11 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     const size_t text_size = YKV_HTTP_RESPONSE_MAX + 1U;
-    char *text = (char *)malloc(text_size);
+    char *text = (char *)memory_plan_alloc(text_size,
+                                             MEMORY_PLAN_PSRAM_PREFERRED);
     if (config == NULL || text == NULL) {
         free(config);
-        free(text);
+        heap_caps_free(text);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     ykv_llm_test_defaults(config);
@@ -1574,7 +1596,7 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
         !ykv_stt_test_config_valid(config, allow)) {
         ykv_llm_test_wipe(config);
         free(config);
-        free(text);
+        heap_caps_free(text);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
     stt_request_read_t ctx = {.request = request};
@@ -1586,7 +1608,7 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
     free(config);
     if (result != ESP_OK) {
         memset(text, 0, text_size);
-        free(text);
+        heap_caps_free(text);
         if (ctx.invalid_wav) {
             return request_error(request, "400 Bad Request", "invalid_wav", "body");
         }
@@ -1594,21 +1616,23 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
     }
     const size_t text_length = strlen(text);
     const size_t escaped_size = text_length * 6U + 1U;
-    char *escaped = (char *)malloc(escaped_size);
-    char *response = (char *)malloc(escaped_size + 96U);
+    char *escaped = (char *)memory_plan_alloc(escaped_size,
+                                                MEMORY_PLAN_PSRAM_PREFERRED);
+    char *response = (char *)memory_plan_alloc(escaped_size + 96U,
+                                                 MEMORY_PLAN_PSRAM_PREFERRED);
     if (escaped == NULL || response == NULL) {
-        free(escaped);
-        free(response);
+        heap_caps_free(escaped);
+        heap_caps_free(response);
         memset(text, 0, text_size);
-        free(text);
+        heap_caps_free(text);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     const bool escaped_ok = ykv_json_escape(text, escaped, escaped_size);
     memset(text, 0, text_size);
-    free(text);
+    heap_caps_free(text);
     if (!escaped_ok) {
-        free(escaped);
-        free(response);
+        heap_caps_free(escaped);
+        heap_caps_free(response);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
     }
     (void)snprintf(response, escaped_size + 96U,
@@ -1617,8 +1641,8 @@ static esp_err_t stt_test_request_post_impl(httpd_req_t *request)
     const esp_err_t sent = send_json(request, "200 OK", response);
     memset(escaped, 0, escaped_size);
     memset(response, 0, escaped_size + 96U);
-    free(escaped);
-    free(response);
+    heap_caps_free(escaped);
+    heap_caps_free(response);
     return sent;
 }
 
@@ -1657,28 +1681,21 @@ static esp_err_t stt_test_request_post(httpd_req_t *request)
 }
 
 /* Voice HAT STT capture: slot 0 only, 16 kHz PCM16 mono. The capture writes
- * 10 ms blocks into a small ring while a second worker task uploads them with
+ * 10 ms blocks into a PSRAM ring while a second worker task uploads them with
  * chunked multipart, so the recording length is bounded by the live upload
- * budget (70% of the free heap sampled when the session starts), not by a
- * fixed time limit or a contiguous RAM arena. A short silence after speech
- * ends the capture; the user can also end it early. */
+ * budget (25% of the free heap sampled when the session starts, capped at
+ * 30 seconds in stt_budget.h), not by a fixed time limit or a contiguous RAM
+ * arena. A short silence after speech ends the capture; the user can also
+ * end it early. */
 #define STT_RECORD_BYTES_PER_MS 32U
 #define STT_RECORD_MIN_SEND_BYTES 3200U
 #define STT_RECORD_RING_BYTES 40960U
-/* Preferred ring when heap allows (the legacy 192 KiB capture arena is now
- * allocated lazily, so normal STT/TTS operation has ~190 KiB more heap).
- * A larger ring tolerates provider/TCP read stalls instead of dropping PCM.
- * The reserve is the heap that must remain free after the ring is allocated:
- * the 12 KiB upload task stack, the 2+2 KiB HTTP client buffers, the 4 KiB
- * streaming chunk buffer, the 8 KiB transcript buffer and the 8 KiB STT
- * response buffer (plus its JSON parse tree), the wake tone/thinking playback
- * task, and a live status poll connection. A clean boot previously chose an
- * 80 KiB ring (free after ring ~31 KiB), and the wake path's extra playback
- * task pushed the upload's final allocations into ESP_ERR_NO_MEM even though
- * capture itself had succeeded. 48 KiB keeps the upload path above the
- * measured ~25 KiB peak with margin. */
+/* Preferred PSRAM ring (memory_plan.h): the 128 KiB ring is a CPU-only bulk
+ * buffer that tolerates provider/TCP read stalls instead of dropping PCM, so
+ * it no longer competes with internal SRAM for the 12 KiB upload task stack,
+ * the HTTP client buffers or the AFE/wake models. 40 KiB is the minimum
+ * fallback that still holds the bounded follow-up pre-roll. */
 #define STT_RECORD_RING_PREFERRED_BYTES 131072U
-#define STT_RECORD_RING_HEAP_RESERVE_BYTES 49152U
 #define STT_RECORD_RING_WAIT_MS 20U
 /* While a follow-up waits for speech, keep a bounded pre-roll. The ring can
  * hold only 1280 ms, so a 6000 ms silent window must trim older leading
@@ -1757,7 +1774,7 @@ static void text_release(char **slot)
 {
     if (slot == NULL || *slot == NULL) return;
     memset(*slot, 0, strlen(*slot));
-    free(*slot);
+    heap_caps_free(*slot);
     *slot = NULL;
 }
 
@@ -1775,7 +1792,8 @@ static char *text_shrink(char *value)
 {
     if (value == NULL) return NULL;
     const size_t length = strlen(value);
-    char *shrunk = (char *)realloc(value, length + 1U);
+    char *shrunk = (char *)memory_plan_realloc(value, length + 1U,
+                                               MEMORY_PLAN_PSRAM_PREFERRED);
     return shrunk != NULL ? shrunk : value;
 }
 
@@ -1810,36 +1828,24 @@ typedef struct {
 static const size_t s_stt_ring_sizes[STT_RING_SIZE_COUNT] = {
     STT_RECORD_RING_PREFERRED_BYTES, 98304U, 81920U, 65536U, 49152U, 40960U
 };
+/* PSRAM kept free after the ring for the other bulk PSRAM owners (TTS ring
+ * cushion, LLM/TTS stream buffers, AirPlay park ring). */
+#define STT_RECORD_RING_PSRAM_RESERVE_BYTES (256U * 1024U)
 
-/* Heap-aware ring size: prefer 128 KiB, fall back through smaller steps when
- * the free heap or largest free block cannot hold it plus upload overhead.
- * Both limits are needed: the free total bounds what can remain for the HTTP
- * client and working heap, while the largest contiguous block must also fit
- * the 12 KiB upload task stack that is created after the ring. A small
- * allocator-metadata margin is kept on the largest block. */
+/* Memory-plan ring size: the capture ring is a CPU-only bulk buffer (captured
+ * PCM written by the capture callback, copied 2 KiB at a time into the
+ * uploader's socket), so it lives in PSRAM first and never competes with the
+ * internal SRAM needed for task stacks and DMA blocks. Prefer 128 KiB and
+ * fall back through smaller steps only when PSRAM is tight; the allocation
+ * itself still falls back to internal RAM inside memory_plan_alloc(). */
 static size_t stt_ring_capacity_target(void)
 {
-    const size_t free_bytes = heap_caps_get_free_size(
-        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    const size_t largest = heap_caps_get_largest_free_block(
-        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    const size_t by_free = free_bytes > STT_RECORD_RING_HEAP_RESERVE_BYTES
-        ? free_bytes - STT_RECORD_RING_HEAP_RESERVE_BYTES : 0U;
-    /* After the ring, both workers must still be creatable from contiguous
-     * heap: the capture worker's 12 KiB stack is already allocated (created
-     * before this function runs), the upload worker's 12 KiB stack is created
-     * next, and the 3 KiB wake/thinking/playback RX task is created before the
-     * upload starts. Reserve both stacks plus a small allocator margin. */
-    const size_t stack_reserve =
-        STT_RECORD_NET_STACK + 4096U + 2048U;
-    const size_t by_largest = largest > stack_reserve
-        ? largest - stack_reserve : 0U;
-    /* The ring is also allocated *after* the capture worker's stack and the
-     * wake acknowledgement playback's RX task; free_bytes already reflects
-     * that, so only a small metadata margin is kept on the free total. */
-    const size_t target = by_free < by_largest ? by_free : by_largest;
+    const size_t psram_free = heap_caps_get_free_size(
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const size_t by_psram = psram_free > STT_RECORD_RING_PSRAM_RESERVE_BYTES
+        ? psram_free - STT_RECORD_RING_PSRAM_RESERVE_BYTES : 0U;
     for (size_t i = 0U; i < STT_RING_SIZE_COUNT; ++i) {
-        if (s_stt_ring_sizes[i] <= target) return s_stt_ring_sizes[i];
+        if (s_stt_ring_sizes[i] <= by_psram) return s_stt_ring_sizes[i];
     }
     return STT_RECORD_RING_BYTES;
 }
@@ -1856,10 +1862,11 @@ static size_t stt_ring_next_smaller(size_t capacity)
 static bool stt_ring_init(stt_ring_t *ring, size_t capacity)
 {
     memset(ring, 0, sizeof(*ring));
-    ring->data = (uint8_t *)malloc(capacity);
+    ring->data = (uint8_t *)memory_plan_alloc(capacity,
+                                              MEMORY_PLAN_PSRAM_PREFERRED);
     ring->lock = xSemaphoreCreateMutex();
     if (ring->data == NULL || ring->lock == NULL) {
-        free(ring->data);
+        heap_caps_free(ring->data);
         ring->data = NULL;
         if (ring->lock != NULL) vSemaphoreDelete(ring->lock);
         ring->lock = NULL;
@@ -1872,7 +1879,7 @@ static bool stt_ring_init(stt_ring_t *ring, size_t capacity)
 static void stt_ring_free(stt_ring_t *ring)
 {
     if (ring->lock != NULL) vSemaphoreDelete(ring->lock);
-    free(ring->data);
+    heap_caps_free(ring->data);
     memset(ring, 0, sizeof(*ring));
 }
 
@@ -2308,7 +2315,7 @@ static void stt_early_raw_release(void)
 {
     if (s_early_llm_raw != NULL) {
         memset(s_early_llm_raw, 0, s_early_llm_raw_length + 1U);
-        free(s_early_llm_raw);
+        heap_caps_free(s_early_llm_raw);
         s_early_llm_raw = NULL;
     }
     s_early_llm_raw_length = 0U;
@@ -2320,8 +2327,9 @@ static bool stt_early_raw_append(const char *text, size_t length)
 {
     if (text == NULL || length == 0U) return true;
     if (length > YKV_STT_RESPONSE_MAX - s_early_llm_raw_length) return false;
-    char *grown = (char *)realloc(s_early_llm_raw,
-                                  s_early_llm_raw_length + length + 1U);
+    char *grown = (char *)memory_plan_realloc(
+        s_early_llm_raw, s_early_llm_raw_length + length + 1U,
+        MEMORY_PLAN_PSRAM_PREFERRED);
     if (grown == NULL) return false;
     s_early_llm_raw = grown;
     memcpy(s_early_llm_raw + s_early_llm_raw_length, text, length);
@@ -2394,12 +2402,16 @@ static void stt_record_net(void *argument)
             /* Keep the bounded pre-roll plus every block in the current
              * unconfirmed active run. Thus 5 active blocks can complete the
              * unchanged speech gate without losing their onset to trimming.
-             * The pre-roll tracks the actual (heap-sized) ring capacity with
-             * the same 4096-byte headroom as the minimum-size contract. */
+             * The pre-roll is capped at the 40 KiB contract (1152 ms) even
+             * when the PSRAM ring is larger: uploading seconds of leading
+             * silence makes the STT provider drop the first word. The
+             * capacity-dependent headroom still applies to small rings. */
             const unsigned pending = ctx->active_blocks;
-            const size_t preroll = ctx->ring.capacity >= 4096U
+            const size_t ring_preroll = ctx->ring.capacity >= 4096U
                 ? ctx->ring.capacity - 4096U
                 : STT_RECORD_FOLLOWUP_PREROLL_BYTES;
+            const size_t preroll = ring_preroll < STT_RECORD_FOLLOWUP_PREROLL_BYTES
+                ? ring_preroll : STT_RECORD_FOLLOWUP_PREROLL_BYTES;
             const size_t keep = preroll +
                 (size_t)(pending > 5U ? 5U : pending) *
                     AUDIO_PRODUCT_BLOCK_SAMPLES * sizeof(int16_t);
@@ -2409,8 +2421,8 @@ static void stt_record_net(void *argument)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     /* A local no-speech/stop close has no provider result. Otherwise keep
-     * draining the 40 KiB ring during capture so accepted speech is not
-     * truncated after the first 1.28 s. Capture errors stay visible. */
+     * draining the PSRAM ring during capture so accepted speech is not
+     * truncated after the first buffer full. Capture errors stay visible. */
     /* Take the token once below, even when upload is deliberately skipped.
      * Every buffer/state release is serialized at that common point instead
      * of deleting state on a separate early local-close branch. */
@@ -2424,7 +2436,8 @@ static void stt_record_net(void *argument)
     const size_t text_size = YKV_STT_RESPONSE_MAX + 1U;
     if (!local_close &&
         (!ctx->done || ctx->captured >= STT_RECORD_MIN_SEND_BYTES)) {
-        text = (char *)malloc(text_size);
+        text = (char *)memory_plan_alloc(text_size,
+                                         MEMORY_PLAN_PSRAM_PREFERRED);
         if (text == NULL) {
             uart_bridge_logf("STT-REC: alloc failed part=text bytes=%u free=%lu largest=%lu",
                              (unsigned)text_size,
@@ -2554,7 +2567,7 @@ static void stt_record_net(void *argument)
         /* Wipe only the live allocation: text_shrink() may have reduced it
          * from text_size to the transcript length. */
         memset(text, 0, text_capacity);
-        free(text);
+        heap_caps_free(text);
     }
     /* The published transcript is owned by s_record.text; pipeline_run copies
      * nothing and moves ownership of the answer back on success. */
@@ -2685,9 +2698,8 @@ static void stt_record_worker(void *argument)
     if (!resources_ready) {
         /* stt_record_fail takes the creator's s_record_lock; open this start
          * gate before publishing the failure instead of self-deadlocking. */
-        uart_bridge_logf("STT-REC: alloc failed part=ring-task free=%lu largest=%lu",
-                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        uart_bridge_logf("STT-REC: alloc failed part=ring-task");
+        memory_plan_log("stt-alloc-failed");
         xSemaphoreGive(ctx->start_gate);
         stt_record_fail("memory");
         vSemaphoreDelete(ctx->start_gate);
@@ -2697,9 +2709,10 @@ static void stt_record_worker(void *argument)
         vTaskDelete(NULL);
         return;
     }
-    /* Live budget: 70% of the free heap at this wake/start moment, after the
-     * wake tone and before AFE/STT allocations; the recording itself streams
-     * through the ring and never reserves this amount. */
+    /* Live budget: 25% of the free heap at this wake/start moment, after the
+     * wake tone and before AFE/STT allocations, capped at 30 seconds of
+     * 16 kHz mono PCM16 (stt_budget.h); the recording itself streams through
+     * the PSRAM ring and never reserves this amount. */
     const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     const size_t budget_wav = ykv_stt_budget_wav_bytes(free_now);
     ctx->budget_wav_bytes = budget_wav;
@@ -2731,6 +2744,7 @@ static void stt_record_worker(void *argument)
                      (unsigned)ctx->ring.capacity,
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    memory_plan_log("stt-ring");
     uint8_t destination[AUDIO_PRODUCT_PCM_BYTES];
     size_t length = 0U;
     ctx->capture_call_us = esp_timer_get_time();
@@ -3721,9 +3735,9 @@ static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
             blocks = PIPELINE_TTS_RING_PSRAM_MAX_BLOCKS;
         }
         while (ring->block_count < blocks) {
-            uint8_t *block = (uint8_t *)heap_caps_malloc(
+            uint8_t *block = (uint8_t *)memory_plan_alloc(
                 PIPELINE_TTS_RING_PSRAM_BLOCK_BYTES,
-                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                MEMORY_PLAN_PSRAM_ONLY);
             if (block == NULL) break;
             ring->blocks[ring->block_count++] = block;
         }
@@ -3734,7 +3748,7 @@ static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
             return true;
         }
         for (size_t i = 0U; i < ring->block_count; ++i) {
-            free(ring->blocks[i]);
+            heap_caps_free(ring->blocks[i]);
             ring->blocks[i] = NULL;
         }
         ring->block_count = 0U;
@@ -3756,13 +3770,14 @@ static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
         blocks = PIPELINE_TTS_RING_MIN_BLOCKS;
     }
     while (ring->block_count < blocks) {
-        uint8_t *block = (uint8_t *)malloc(PIPELINE_TTS_RING_BLOCK_BYTES);
+        uint8_t *block = (uint8_t *)memory_plan_alloc(
+            PIPELINE_TTS_RING_BLOCK_BYTES, MEMORY_PLAN_INTERNAL_ONLY);
         if (block == NULL) break;
         ring->blocks[ring->block_count++] = block;
     }
     if (ring->block_count < PIPELINE_TTS_RING_MIN_BLOCKS) {
         for (size_t i = 0U; i < ring->block_count; ++i) {
-            free(ring->blocks[i]);
+            heap_caps_free(ring->blocks[i]);
             ring->blocks[i] = NULL;
         }
         ring->block_count = 0U;
@@ -3778,7 +3793,7 @@ static bool pipeline_ring_init(pipeline_ring_t *ring, size_t reserve)
 static void pipeline_ring_deinit(pipeline_ring_t *ring)
 {
     for (size_t i = 0U; i < ring->block_count; ++i) {
-        free(ring->blocks[i]);
+        heap_caps_free(ring->blocks[i]);
         ring->blocks[i] = NULL;
     }
     if (ring->lock != NULL) vSemaphoreDelete(ring->lock);
@@ -4239,7 +4254,8 @@ static void pipeline_run(char *transcript)
         /* Allocate the answer only after the stored config (with its optional
          * long prompt) has been parsed, so NVS blob + cJSON tree parsing and
          * the 16 KiB answer buffer never share one heap peak. */
-        answer = (char *)malloc(answer_size);
+        answer = (char *)memory_plan_alloc(answer_size,
+                                         MEMORY_PLAN_PSRAM_PREFERRED);
         if (answer == NULL) {
             error = "memory";
             failed_stage = PIPELINE_LLM;
@@ -4408,7 +4424,7 @@ static void pipeline_run(char *transcript)
     if (failed_stage != PIPELINE_IDLE) {
         if (answer != NULL) {
             memset(answer, 0, answer_size);
-            free(answer);
+            heap_caps_free(answer);
         }
         pipeline_fail(failed_stage, error, error_status);
         return;
@@ -4437,7 +4453,8 @@ static esp_err_t tts_test_play_request_post_impl(httpd_req_t *request)
     size_t used = 0U;
     if (!read_json_body_max(request, YKV_LLM_TEST_REQUEST_BODY_MAX, &body, &used)) return ESP_OK;
     const size_t prompt_size = used + 1U;
-    char *prompt = (char *)malloc(prompt_size);
+    char *prompt = (char *)memory_plan_alloc(prompt_size,
+                                               MEMORY_PLAN_PSRAM_PREFERRED);
     if (prompt == NULL) {
         memset(body, 0, used);
         free(body);
@@ -4449,24 +4466,24 @@ static esp_err_t tts_test_play_request_post_impl(httpd_req_t *request)
     free(body);
     if (!parsed_prompt) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return request_error(request, "400 Bad Request", "invalid_input", "input");
     }
     if (!wifi_mgmt_sta_connected()) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return send_json(request, "409 Conflict", "{\"error\":\"sta_down\"}");
     }
     if (!audio_is_ready()) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"audio_unavailable\"}");
     }
     ykv_llm_test_config_t *config =
         (ykv_llm_test_config_t *)malloc(sizeof(*config));
     if (config == NULL) {
         memset(prompt, 0, prompt_size);
-        free(prompt);
+        heap_caps_free(prompt);
         return send_json(request, "503 Service Unavailable", "{\"error\":\"memory\"}");
     }
     ykv_llm_test_defaults(config);
@@ -4477,7 +4494,7 @@ static esp_err_t tts_test_play_request_post_impl(httpd_req_t *request)
         !ykv_tts_test_config_valid(config, allow)) {
         memset(prompt, 0, prompt_size);
         ykv_llm_test_wipe(config);
-        free(prompt);
+        heap_caps_free(prompt);
         free(config);
         return send_json(request, "409 Conflict", "{\"error\":\"not_configured\"}");
     }
@@ -4490,7 +4507,7 @@ static esp_err_t tts_test_play_request_post_impl(httpd_req_t *request)
         config, allow, prompt, &tts_status, pipeline_tts_start,
         pipeline_stream_write, &decode);
     memset(prompt, 0, prompt_size);
-    free(prompt);
+    heap_caps_free(prompt);
     ykv_llm_test_wipe(config);
     free(config);
     esp_err_t finish_error = ESP_OK;
@@ -4608,12 +4625,12 @@ static esp_err_t tts_test_play_post(httpd_req_t *request)
                        ctx.ring == NULL; ++i) {
         const size_t size = ring_sizes[i];
         if (size > TTS_PLAY_PREFERRED_RING_BYTES) continue;
-        uint8_t *storage = (uint8_t *)heap_caps_malloc(
-            size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint8_t *storage = (uint8_t *)memory_plan_alloc(
+            size, MEMORY_PLAN_PSRAM_ONLY);
         bool in_psram = storage != NULL;
         if (storage == NULL) {
-            storage = (uint8_t *)heap_caps_malloc(
-                size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            storage = (uint8_t *)memory_plan_alloc(
+                size, MEMORY_PLAN_INTERNAL_ONLY);
         }
         if (storage == NULL) {
             /* PSRAM may be temporarily exhausted by another owner; last

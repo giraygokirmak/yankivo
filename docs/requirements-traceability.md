@@ -1614,3 +1614,74 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `yankivo` over `_raop._tcp`, streams a local WAV to completion (`PLAYING -> IDLE`) and pause
   closes the session. AirPlay ALAC playback with a real Apple sender and the acoustic wake-word
   park/resume flow remain physical/manual tests.
+
+## 2026-12-31 Memory-management refactor (N16R8 internal SRAM + 8 MiB PSRAM)
+
+- **Reported problem.** On the 8 MiB PSRAM N16R8 board the ten-turn run stalled with
+  `STT-REC: alloc failed part=ring-task ... int_free=66263 int_largest=9216`: internal SRAM
+  fragmented below the 12 KiB STT upload stack because bulk CPU-only buffers (STT ring, HTTP
+  bodies, transcript/answer/text, AirPlay statics) competed with DMA buffers, stacks and the
+  AFE/WakeNet model. The requested arrangement could lower the STT budget below 70% if needed.
+- **Memory plan (`firmware/main/memory_plan.c/.h`).** One policy: internal SRAM for DMA-visible
+  buffers, task stacks that call NVS/flash code and small hot state; PSRAM-first
+  (`memory_plan_alloc(..., MEMORY_PLAN_PSRAM_PREFERRED)`, internal fallback) for bulk CPU-only
+  buffers; `EXT_RAM_BSS_ATTR` for large long-lived statics. `memory_plan_realloc` keeps the same
+  policy for `text_shrink`/early-LLM growth. `memory_plan_stats`/`memory_plan_log("stage")` print
+  `MEM <stage>: internal_free= internal_largest= psram_free= psram_largest= total_free=` at boot,
+  after audio init, after portal+wake init and at every STT ring start.
+- **Moved to PSRAM-first:** STT capture ring (`stt_ring_init`; capacity target now uses free
+  PSRAM minus a 256 KiB reserve, candidates 131072..40960), pipeline TTS ring PSRAM blocks
+  (`MEMORY_PLAN_PSRAM_ONLY`) with internal 4 KiB fallback, manual TTS play ring, all 16 KiB
+  transcript/answer/text buffers (`portal_server.c` STT upload, `pipeline_run`, TTS/LLM/STT test
+  panels, `turn.c`), HTTP config/backup/request bodies, JSON scan/escape/response copies, early
+  LLM transcript copy, the legacy 192 KiB capture arena (`audio.c`) and AirPlay
+  `s_stream.pcm`/`s_ring`. Marked `EXT_RAM_BSS_ATTR`: AirPlay stream/client/UDP/RTSP scratch
+  (`airplay.c`), `audio_product.c` `s_ref_ring` (4 KiB) and `audio_thinking.c` `s_thinking`
+  (~4.2 KiB). `free()` of these buffers uses matching `heap_caps_free()`.
+- **STT budget.** `stt_budget.h/.c` lowered from 70% of free heap with no cap to 25% of free heap
+  capped at 30 s (44 + 3000 x 320 = 960,044 bytes, rounded down to 10 ms blocks); still an
+  allowance streamed through the ring, never a preallocation. Follow-up pre-roll is capped at the
+  proven 40 KiB contract (1152 ms) even with the 128 KiB PSRAM ring: an uncapped pre-roll
+  uploaded ~4 s of leading silence and the STT provider dropped the first word
+  (`'yılda kaç ay vardır.'`, `'gün kaç saatten oluşur?'`). The wake path still latches WakeNet
+  detection on the PSRAM-stacked wake task and starts the NVS-backed STT config load from the
+  internal-stack main loop (`wake_take_detected`), avoiding the earlier `TG1WDT_SYS_RST`.
+- **Diagnostics and host tests.** `ykv_provision_diagnostics_json` and
+  `ykv_provision_diagnostics_airplay_json` accept an optional `ykv_provision_memory_diag_t`
+  appended as `"memory":{"internal_free":...,"internal_largest":...,"psram_free":...,
+  "psram_largest":...,"total_free":...}`; `test_provisioning.c` covers present/absent memory,
+  all host tests build with `-Wall -Wextra -Wpedantic -Werror` and `ctest` reports 14/14 PASS.
+  The follow-up timing extractor still finds the single 6000 ms contract, ring constants, ring
+  trim and `PIPE: done` ordering unchanged.
+- **Clean N16R8 build + app-only flash (`0x30000`, COM9, NVS preserved):** fresh build
+  `yankivo.bin` 3,058,128 B, SHA-256
+  `4DF90FAA42301E3B12AB24961765D2BDFD8C253B2B8344ADDA2DE6ACA066D8BE`. Boot diagnostics:
+  `internal_free:132115 internal_largest:31744 psram_free:7434500 psram_largest:7340032`.
+  `wake_smoke.py`: PASS (wake detected, wake tone `result=0`, STT upload 200, pipeline done,
+  follow-up silent local close at 6000 ms, WakeNet re-arm).
+- **Ten-turn acoustic acceptance run (10/10 PASS):**
+  `D:\yanviko-work\ykv-10turn-20261231\content-ten-turn-1798742156330857300`
+  (`report.json`, `report.txt`, `serial.log`, `events.jsonl`). Device STA `192.168.2.103`, COM9,
+  saved NVS STT `manas` (`http://192.168.2.10:2101/v1`), LLM `openclaw/main`
+  (`http://192.168.2.10:18789/v1`), TTS `oddadmix/tiny-voca-turkish` voice `tr_female`
+  (`http://192.168.2.10:2102/v1`); no credentials recorded. Turn 1 API-start, turns 2..10
+  automatic follow-ups. All 10 transcripts matched after Turkish case/punctuation
+  normalization, all answers were non-empty and matched expected keywords, `PIPE: llm done`
+  chars equalled UTF-8 answer bytes, early LLM/TTS reuse (`reused=1 mismatch=0`, `early=1`),
+  `TTS-PLAY result=0`, `PIPE: tts bytes/samples failed=0 error=none`, `PIPE: done llm=200
+  tts=200`; the final silent window closed locally at 6000 ms with `dropped=0`, no STT upload,
+  `state:"idle", ok:true, no_speech:true` and no red LED. Every session logged
+  `STT-REC: budget free=~8.19 MB pct=25 wav=960044 ms=30000`, `STT-REC: ring bytes=131072` and
+  `MEM stt-ring: internal_free~111-115 KB internal_largest~19-32 KB psram_free~8.09 MB
+  psram_largest~7.99 MB`, with 0 dropped capture blocks and zero `dma_active` overflow.
+- **Notes/limits.** A test-harness change resolved missed status snapshots: earlier runs polled
+  the device through mDNS `http://yankivo.local` (one ~2.8 s first resolution and 60-125 ms
+  per-request) and occasionally missed the 1-3 s `pipeline tts` window, producing empty
+  `answer` fields even though serial logs showed `PIPE: llm done`/`PIPE: done` with the full
+  answer and audio; the run uses the device IP `http://192.168.2.103` directly. The AFE
+  follow-up handoff (`FOLLOWUP: audio first-block handoff_ms~310`, `level=0 peak=0` on the
+  first block) still shows ~270 ms from the internal AFE session open before the first block;
+  the prompt WAV still captures cleanly with 0 dropped blocks. `dma_active=1` appears only on
+  idle-eviction counters when the first answer fragment is short; `TTS-PLAY result=0` and
+  sample counts matched every turn. This is acoustic loopback/command acceptance for one run,
+  not long-soak H4/H5.

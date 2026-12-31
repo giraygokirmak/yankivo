@@ -14,7 +14,8 @@
 #define YKV_TTS_RESPONSE_MAX 196608U
 #define YKV_TTS_DECODE_BUFFER_BYTES 1024U
 /* Upload, streaming STT and browser-upload limits are live session budgets
- * (70% of free heap, see stt_budget.h); no compile-time WAV cap remains. */
+ * (25% of free heap, capped at 30 s, see stt_budget.h); no compile-time WAV cap
+ * remains. */
 
 #ifndef YKV_TEXT_DELTA_FN_DEFINED
 #define YKV_TEXT_DELTA_FN_DEFINED

@@ -3,13 +3,16 @@
  * No secondary s_capture memory is allocated here. */
 #include "audio_dsp.h"
 #include "wake_tone.h"
+#include "esp_attr.h"
 
 /* Playback reference ring for future full-duplex/AEC operation. The current
  * product policy is half-duplex (no barge-in), so during a capture-only
  * session the ring is empty and the reference channel is zero. The path is
  * always wired so enabling barge-in later does not change the AFE format. */
 #define AUDIO_REF_RING_SAMPLES 2048U
-static int16_t s_ref_ring[AUDIO_REF_RING_SAMPLES];
+/* 4 KiB playback-reference ring: CPU-only, long-lived static state in PSRAM
+ * BSS (memory_plan.h) so internal SRAM stays available for DMA and stacks. */
+static EXT_RAM_BSS_ATTR int16_t s_ref_ring[AUDIO_REF_RING_SAMPLES];
 static size_t s_ref_head;
 static size_t s_ref_tail;
 static size_t s_ref_used;

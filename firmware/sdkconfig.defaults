@@ -17,6 +17,9 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_BOOT_INIT=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Keep internal RAM for the wake/AFE model and STT upload stacks: large static
+# buffers (AirPlay streams, lwIP/net80211/BT BSS) live in PSRAM.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # Wear-levelling and assertions stay enabled; the 16 MB layout has two OTA slots.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_COMPILER_OPTIMIZATION_LEVEL_RELEASE=y

@@ -290,17 +290,16 @@ Configuration rules:
   playback opens the same next-turn window. A silent timeout or Stop closes locally without
   generating an LLM/TTS answer.
 - While a follow-up waits for speech, the upload worker keeps a bounded pre-roll and trims only
-  older leading silence from the STT ring. The ring capacity is heap-aware: the largest candidate
-  from `{131072, 98304, 81920, 65536, 49152, 40960}` that fits both free heap (49,152 B reserve)
-  and the largest free block (`STT_RECORD_NET_STACK + 4096 + 2048` reserve) is used, retrying a
-  smaller step when ring/task creation fails. The pre-roll tracks the actual ring capacity
-  (`capacity - 4096`; the 40 KiB minimum keeps the `STT_RECORD_FOLLOWUP_PREROLL_BYTES` contract)
-  plus any unconfirmed active blocks. On the wake path the acknowledgement chime plays before the
-  ring is sized so the persistent 3 KiB RX-drain task is already counted (the former order left
-  too little contiguous heap for the 12 KiB upload worker and produced `error:"memory"`). After
-  speech is accepted no PCM is trimmed and the provider receives the complete recording.
-  `captured` reports retained/uploaded PCM; `ms` reports elapsed observation time; the silent
-  6000 ms window reports `dropped=0`.
+  older leading silence from the STT ring. The ring is a PSRAM-first CPU-only bulk buffer
+  (`memory_plan.h`, 128 KiB preferred candidate from `{131072, 98304, 81920, 65536, 49152,
+  40960}`, chosen from free PSRAM minus a 256 KiB reserve, retrying a smaller step when ring/task
+  creation fails); the upload worker's 12 KiB stack and the HTTP client buffers stay in internal
+  SRAM. The pre-roll is capped at the 40 KiB contract (`STT_RECORD_FOLLOWUP_PREROLL_BYTES`,
+  1152 ms) even with the larger PSRAM ring: uploading seconds of leading silence made the `manas`
+  STT provider drop the first word. The trim keeps the capped pre-roll plus any unconfirmed active
+  blocks. After speech is accepted no PCM is trimmed and the provider receives the complete
+  recording. `captured` reports retained/uploaded PCM; `ms` reports elapsed observation time; the
+  silent 6000 ms window reports `dropped=0`.
 - The former separate `followup_ms` parameter is removed from the model, getter, default/range
   macros, panel input and serialized output. One narrow read-only stored/backup import discards a
   single valid old `followup_ms` (0–15000); duplicate, wrong-type or out-of-range legacy values are
@@ -336,6 +335,31 @@ Configuration rules:
   feed_wait_n= feed_block_ms= feed_block_n=`, and `TTS-PLAY: ms= dma_ovf= dma_active= result=`
   (`dma_ovf` counts all TX pointer-queue evictions including idle silence; `dma_active` counts
   only those inside an active `i2s_channel_write`).
+
+## Memory plan (N16R8 internal SRAM vs 8 MiB PSRAM)
+
+`firmware/main/memory_plan.c` is the single allocation policy for the N16R8 board:
+
+- **Internal SRAM** is reserved for DMA-visible buffers (I2S TX/RX blocks, Wi-Fi/lwIP buffers),
+  task stacks that call NVS/flash code (main loop, HTTP server, STT/TTS workers) and small hot
+  state. `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` plus `EXT_RAM_BSS_ATTR` keeps the large
+  AirPlay static buffers (`s_stream`, `s_clients`, UDP/RTSP response and request scratch),
+  `audio_product.c` `s_ref_ring` and `audio_thinking.c` `s_thinking` in PSRAM BSS, so internal
+  DRAM BSS drops to ~45 KiB and the internal heap starts with room for the AFE/WakeNet model.
+- **PSRAM-first bulk CPU buffers** use `memory_plan_alloc(..., MEMORY_PLAN_PSRAM_PREFERRED)` with
+  an internal fallback: the STT capture ring (128 KiB), both TTS jitter rings (2 MiB segmented
+  blocks), the 16 KiB transcript/answer/text buffers, HTTP request/response bodies, the early
+  LLM transcript copy, the legacy 192 KiB capture arena (`audio.c`) and AirPlay PCM/ring buffers.
+  `MEMORY_PLAN_PSRAM_ONLY` is used where the caller tracks/reports "in PSRAM" itself.
+- `memory_plan_stats()` / `memory_plan_log("stage")` expose `internal_free`, `internal_largest`,
+  `psram_free`, `psram_largest`, `total_free`; boot/audio-init/portal-wake-init and every STT ring
+  start log `MEM <stage>: ...`. `/api/diagnostics` includes the same counters in a `memory`
+  object, and `free_heap` remains the total `MALLOC_CAP_8BIT` free size.
+- **STT budget** (`stt_budget.h`, `stt_budget.c`): 25% of the free heap sampled at session start,
+  capped at 30 seconds of 16 kHz mono PCM16 (44 + 3000 x 320 = 960,044 bytes), rounded down to
+  whole 10 ms blocks. It is a session allowance, never a preallocation; the 128 KiB PSRAM ring
+  streams the upload. On N16R8 the 25% value exceeds the cap, so normal sessions log
+  `STT-REC: budget free=... pct=25 wav=960044 ms=30000`.
 - Current partition layout (`n16r8` branch, 16 MB flash): single `nvs` `0x9000`/`0x20000`
   (128 KiB, 32 NVS pages), `otadata` `0x29000`/0x2000, `phy_init` `0x2B000`/0x1000, `ota_0`
   `0x30000`/0x7E0000 and `ota_1` `0x810000`/`0x7E0000` (7.875 MiB each), with no `factory`,

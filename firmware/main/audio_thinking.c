@@ -3,6 +3,7 @@
 #include "thinking_loop.h"
 #include "uart_bridge.h"
 
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -25,7 +26,10 @@ typedef struct {
     volatile unsigned level;
 } thinking_ctx_t;
 
-static thinking_ctx_t s_thinking;
+/* ~4.2 KiB render block + level table: CPU-only static state belongs in PSRAM
+ * BSS (memory_plan.h); it is read/written only by the thinking task and the
+ * status reader, never by DMA or NVS. */
+static EXT_RAM_BSS_ATTR thinking_ctx_t s_thinking;
 static volatile bool s_thinking_active;
 /* Segment level 0..100 for the status indicator while the prompt runs. */
 static volatile unsigned s_thinking_level;

@@ -61,7 +61,7 @@ idf_component_register(
          "portal_server.c" "llm_client.c" "turn.c"
          "llm_test_config.c" "llm_test_store.c"
          "json_protocol.c" "ota_support.c" "wav.c" "wake.c"
-         "stt_budget.c" "log_ring.c"
+         "stt_budget.c" "memory_plan.c" "log_ring.c"
          "airplay_proto.c" "airplay.c"
          "third_party/alac_impl.c"
          ${YKV_WAKE_COMPAT_SRCS}

@@ -128,7 +128,8 @@ static void test_scan_and_diagnostics_json(void)
     TEST_ASSERT_TRUE(ykv_provision_diagnostics_json(
         diag, sizeof(diag), "1.2.3", false, true, "", false, 0,
         "failed", "auth_failed", 7U, 123456U, 4096U,
-        "ota_1", "pending_verify", true));
+        "ota_1", "pending_verify", true, NULL));
+    TEST_ASSERT_NULL(strstr(diag, "\"memory\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"firmware_version\":\"1.2.3\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"sta_connected\":false"));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"ap_active\":true"));
@@ -143,7 +144,7 @@ static void test_scan_and_diagnostics_json(void)
     TEST_ASSERT_TRUE(ykv_provision_diagnostics_json(
         diag, sizeof(diag), "1.2.3", true, false, "192.168.1.50", true, -55,
         "connected", "", 8U, 1000U, 4096U,
-        "ota_0", "valid", false));
+        "ota_0", "valid", false, NULL));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"ip\":\"192.168.1.50\""));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"rssi\":-55"));
     TEST_ASSERT_NOT_NULL(strstr(diag, "\"join_state\":\"connected\""));
@@ -165,10 +166,20 @@ static void test_scan_and_diagnostics_json(void)
     airplay_diag.encrypted = true;
     airplay_diag.connections = 2U;
     char adiag[4096];
+    const ykv_provision_memory_diag_t memory_diag = {
+        .internal_free = 12345U,
+        .internal_largest = 6789U,
+        .psram_free = 7654321U,
+        .psram_largest = 6543210U,
+        .total_free = 7666666U,
+    };
     TEST_ASSERT_TRUE(ykv_provision_diagnostics_airplay_json(
         adiag, sizeof(adiag), "1.2.3", true, false, "192.168.1.50", true, -55,
         "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false,
-        &airplay_diag));
+        &memory_diag, &airplay_diag));
+    TEST_ASSERT_NOT_NULL(strstr(adiag,
+        "\"memory\":{\"internal_free\":12345,\"internal_largest\":6789,"
+        "\"psram_free\":7654321,\"psram_largest\":6543210,\"total_free\":7666666}"));
     TEST_ASSERT_NOT_NULL(strstr(adiag, "\"airplay\":{\"receiver_state\":\"PLAYING\""));
     TEST_ASSERT_NOT_NULL(strstr(adiag, "\"error_code\":\"unsupported_pairing\""));
     TEST_ASSERT_NOT_NULL(strstr(adiag, "\"error_detail\":\"AirPlay 2 pair \\\"setup\\\"\""));
@@ -181,8 +192,9 @@ static void test_scan_and_diagnostics_json(void)
     /* A NULL AirPlay diagnostic keeps the base JSON without AirPlay keys. */
     TEST_ASSERT_TRUE(ykv_provision_diagnostics_airplay_json(
         adiag, sizeof(adiag), "1.2.3", true, false, "192.168.1.50", true, -55,
-        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false, NULL));
+        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false, NULL, NULL));
     TEST_ASSERT_NULL(strstr(adiag, "\"airplay\""));
+    TEST_ASSERT_NULL(strstr(adiag, "\"memory\""));
 }
 
 static void test_portal_html_has_no_external_assets(void)

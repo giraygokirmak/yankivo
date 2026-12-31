@@ -4,6 +4,7 @@
 #include "airplay.h"
 #include "config_store.h"
 #include "llm_test_store.h"
+#include "memory_plan.h"
 #include "portal_server.h"
 #include "status_led.h"
 #include "turn.h"
@@ -86,8 +87,10 @@ void app_main(void)
     (void)status_led_init();
     uart_bridge_logf("Yankivo product: UART STATUS only; H1 audio commands disabled");
     uart_bridge_logf("Trusted-LAN HTTP portal and plaintext NVS are explicitly accepted");
+    memory_plan_log("boot");
 
     const esp_err_t audio_result = audio_init();
+    memory_plan_log("audio-init");
     g_config = calloc(1U, sizeof(*g_config));
     if (g_config == NULL) {
         uart_bridge_logf("Configuration allocation failed: %ld", (long)ESP_ERR_NO_MEM);
@@ -168,6 +171,7 @@ void app_main(void)
                          (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                          (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
                          (long)wake_result);
+        memory_plan_log("portal-wake-init");
         if (wake_result == ESP_OK) {
             wake_started = true;
         } else if (result == ESP_OK) {
@@ -266,6 +270,18 @@ void app_main(void)
                 uart_bridge_logf("AIRPLAY-WAKE: recording started from AirPlay wake");
             }
             if (wake_started && wifi_ready) {
+                /* The PSRAM-stacked wake task only latches a detection; the
+                 * NVS-backed STT config load and recording start run here on
+                 * the main task's internal stack. */
+                if (wake_take_detected()) {
+                    wake_set_enabled(false);
+                    status_led_notify_wake_detected();
+                    if (!portal_wake_record_start()) {
+                        uart_bridge_logf("WakeNet recording start refused; heap free=%lu largest=%lu",
+                                         (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                                         (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                    }
+                }
                 /* This resumes an idle listener after Wi-Fi/time acquisition
                  * and keeps it off while a recording, chain, playback,
                  * backup/restore or configuration write owns the

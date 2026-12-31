@@ -5,6 +5,7 @@
 #include "status_led.h"
 #include "llm_client.h"
 #include "llm_test_store.h"
+#include "memory_plan.h"
 #include "stt_budget.h"
 #include "uart_bridge.h"
 #include "wav.h"
@@ -87,11 +88,11 @@ static esp_err_t execute(void)
     ykv_wav_write_header(s_pcm, (uint32_t)bytes);
     publish_state(TURN_STT, ESP_OK);
     const size_t text_size = YKV_HTTP_RESPONSE_MAX + 1U;
-    char *text = (char *)malloc(text_size);
-    char *answer = (char *)malloc(text_size);
+    char *text = (char *)memory_plan_alloc(text_size, MEMORY_PLAN_PSRAM_PREFERRED);
+    char *answer = (char *)memory_plan_alloc(text_size, MEMORY_PLAN_PSRAM_PREFERRED);
     if (text == NULL || answer == NULL) {
-        free(text);
-        free(answer);
+        heap_caps_free(text);
+        heap_caps_free(answer);
         return ESP_ERR_NO_MEM;
     }
     result = ykv_direct_transcribe(s_config, s_pcm, bytes + YKV_WAV_HEADER_BYTES,
@@ -141,8 +142,8 @@ static esp_err_t execute(void)
     if (result != ESP_OK) (void)audio_playback_finish();
     memset(text, 0, text_size);
     memset(answer, 0, text_size);
-    free(text);
-    free(answer);
+    heap_caps_free(text);
+    heap_caps_free(answer);
     if (result == ESP_OK) publish_state(TURN_PLAY, ESP_OK);
     return result;
 }

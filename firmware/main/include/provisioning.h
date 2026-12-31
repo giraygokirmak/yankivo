@@ -40,6 +40,17 @@ bool ykv_provision_scan_json(const ykv_wifi_scan_entry_t *entries, size_t count,
 /* Escapes a UTF-8 string as a JSON string body (without surrounding quotes). */
 bool ykv_json_escape(const char *input, char *output, size_t output_size);
 
+/* Optional memory-plan counters appended as a "memory" object in the
+ * diagnostics JSON (internal SRAM vs PSRAM free/largest). A NULL argument
+ * omits the object. */
+typedef struct {
+    size_t internal_free;
+    size_t internal_largest;
+    size_t psram_free;
+    size_t psram_largest;
+    size_t total_free;
+} ykv_provision_memory_diag_t;
+
 bool ykv_provision_diagnostics_json(
     char *output, size_t output_size,
     const char *firmware_version,
@@ -48,7 +59,8 @@ bool ykv_provision_diagnostics_json(
     bool rssi_valid, int rssi,
     const char *join_state, const char *last_error,
     uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
-    const char *ota_slot, const char *ota_state, bool ota_rollback_possible);
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_memory_diag_t *memory);
 
 /* Optional AirPlay (RAOP) receiver status/error fields appended to the
  * existing diagnostics JSON object (the receiver_state/error_code/error_detail
@@ -76,6 +88,7 @@ bool ykv_provision_diagnostics_airplay_json(
     const char *join_state, const char *last_error,
     uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
     const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_memory_diag_t *memory,
     const ykv_provision_airplay_diag_t *airplay);
 
 #ifdef __cplusplus

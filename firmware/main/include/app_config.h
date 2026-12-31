@@ -26,7 +26,7 @@ extern "C" {
 #define APP_CONFIG_WIFI_PASS_MAX 64U
 #define APP_CONFIG_DEVICE_NAME_MAX 32U
 /* STT capture/upload size is no longer a stored setting: each session derives
- * it live from 70% of free heap (stt_budget.h). The legacy struct field and
+ * it live from 25% of free heap, capped at 30 s (stt_budget.h). The legacy struct field and
  * JSON key stay read-compatible for existing NVS records and backups. */
 #define APP_CONFIG_MISSING_MAX 192U
 #define APP_CONFIG_POST_MAX 7680U
