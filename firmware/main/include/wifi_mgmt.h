@@ -21,6 +21,23 @@ void wifi_mgmt_poll(void);
 /* Visible-network scan bounded by the caller's entry array (max 20 entries). */
 esp_err_t wifi_mgmt_scan(ykv_wifi_scan_entry_t *entries, size_t max, size_t *count);
 bool wifi_mgmt_sta_rssi(int *rssi);
+/* Connected-AP link telemetry: BSSID, channel, PHY mode, bandwidth, AID and
+ * session connect/disconnect/beacon-timeout counters. Returns false when no
+ * AP is associated; session counters are still filled when out != NULL. */
+typedef struct {
+    bool valid;
+    uint8_t bssid[6];
+    uint8_t channel;
+    int8_t rssi;
+    const char *phy_mode;
+    int bandwidth_mhz;
+    int aid;
+    unsigned connects;
+    unsigned disconnects;
+    unsigned beacon_timeouts;
+    unsigned last_disconnect_reason;
+} ykv_wifi_link_info_t;
+bool wifi_mgmt_sta_link(ykv_wifi_link_info_t *info);
 const char *wifi_mgmt_join_state(void);
 const char *wifi_mgmt_last_error(void);
 

@@ -986,8 +986,30 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
         .psram_largest = memory.psram_largest,
         .total_free = memory.total_free,
     };
-    char json[2048];
-    const bool ok = ykv_provision_diagnostics_airplay_json(
+    ykv_wifi_link_info_t link_info;
+    (void)wifi_mgmt_sta_link(&link_info);
+    char link_bssid[24] = "";
+    if (link_info.valid) {
+        (void)snprintf(link_bssid, sizeof(link_bssid),
+                       "%02x:%02x:%02x:%02x:%02x:%02x",
+                       link_info.bssid[0], link_info.bssid[1], link_info.bssid[2],
+                       link_info.bssid[3], link_info.bssid[4], link_info.bssid[5]);
+    }
+    const ykv_provision_wifi_link_diag_t link_diag = {
+        .valid = link_info.valid,
+        .bssid = link_bssid,
+        .channel = link_info.channel,
+        .rssi = link_info.rssi,
+        .phy = link_info.phy_mode,
+        .bandwidth_mhz = link_info.bandwidth_mhz,
+        .aid = link_info.aid,
+        .connects = link_info.connects,
+        .disconnects = link_info.disconnects,
+        .beacon_timeouts = link_info.beacon_timeouts,
+        .last_disconnect_reason = link_info.last_disconnect_reason,
+    };
+    char json[2304];
+    const bool ok = ykv_provision_diagnostics_full_json(
         json, sizeof(json),
         description != NULL ? description->version : "unknown",
         wifi_mgmt_sta_connected(), wifi_mgmt_ap_active(),
@@ -1000,7 +1022,8 @@ static esp_err_t diagnostics_get(httpd_req_t *request)
         ykv_ota_state_name((unsigned)ota_state),
         esp_ota_check_rollback_is_possible(),
         &memory_diag,
-        &airplay_diag);
+        &airplay_diag,
+        &link_diag);
     if (!ok) {
         return send_json(request, "503 Service Unavailable", "{\"error\":\"serialization\"}");
     }

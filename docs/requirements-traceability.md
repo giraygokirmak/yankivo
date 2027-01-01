@@ -1675,6 +1675,44 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `result=0`, `IDLE`, no I2S channel error. Real iPhone 13 audible output remains the physical
   confirmation.
 
+## 2027-01-01 TTS choppy output on the new AP: diagnosis telemetry (fix)
+
+- **Reported problem.** With the device connected to a different AP than before (no serial
+  console; device reachable only at `http://yankivo.local`), TTS output was heavily choppy
+  while AirPlay was fine. The user asked whether the AP change/TCP buffering could cause it.
+- **Measured evidence.** The Wi-Fi join already uses SSID with `WIFI_ALL_CHANNEL_SCAN` +
+  `WIFI_CONNECT_AP_BY_SIGNAL` (no BSSID pinning), and the device was associated to the
+  strongest `corpse` AP (RSSI -40; second BSS at -79). The laptop fetched the same 511-char
+  provider answer in 1.71 s (SSE, 2.26 MB) while the device `/api/tts-test/request` needed
+  228-271 s for 1.69 MB WAV (35 s of audio), with 13-27 s stalls; the pipeline log showed
+  `TTS-PLAY ms=153164 feed_wait_ms=100912 feed_wait_n=47`. ICMP to the device was 2-44 ms
+  (0% loss) and the AirPlay UDP session had `ring_underruns=0`, `resend=4`, `skipped=0`. So
+  large TCP downlink bursts from the provider stall on the Wi-Fi path, not in playback.
+- **Telemetry added (no buffer/priority change).** `/api/diagnostics` now has `wifi_link`:
+  `valid`, `bssid`, `channel`, `rssi`, `phy` (negotiated PHY mode), `bandwidth_mhz`, `aid`,
+  `connects`, `disconnects`, `beacon_timeouts`, `last_disconnect_reason`; `wifi_mgmt.c`
+  captures `WIFI_EVENT_STA_CONNECTED`, `WIFI_EVENT_STA_BEACON_TIMEOUT` and logs the link /
+  disconnect BSSID+RSSI. `llm_client.c` logs `TTS-RX: mode=panel|pipeline bytes_in=... reads=...
+  read_ms=... read_max_ms=... stalls=... stall_ms=... open_ms=... headers_ms=... first_ms=...
+  total_ms=... status=... err=...`, measuring only the provider `esp_http_client_read` time.
+  Host test `test_provisioning` covers the appended object (valid link, disconnected link,
+  NULL link, too-small buffer); host suite 14/14 PASS.
+- **Evidence (clean N16R8 build 3,065,120 B, SHA-256
+  `A81A423221E60870EF2EDD94F763206E606CA63BFF8F22DB1ACCBF78BE6CBAA1`; OTA push to `ota_1`
+  `{"saved":true,"slot":"ota_1","bytes":3065120,"restart":true}`, `OTA image confirmed valid;
+  slot=ota_1 result=0`). `/api/diagnostics`: `wifi_link {"valid":true,
+  "bssid":"70:b3:17:ec:ac:e1","channel":1,"rssi":-40,"phy":"ht20","bandwidth_mhz":20,"aid":8,
+  "connects":1,"disconnects":0,"beacon_timeouts":0,"last_disconnect_reason":0}`. Short panel
+  TTS (411 KB): `TTS-RX: mode=panel bytes_in=548837 reads=268 read_ms=3715 read_max_ms=526
+  stalls=1 stall_ms=526 open_ms=5 headers_ms=4 first_ms=232 total_ms=5110 status=200`. Long
+  answer after OTA: client saw 1,692,204 B in 271.32 s with 8 gaps of 13.3-27.0 s;
+  `TTS-RX: mode=panel bytes_in=2257993 reads=1103 read_ms=263188 read_max_ms=26875 stalls=46
+  stall_ms=248512 open_ms=3 headers_ms=5 first_ms=277 total_ms=268468 status=200`. The device
+  spent 248 of 263 s blocked in provider TCP reads: the AP/path TCP burst stall is confirmed.
+- **Next.** A/B the same `wifi_link` + `TTS-RX` measurement on the previous AP; only then
+  decide whether a TCP/lwIP/Wi-Fi buffer or A-MPDU tuning is justified (earlier RX buffer
+  increases starved internal RAM and regressed the voice path).
+
 ## 2027-01-01 AirPlay fixes broke the normal voice path (fix)
 
 - **Reported problem.** After the choppy-AirPlay changes the primary voice feature regressed:

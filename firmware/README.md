@@ -42,6 +42,15 @@ files or Git history.
   first). `GET /api/diagnostics` exposes firmware version, STA/AP state, IP, RSSI, join state, last
   join error (`auth_failed`, `ap_not_found`, `join_timeout`, `join_failed`, `disconnected`),
   generation, free heap, portal asset size, `ota_slot`, `ota_state` and `rollback_possible`.
+  It also carries a `wifi_link` object for the associated AP: `valid`, `bssid`, `channel`,
+  `rssi`, `phy` (negotiated PHY mode, e.g. `ht20`/`vht20`), `bandwidth_mhz`, `aid`, and the
+  session counters `connects`, `disconnects`, `beacon_timeouts`, `last_disconnect_reason`.
+  The same link is logged on connect (`STA link: ...`) and on every disconnect (`STA down ...
+  bssid=... rssi=... disconnects=...`); `WIFI_EVENT_STA_BEACON_TIMEOUT` increments the beacon
+  counter and logs `STA beacon timeout`. TTS provider reads log `TTS-RX: mode=panel|pipeline
+  bytes_in=... reads=... read_ms=... read_max_ms=... stalls=... stall_ms=... open_ms=...
+  headers_ms=... first_ms=... total_ms=... status=... err=...`, separating a slow/stalled
+  provider download from local decode or playback back-pressure.
   No secret or SSID password is returned or logged.
 - A failed join keeps the recovery AP and portal open; a successful `GOT_IP` marks the attempt
   generation verified, closes the AP and continues in STA mode. Service-only saves reuse the

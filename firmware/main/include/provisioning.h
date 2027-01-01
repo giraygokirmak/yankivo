@@ -91,6 +91,36 @@ bool ykv_provision_diagnostics_airplay_json(
     const ykv_provision_memory_diag_t *memory,
     const ykv_provision_airplay_diag_t *airplay);
 
+/* Optional connected-AP link telemetry appended as a "wifi_link" object in
+ * the diagnostics JSON. A NULL argument omits the object; a non-NULL object
+ * with valid=false reports only the session counters (no connected AP). */
+typedef struct {
+    bool valid;
+    const char *bssid;          /* "aa:bb:cc:dd:ee:ff" */
+    int channel;
+    int rssi;
+    const char *phy;            /* "11b", "11g", "ht20", "vht20", ... */
+    int bandwidth_mhz;
+    int aid;
+    unsigned connects;
+    unsigned disconnects;
+    unsigned beacon_timeouts;
+    unsigned last_disconnect_reason;
+} ykv_provision_wifi_link_diag_t;
+
+bool ykv_provision_diagnostics_full_json(
+    char *output, size_t output_size,
+    const char *firmware_version,
+    bool sta_connected, bool ap_active,
+    const char *ip_address,
+    bool rssi_valid, int rssi,
+    const char *join_state, const char *last_error,
+    uint32_t generation, uint32_t free_heap, size_t portal_asset_bytes,
+    const char *ota_slot, const char *ota_state, bool ota_rollback_possible,
+    const ykv_provision_memory_diag_t *memory,
+    const ykv_provision_airplay_diag_t *airplay,
+    const ykv_provision_wifi_link_diag_t *wifi_link);
+
 #ifdef __cplusplus
 }
 #endif

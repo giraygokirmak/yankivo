@@ -37,6 +37,16 @@ static char s_last_error[24];
 static TimerHandle_t s_retry_timer;
 static uint32_t s_retry_s = 1U;
 static TickType_t s_connect_tick;
+/* Connected-AP link telemetry. The event data is copied at event time because
+ * the event payload is only valid inside the handler. */
+static uint8_t s_link_bssid[6];
+static bool s_link_bssid_valid;
+static uint8_t s_link_channel;
+static uint16_t s_link_aid;
+static volatile unsigned s_link_connects;
+static volatile unsigned s_link_disconnects;
+static volatile unsigned s_link_beacon_timeouts;
+static volatile unsigned s_link_last_disconnect_reason;
 
 static const char *device_hostname(void)
 {
@@ -168,6 +178,85 @@ static esp_err_t configure_ap_dhcp_dns(void)
     return result;
 }
 
+static const char *phy_mode_name(uint8_t phy_11b, uint8_t phy_11g,
+                                 uint8_t phy_11n, uint8_t phy_11a,
+                                 uint8_t phy_11ac, uint8_t phy_11ax)
+{
+    if (phy_11ax) return "11ax";
+    if (phy_11ac) return "11ac";
+    if (phy_11n) return "11n";
+    if (phy_11a) return "11a";
+    if (phy_11g) return "11g";
+    if (phy_11b) return "11b";
+    return "unknown";
+}
+
+static const char *negotiated_phy_name(wifi_phy_mode_t mode)
+{
+    switch (mode) {
+    case WIFI_PHY_MODE_LR: return "lr";
+    case WIFI_PHY_MODE_11B: return "11b";
+    case WIFI_PHY_MODE_11G: return "11g";
+    case WIFI_PHY_MODE_11A: return "11a";
+    case WIFI_PHY_MODE_HT20: return "ht20";
+    case WIFI_PHY_MODE_HT40: return "ht40";
+    case WIFI_PHY_MODE_HE20: return "he20";
+    case WIFI_PHY_MODE_VHT20: return "vht20";
+    default: return "unknown";
+    }
+}
+
+static int bandwidth_mhz(wifi_bandwidth_t bandwidth)
+{
+    switch (bandwidth) {
+    case WIFI_BW_HT20: return 20;
+    case WIFI_BW_HT40: return 40;
+    case WIFI_BW80: return 80;
+    case WIFI_BW160: return 160;
+    default: return 0;
+    }
+}
+
+static void format_bssid(const uint8_t bssid[6], char *out, size_t out_size)
+{
+    if (out == NULL || out_size == 0U) return;
+    (void)snprintf(out, out_size, "%02x:%02x:%02x:%02x:%02x:%02x",
+                   bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+}
+
+static void on_sta_connected(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    const wifi_event_sta_connected_t *event =
+        (const wifi_event_sta_connected_t *)data;
+    ++s_link_connects;
+    if (event != NULL) {
+        memcpy(s_link_bssid, event->bssid, sizeof(s_link_bssid));
+        s_link_bssid_valid = true;
+        s_link_channel = event->channel;
+        s_link_aid = event->aid;
+        char bssid[24];
+        format_bssid(event->bssid, bssid, sizeof(bssid));
+        uart_bridge_logf("STA link: bssid=%s channel=%u aid=%u authmode=%d connects=%u",
+                         bssid, (unsigned)event->channel, (unsigned)event->aid,
+                         (int)event->authmode, s_link_connects);
+    }
+}
+
+static void on_sta_beacon_timeout(void *arg, esp_event_base_t base, int32_t id,
+                                  void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    ++s_link_beacon_timeouts;
+    uart_bridge_logf("STA beacon timeout count=%u linked=%u",
+                     s_link_beacon_timeouts, s_sta_connected ? 1U : 0U);
+}
+
 static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -184,6 +273,16 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)snprintf(s_sta_ip_text, sizeof(s_sta_ip_text), IPSTR, IP2STR(&event->ip_info.ip));
     wifi_mgmt_stop_fallback_ap();
     uart_bridge_logf("STA ready: %s; portal http://%s", s_sta_ip_text, s_sta_ip_text);
+    ykv_wifi_link_info_t link;
+    if (wifi_mgmt_sta_link(&link) && link.valid) {
+        char bssid[24];
+        format_bssid(link.bssid, bssid, sizeof(bssid));
+        uart_bridge_logf("STA link ready: bssid=%s channel=%u phy=%s bw=%d "
+                         "rssi=%d aid=%d connects=%u disconnects=%u beacon_timeouts=%u",
+                         bssid, (unsigned)link.channel, link.phy_mode,
+                         link.bandwidth_mhz, (int)link.rssi, link.aid,
+                         link.connects, link.disconnects, link.beacon_timeouts);
+    }
     apply_mdns();
 }
 
@@ -195,12 +294,19 @@ static void on_sta_disconnect(void *arg, esp_event_base_t base, int32_t id, void
     const wifi_event_sta_disconnected_t *event = (const wifi_event_sta_disconnected_t *)data;
     const bool had_connection = s_sta_connected;
     const uint8_t reason = event != NULL ? event->reason : 0U;
+    ++s_link_disconnects;
+    s_link_last_disconnect_reason = reason;
     s_sta_connected = false;
     status_led_report_error();
     (void)snprintf(s_last_error, sizeof(s_last_error), "%s", disconnect_error_name(reason));
-    uart_bridge_logf("STA down reason=%u (%s, %s); retry scheduled, AP %s",
+    char bssid[24] = "-";
+    if (event != NULL) format_bssid(event->bssid, bssid, sizeof(bssid));
+    uart_bridge_logf("STA down reason=%u (%s, %s); bssid=%s rssi=%d disconnects=%u; "
+                     "retry scheduled, AP %s",
                      (unsigned)reason, s_last_error,
                      had_connection ? "runtime" : "join",
+                     bssid, event != NULL ? (int)event->rssi : 0,
+                     s_link_disconnects,
                      s_ap_active ? "kept open" : "closed");
     schedule_retry();
 }
@@ -253,6 +359,14 @@ esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap)
     if (err == ESP_OK) {
         err = esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_AP_START,
                                                   on_ap_start, NULL, NULL);
+    }
+    if (err == ESP_OK) {
+        err = esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED,
+                                                  on_sta_connected, NULL, NULL);
+    }
+    if (err == ESP_OK) {
+        err = esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_BEACON_TIMEOUT,
+                                                  on_sta_beacon_timeout, NULL, NULL);
     }
     if (err != ESP_OK) return err;
     s_retry_timer = xTimerCreate("wifi_retry", pdMS_TO_TICKS(1000), pdFALSE, NULL,
@@ -413,6 +527,37 @@ bool wifi_mgmt_sta_rssi(int *rssi)
     memset(&info, 0, sizeof(info));
     if (esp_wifi_sta_get_ap_info(&info) != ESP_OK) return false;
     *rssi = info.rssi;
+    return true;
+}
+
+bool wifi_mgmt_sta_link(ykv_wifi_link_info_t *info)
+{
+    if (info == NULL) return false;
+    memset(info, 0, sizeof(*info));
+    info->connects = s_link_connects;
+    info->disconnects = s_link_disconnects;
+    info->beacon_timeouts = s_link_beacon_timeouts;
+    info->last_disconnect_reason = s_link_last_disconnect_reason;
+    if (!s_sta_connected) return false;
+    wifi_ap_record_t ap;
+    memset(&ap, 0, sizeof(ap));
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+    memcpy(info->bssid, ap.bssid, sizeof(info->bssid));
+    info->channel = ap.primary;
+    info->rssi = ap.rssi;
+    info->aid = (int)s_link_aid;
+    info->phy_mode = phy_mode_name(ap.phy_11b, ap.phy_11g, ap.phy_11n,
+                                   ap.phy_11a, ap.phy_11ac, ap.phy_11ax);
+    wifi_phy_mode_t negotiated = WIFI_PHY_MODE_11B;
+    if (esp_wifi_sta_get_negotiated_phymode(&negotiated) == ESP_OK) {
+        info->phy_mode = negotiated_phy_name(negotiated);
+    }
+    wifi_bandwidth_t bandwidth = ap.bandwidth;
+    if (bandwidth == 0) {
+        (void)esp_wifi_get_bandwidth(WIFI_IF_STA, &bandwidth);
+    }
+    info->bandwidth_mhz = bandwidth_mhz(bandwidth);
+    info->valid = true;
     return true;
 }
 

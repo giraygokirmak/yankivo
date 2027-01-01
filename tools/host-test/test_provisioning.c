@@ -195,6 +195,60 @@ static void test_scan_and_diagnostics_json(void)
         "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false, NULL, NULL));
     TEST_ASSERT_NULL(strstr(adiag, "\"airplay\""));
     TEST_ASSERT_NULL(strstr(adiag, "\"memory\""));
+
+    /* Full JSON appends the connected-AP link object after AirPlay. */
+    ykv_provision_wifi_link_diag_t link_diag;
+    memset(&link_diag, 0, sizeof(link_diag));
+    link_diag.valid = true;
+    link_diag.bssid = "aa:bb:cc:dd:ee:ff";
+    link_diag.channel = 36;
+    link_diag.rssi = -41;
+    link_diag.phy = "vht20";
+    link_diag.bandwidth_mhz = 20;
+    link_diag.aid = 7;
+    link_diag.connects = 3U;
+    link_diag.disconnects = 2U;
+    link_diag.beacon_timeouts = 1U;
+    link_diag.last_disconnect_reason = 200U;
+    char fdiag[4096];
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_full_json(
+        fdiag, sizeof(fdiag), "1.2.3", true, false, "192.168.1.50", true, -41,
+        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false,
+        &memory_diag, &airplay_diag, &link_diag));
+    TEST_ASSERT_NOT_NULL(strstr(fdiag,
+        "\"wifi_link\":{\"valid\":true,\"bssid\":\"aa:bb:cc:dd:ee:ff\","
+        "\"channel\":36,\"rssi\":-41,\"phy\":\"vht20\",\"bandwidth_mhz\":20,"
+        "\"aid\":7,\"connects\":3,\"disconnects\":2,\"beacon_timeouts\":1,"
+        "\"last_disconnect_reason\":200}"));
+    TEST_ASSERT_NOT_NULL(strstr(fdiag, "\"airplay\":{\"receiver_state\":\"PLAYING\""));
+    TEST_ASSERT_EQUAL_CHAR('}', fdiag[strlen(fdiag) - 1U]);
+    /* A disconnected link object reports its session counters with valid=false. */
+    ykv_provision_wifi_link_diag_t down_diag;
+    memset(&down_diag, 0, sizeof(down_diag));
+    down_diag.disconnects = 4U;
+    down_diag.last_disconnect_reason = 201U;
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_full_json(
+        fdiag, sizeof(fdiag), "1.2.3", false, false, "", false, 0,
+        "failed", "disconnected", 8U, 1000U, 4096U, "ota_0", "valid", false,
+        NULL, NULL, &down_diag));
+    TEST_ASSERT_NOT_NULL(strstr(fdiag,
+        "\"wifi_link\":{\"valid\":false,\"bssid\":\"\",\"channel\":0,"
+        "\"rssi\":0,\"phy\":\"\",\"bandwidth_mhz\":0,\"aid\":0,"
+        "\"connects\":0,\"disconnects\":4,\"beacon_timeouts\":0,"
+        "\"last_disconnect_reason\":201}"));
+    TEST_ASSERT_NULL(strstr(fdiag, "\"airplay\""));
+    /* A NULL link argument omits the object entirely. */
+    TEST_ASSERT_TRUE(ykv_provision_diagnostics_full_json(
+        fdiag, sizeof(fdiag), "1.2.3", true, false, "192.168.1.50", true, -55,
+        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false,
+        NULL, &airplay_diag, NULL));
+    TEST_ASSERT_NULL(strstr(fdiag, "\"wifi_link\""));
+    TEST_ASSERT_NOT_NULL(strstr(fdiag, "\"airplay\""));
+    /* Too small an output buffer fails instead of truncating the JSON. */
+    TEST_ASSERT_FALSE(ykv_provision_diagnostics_full_json(
+        fdiag, 64U, "1.2.3", true, false, "192.168.1.50", true, -41,
+        "connected", "", 8U, 1000U, 4096U, "ota_0", "valid", false,
+        &memory_diag, &airplay_diag, &link_diag));
 }
 
 static void test_portal_html_has_no_external_assets(void)

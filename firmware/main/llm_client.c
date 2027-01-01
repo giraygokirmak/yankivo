@@ -33,6 +33,86 @@ static bool http_aborted(void)
 {
     return s_abort_check != NULL && s_abort_check();
 }
+
+/* TTS provider receive telemetry: measures ONLY the time blocked inside the
+ * http read for the provider response (never playback/sink back-pressure).
+ * It separates a slow Wi-Fi/provider download from local decode/playback
+ * stalls. Values stay in microseconds; the log prints milliseconds. */
+#if defined(ESP_PLATFORM)
+#define TTS_RX_NOW() esp_timer_get_time()
+#else
+#define TTS_RX_NOW() 0LL
+#endif
+
+typedef struct {
+    int64_t started_us;
+    int64_t open_us;
+    int64_t headers_us;
+    int64_t first_payload_us;
+    int64_t read_us;
+    int64_t read_max_us;
+    int64_t stall_us;
+    unsigned reads;
+    unsigned stalls;
+    size_t bytes;
+    bool first_seen;
+} tts_rx_stats_t;
+
+static void tts_rx_begin(tts_rx_stats_t *stats)
+{
+    memset(stats, 0, sizeof(*stats));
+    stats->started_us = TTS_RX_NOW();
+}
+
+static int tts_rx_read(esp_http_client_handle_t client, char *buffer,
+                       int length, tts_rx_stats_t *stats)
+{
+    const int64_t began = TTS_RX_NOW();
+    const int got = esp_http_client_read(client, buffer, length);
+    const int64_t elapsed = TTS_RX_NOW() - began;
+    if (stats != NULL) {
+        ++stats->reads;
+        stats->read_us += elapsed;
+        if (elapsed > stats->read_max_us) stats->read_max_us = elapsed;
+        if (elapsed >= 500000LL) {
+            ++stats->stalls;
+            stats->stall_us += elapsed;
+        }
+        if (got > 0) {
+            stats->bytes += (size_t)got;
+            if (!stats->first_seen) {
+                stats->first_seen = true;
+                stats->first_payload_us = TTS_RX_NOW() - stats->started_us;
+            }
+        }
+    }
+    return got;
+}
+
+static void tts_rx_log(const char *mode, const tts_rx_stats_t *stats,
+                       int status, esp_err_t result)
+{
+#if defined(ESP_PLATFORM)
+    if (stats == NULL) return;
+    const int64_t total = TTS_RX_NOW() - stats->started_us;
+    uart_bridge_logf(
+        "TTS-RX: mode=%s bytes_in=%u reads=%u read_ms=%ld read_max_ms=%ld "
+        "stalls=%u stall_ms=%ld open_ms=%ld headers_ms=%ld first_ms=%ld "
+        "total_ms=%ld status=%d err=%s",
+        mode != NULL ? mode : "?",
+        (unsigned)stats->bytes, stats->reads,
+        (long)(stats->read_us / 1000),
+        (long)(stats->read_max_us / 1000),
+        stats->stalls,
+        (long)(stats->stall_us / 1000),
+        (long)(stats->open_us / 1000),
+        (long)(stats->headers_us / 1000),
+        (long)(stats->first_payload_us / 1000),
+        (long)(total / 1000), status, esp_err_to_name(result));
+#else
+    (void)mode; (void)stats; (void)status; (void)result;
+#endif
+}
 /* The speech provider is asked for the whole answer in ONE OpenAI-compatible
  * streaming request: response_format:"pcm" + stream:true. Splitting an answer
  * into sentence pieces made every piece a separate HTTP request; each boundary
@@ -1368,7 +1448,8 @@ static esp_err_t tts_forward_data(esp_http_client_handle_t client,
                                   esp_err_t (*write)(void *ctx,
                                                      const uint8_t *data,
                                                      size_t length),
-                                  void *ctx, size_t *forwarded)
+                                  void *ctx, size_t *forwarded,
+                                  tts_rx_stats_t *stats)
 {
     const bool unknown = data_length == 0xffffffffU;
     uint32_t left = data_length;
@@ -1376,7 +1457,7 @@ static esp_err_t tts_forward_data(esp_http_client_handle_t client,
         if (http_aborted()) return ESP_ERR_INVALID_STATE;
         size_t want = capacity;
         if (!unknown && left < want) want = left;
-        const int got = esp_http_client_read(client, (char *)buffer, (int)want);
+        const int got = tts_rx_read(client, (char *)buffer, (int)want, stats);
         if (got < 0) return ESP_FAIL;
         if (got == 0) return unknown ? ESP_OK : ESP_FAIL;
         const esp_err_t result = write(ctx, buffer, (size_t)got);
@@ -1445,13 +1526,17 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
                                   size_t *piece_forwarded, int *status_out)
 {
     *piece_forwarded = 0U;
+    tts_rx_stats_t rx;
+    tts_rx_begin(&rx);
     esp_http_client_handle_t client = NULL;
     esp_err_t result = init_test_client(config, "/audio/speech",
                                         "application/json",
                                         "text/event-stream, audio/pcm, audio/wav",
                                         &client);
     if (result == ESP_OK) {
+        const int64_t open_started = TTS_RX_NOW();
         result = esp_http_client_open(client, (int)(request_size - 1U));
+        rx.open_us = TTS_RX_NOW() - open_started;
     }
     if (result == ESP_OK) {
         request_writer_stream_t *writer =
@@ -1477,8 +1562,12 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
             }
         }
     }
-    if (result == ESP_OK && esp_http_client_fetch_headers(client) < 0) {
-        result = ESP_ERR_HTTP_FETCH_HEADER;
+    if (result == ESP_OK) {
+        const int64_t headers_started = TTS_RX_NOW();
+        if (esp_http_client_fetch_headers(client) < 0) {
+            result = ESP_ERR_HTTP_FETCH_HEADER;
+        }
+        rx.headers_us = TTS_RX_NOW() - headers_started;
     }
     if (result == ESP_OK) {
         const int status = esp_http_client_get_status_code(client);
@@ -1551,7 +1640,7 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
         if (is_wav) {
             result = tts_forward_data(client, data_length, buffer,
                                       TTS_STREAM_CHUNK, stream->write,
-                                      stream->ctx, piece_forwarded);
+                                      stream->ctx, piece_forwarded, &rx);
         } else if (stream->sse_mode) {
             ykv_llm_sse_line_status_t st = ykv_json_tts_sse_feed(
                 &stream->sse, (const char *)prefix, sizeof(prefix),
@@ -1562,8 +1651,8 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
             bool sse_done = st == YKV_LLM_SSE_DONE;
             while (result == ESP_OK && !sse_done && !stream->failed) {
                 if (http_aborted()) { result = ESP_ERR_INVALID_STATE; break; }
-                const int got = esp_http_client_read(client, (char *)buffer,
-                                                     (int)TTS_STREAM_CHUNK);
+                const int got = tts_rx_read(client, (char *)buffer,
+                                            (int)TTS_STREAM_CHUNK, &rx);
                 if (got < 0) { result = ESP_FAIL; break; }
                 if (got == 0) break;
                 st = ykv_json_tts_sse_feed(&stream->sse, (const char *)buffer,
@@ -1587,7 +1676,7 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
             if (result == ESP_OK) {
                 result = tts_forward_data(client, 0xffffffffU, buffer,
                                           TTS_STREAM_CHUNK, stream->write,
-                                          stream->ctx, piece_forwarded);
+                                          stream->ctx, piece_forwarded, &rx);
             }
         }
     }
@@ -1595,6 +1684,8 @@ static esp_err_t tts_stream_piece(const ykv_llm_test_config_t *config,
         (void)esp_http_client_close(client);
         (void)esp_http_client_cleanup(client);
     }
+    tts_rx_log(result == ESP_OK ? "panel" : "panel_error", &rx,
+               status_out != NULL ? *status_out : 0, result);
     return result;
 }
 
@@ -2111,6 +2202,8 @@ esp_err_t ykv_tts_stream_run(ykv_tts_stream_request_t *stream)
 {
     if (stream == NULL) return ESP_ERR_INVALID_ARG;
     if (stream->failed) return ESP_FAIL;
+    tts_rx_stats_t rx;
+    tts_rx_begin(&rx);
     esp_err_t result = tts_stream_ensure_open(stream);
     if (result != ESP_OK) return result;
     chunk_piece_t piece;
@@ -2125,9 +2218,11 @@ esp_err_t ykv_tts_stream_run(ykv_tts_stream_request_t *stream)
     result = chunk_piece_finish(&piece);
     if (result == ESP_OK) result = chunked_end(stream->client);
     if (result == ESP_OK) {
+        const int64_t headers_started = TTS_RX_NOW();
         if (esp_http_client_fetch_headers(stream->client) < 0) {
             result = ESP_ERR_HTTP_FETCH_HEADER;
         }
+        rx.headers_us = TTS_RX_NOW() - headers_started;
     }
     if (result == ESP_OK) {
         const int status = esp_http_client_get_status_code(stream->client);
@@ -2140,9 +2235,8 @@ esp_err_t ykv_tts_stream_run(ykv_tts_stream_request_t *stream)
         else {
             bool done = false;
             while (result == ESP_OK && !done && !stream->stream.failed) {
-                const int got = esp_http_client_read(stream->client,
-                                                     (char *)buffer,
-                                                     (int)TTS_STREAM_CHUNK);
+                const int got = tts_rx_read(stream->client, (char *)buffer,
+                                            (int)TTS_STREAM_CHUNK, &rx);
                 if (got < 0) { result = ESP_FAIL; break; }
                 if (got == 0) break;
                 const ykv_llm_sse_line_status_t st = ykv_json_tts_sse_feed(
@@ -2159,6 +2253,8 @@ esp_err_t ykv_tts_stream_run(ykv_tts_stream_request_t *stream)
         }
     }
     if (result == ESP_OK && !stream->stream.started) result = HTTP_STATUS_ERROR;
+    tts_rx_log(result == ESP_OK ? "pipeline" : "pipeline_error", &rx,
+               stream->status_out != NULL ? *stream->status_out : 0, result);
     return result;
 }
 
