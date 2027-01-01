@@ -57,7 +57,15 @@ CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
 CONFIG_LWIP_TCP_WND_DEFAULT=16384
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
+# RAOP streams ~125 UDP packets/s (352 samples @ 44.1 kHz). The lwIP UDP
+# receive mailbox holds one packet per slot, so the 6-slot default is only
+# ~48 ms of audio and overflowed while the RTSP task was preempted. 48 slots
+# give ~380 ms.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=48
+# Every Wi-Fi RX packet is handed to the lwIP tcpip thread through this
+# mailbox; the 16-slot default (~128 ms of RAOP audio) overflowed while the
+# tcpip thread paused. 128 slots give ~1 s of headroom.
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=128
 # The device's 2.4 GHz STA link at this installation sits around RSSI -66..-76
 # dBm and has dropped packets in bursts. Smaller TCP segments (MSS 1200) limit
 # the data lost per dropped packet, and a 500 ms initial RTO (the 500 ms TCP

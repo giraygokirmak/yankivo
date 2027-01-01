@@ -91,6 +91,27 @@ files or Git history.
   in-flight AirPlay wake capture read return before the RX/TX channels are disabled, so the I2S
   driver no longer logs `i2s_channel_read ... The channel is not enabled` after a sender
   disconnects.
+- AirPlay playback is decoupled from UDP reception and made resilient to the Wi-Fi burst
+  loss measured on this link. The RTSP/UDP task only decodes into a PSRAM 48 kHz stereo jitter
+  ring (`ap_ring_*`, 6 s), while a dedicated TX pacer task (`airplay_tx`, core 1, priority 19)
+  owns the blocking `i2s_channel_write()` calls; start is primed with 600 ms of PCM
+  (`AP_TX_PRIME_BLOCKS=60`), and an empty ring writes silence so the DMA clock never stops.
+  Incoming RTP is fed to a 256-slot RAOP reorder buffer (`airplay_reorder_*` in
+  `airplay_proto.c`, 512 KiB in PSRAM): late packets are re-ordered into sequence, missing
+  sequence ranges are requested from the sender's control port with a RAOP RESEND
+  (`0x80 0xd5`, first missed sequence + up to 8-packet chunks, wait 120 ms, retry 300 ms,
+  give up after 1.2 s) and resend packets (`0x56` wrapper on the audio port, `0xd6` on the
+  control port) re-enter the same buffer. A sender jump beyond the window drains any playable
+  buffered run before skipping, instead of discarding it. The RAOP sequence reorder logic is
+  host-tested in `test_airplay_proto.c`.
+- Wi-Fi/lwIP buffering: `CONFIG_LWIP_UDP_RECVMBOX_SIZE=48` and
+  `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=128` (the 16-slot default tcpip mailbox is only ~128 ms of
+  RAOP audio), `STATIC_RX_BUFFER_NUM=16`, `DYNAMIC_RX_BUFFER_NUM=24` and `RX_BA_WIN=12` on the
+  S3. A 64-buffer dynamic RX pool (~100 KiB internal) starved the ~133 KiB free internal heap
+  during playback (`int_largest=20 B`) and dropped ~30% of large 1.4 KB audio packets. The
+  session end log includes `ring_underruns`, `resend`, `resend_req`, `dup`, `seq_skips`,
+  `skipped`, `wrap_drops`, `clears`, `cleared`, `int_min_free`, `int_largest`,
+  `rx_max_gap_us`, `sel_max_us` and `proc_max_us`.
 - Same interaction rules as the removed Chromecast receiver: an ANNOUNCE preempts/cancels an
   active turn/STT/LLM/TTS/manual TTS; while AirPlay is playing or connecting, the normal wake
   listener stays off and the AirPlay-time AFE wake listener uses the AirPlay audio as its AEC

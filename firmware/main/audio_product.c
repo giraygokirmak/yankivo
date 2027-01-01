@@ -667,6 +667,7 @@ static audio_dsp_converter_t s_cast_conv1;
 static TaskHandle_t s_cast_owner;
 static volatile bool s_cast_stop;
 static volatile int s_cast_readers;
+static volatile int s_cast_writers;
 static uint32_t s_cast_ref_ppm;
 
 void audio_airplay_ref_stretch(uint32_t ppm)
@@ -743,8 +744,18 @@ esp_err_t audio_airplay_write_pcm(const uint8_t *data, size_t length)
     if (!s_cast_playing || data == NULL || length != AUDIO_BLOCK_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (s_cast_stop) return ESP_ERR_INVALID_STATE;
-    return audio_playback_write(data, length);
+    /* Track writers so session teardown waits for an in-flight blocking
+     * i2s_channel_write() before product_stop_audio() disables TX/RX.
+     * The stop flag is re-checked after publishing the writer so a teardown
+     * that observed zero writers cannot miss a racing write. */
+    s_cast_writers++;
+    if (s_cast_stop) {
+        s_cast_writers--;
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t result = audio_playback_write(data, length);
+    s_cast_writers--;
+    return result;
 }
 
 esp_err_t audio_airplay_read_block(int16_t mic0[AUDIO_PRODUCT_BLOCK_SAMPLES],
@@ -805,8 +816,12 @@ esp_err_t audio_airplay_session_stop(void)
         return ESP_ERR_INVALID_STATE;
     }
     /* s_cast_stop is already set: let any in-flight AirPlay wake capture read
-     * return before product_stop_audio() disables RX/TX. */
+     * and any AIrPlay TX block write return before product_stop_audio()
+     * disables RX/TX. */
     for (unsigned i = 0U; i < 100U && s_cast_readers > 0; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    for (unsigned i = 0U; i < 150U && s_cast_writers > 0; ++i) {
         vTaskDelay(pdMS_TO_TICKS(2));
     }
     const uint32_t elapsed_ms =

@@ -33,8 +33,14 @@
 
 #define AP_RTSP_PORT 5000
 #define AP_RTSP_TASK_STACK 16384U
-#define AP_RTSP_TASK_PRIO 4
-#define AP_RTSP_TASK_CORE 0
+/* The RTSP/UDP task must wake promptly for every ~8 ms RTP packet even while
+ * Wi-Fi/lwIP/AFE/AirPlay-wake work runs on core 0; priority 4 was below the
+ * network tasks and let the UDP receive mailbox overflow. It only blocks in
+ * select()/recv() and does short work, so run it above tcpip (18) on the
+ * application core (core 1): A/B measurements on the same stream lost ~30%
+ * more packets when it shared core 0 with the Wi-Fi driver task. */
+#define AP_RTSP_TASK_PRIO 20
+#define AP_RTSP_TASK_CORE 1
 #define AP_MAX_CLIENTS 2
 #define AP_RX_CAPACITY 4096U
 #define AP_HEAD_CAPACITY 1024U
@@ -49,6 +55,31 @@
 #define AP_SELECT_TIMEOUT_MS 10
 #define AP_AUDIO_START_ATTEMPTS 150U
 #define AP_AUDIO_START_DELAY_MS 20U
+/* Decoupled transmit pacer: the RTSP/UDP task only decodes into the PSRAM
+ * ring, while this task owns the blocking i2s_channel_write() pacing. It is
+ * pinned to the application core (where lwIP/Wi-Fi do not run) above the
+ * network tasks, like the TTS pacer in portal_server.c. Without this split
+ * the UDP receive queue overflowed during every blocking I2S write. */
+#define AP_TX_TASK_STACK 6144U
+#define AP_TX_TASK_PRIO 19
+#define AP_TX_TASK_CORE 1
+/* Start playback once 600 ms of decoded PCM is buffered. The RAOP reorder +
+ * resend buffer now absorbs Wi-Fi/UDP jitter, so the ring only needs a short
+ * start cushion; this keeps the time to first audio under a second while
+ * still bridging ordinary packet bursts. */
+#define AP_TX_PRIME_BLOCKS 60U
+/* RAOP reorder/resend window: 256 sequence slots (~2 s of 352-frame packets
+ * at 125 pps, 512 KiB in PSRAM). Wi-Fi bursts on this link deliver packets
+ * in clumps separated by 50-300 ms. Late packets are re-ordered into
+ * sequence; missing ones are requested from the sender's control port with a
+ * RAOP RESEND (0x80 0xd5) after a normal burst window, retried without
+ * flooding the airtime, and finally skipped after ~1.2 s so playback never
+ * stalls forever. */
+#define AP_REORDER_SLOTS 256U
+#define AP_REORDER_WAIT_US 120000
+#define AP_REORDER_RETRY_US 300000
+#define AP_REORDER_GIVEUP_US 1200000
+#define AP_REORDER_REQUEST_BUDGET 16U
 
 /* Static RSA-1024 private key accepted by AirPlay senders for the
  * Apple-Challenge response and the AES session key (same key convention as
@@ -186,6 +217,14 @@ static volatile unsigned s_channels;
 static volatile uint32_t s_packets_received;
 static volatile uint32_t s_packets_ignored;
 static volatile uint32_t s_frames_decoded;
+static volatile uint32_t s_resend_packets;
+static volatile uint32_t s_resend_requests;
+static volatile uint32_t s_packets_duplicate;
+static volatile uint32_t s_seq_skips;
+static volatile uint32_t s_reorder_wrap_drops;
+static volatile uint32_t s_reorder_clears;
+static volatile uint32_t s_packets_skipped;
+static volatile uint32_t s_packets_cleared;
 static volatile bool s_encrypted;
 static volatile uint32_t s_last_sync_rtptime;
 static volatile uint32_t s_last_record_rtptime;
@@ -222,11 +261,21 @@ static EXT_RAM_BSS_ATTR ap_stream_t s_stream;
 static float s_gain = 1.0f;
 static float s_volume_db = 0.0f;
 
-/* PSRAM park/replay ring: full 48 kHz stereo S16 10 ms blocks. */
+/* PSRAM jitter/park ring: full 48 kHz stereo S16 10 ms blocks. The RTSP/UDP
+ * task pushes decoded blocks; the dedicated TX pacer task pops them. */
 static int16_t *s_ring;
 static uint32_t s_ring_cap;
 static uint32_t s_ring_head;
 static uint32_t s_ring_count;
+static SemaphoreHandle_t s_ring_lock;
+static TaskHandle_t s_tx_task;
+static volatile bool s_tx_running;
+static volatile bool s_tx_skip_prime;
+static volatile uint32_t s_tx_silence_blocks;
+static volatile uint32_t s_tx_ring_underruns;
+static EXT_RAM_BSS_ATTR uint8_t s_tx_silence[AP_OUT_BYTES];
+static EXT_RAM_BSS_ATTR uint8_t s_tx_i2s[AP_OUT_BYTES];
+static EXT_RAM_BSS_ATTR int16_t s_tx_block[AP_RING_BLOCK_SAMPLES];
 
 typedef struct {
     bool used;
@@ -243,6 +292,10 @@ static int s_owner = -1;
 static ap_client_t *s_active_client;
 
 static EXT_RAM_BSS_ATTR uint8_t s_udp_pkt[AP_PACKET_CAPACITY];
+
+static EXT_RAM_BSS_ATTR airplay_reorder_slot_t s_reorder_slots[AP_REORDER_SLOTS];
+static airplay_reorder_t s_reorder;
+static uint8_t *s_reorder_data;
 static int s_listen_fd = -1;
 static int s_audio_fd = -1;
 static int s_control_fd = -1;
@@ -426,52 +479,81 @@ static void ap_stream_close(void)
 
 static void ap_ring_free(void)
 {
+    if (s_ring_lock != NULL) (void)xSemaphoreTake(s_ring_lock, portMAX_DELAY);
     if (s_ring != NULL) heap_caps_free(s_ring);
     s_ring = NULL;
     s_ring_cap = 0U;
     s_ring_head = 0U;
     s_ring_count = 0U;
+    if (s_ring_lock != NULL) (void)xSemaphoreGive(s_ring_lock);
 }
 
 static bool ap_ring_ensure(void)
 {
-    if (s_ring != NULL) return true;
-    const size_t bytes = (size_t)AP_RING_BLOCKS * AP_RING_BLOCK_BYTES;
-    s_ring = (int16_t *)memory_plan_alloc(bytes, MEMORY_PLAN_PSRAM_ONLY);
-    if (s_ring == NULL) return false;
-    s_ring_cap = AP_RING_BLOCKS;
-    s_ring_head = 0U;
-    s_ring_count = 0U;
-    return true;
+    if (s_ring_lock != NULL) (void)xSemaphoreTake(s_ring_lock, portMAX_DELAY);
+    bool ok = true;
+    if (s_ring == NULL) {
+        const size_t bytes = (size_t)AP_RING_BLOCKS * AP_RING_BLOCK_BYTES;
+        s_ring = (int16_t *)memory_plan_alloc(bytes, MEMORY_PLAN_PSRAM_ONLY);
+        if (s_ring == NULL) {
+            ok = false;
+        } else {
+            s_ring_cap = AP_RING_BLOCKS;
+            s_ring_head = 0U;
+            s_ring_count = 0U;
+        }
+    }
+    if (s_ring_lock != NULL) (void)xSemaphoreGive(s_ring_lock);
+    return ok;
 }
 
 static void ap_ring_reset(void)
 {
+    if (s_ring_lock != NULL) (void)xSemaphoreTake(s_ring_lock, portMAX_DELAY);
     s_ring_head = 0U;
     s_ring_count = 0U;
+    if (s_ring_lock != NULL) (void)xSemaphoreGive(s_ring_lock);
+}
+
+static uint32_t ap_ring_count(void)
+{
+    uint32_t count = 0U;
+    if (s_ring_lock != NULL) (void)xSemaphoreTake(s_ring_lock, portMAX_DELAY);
+    count = s_ring_count;
+    if (s_ring_lock != NULL) (void)xSemaphoreGive(s_ring_lock);
+    return count;
 }
 
 static void ap_ring_push(const int16_t *block)
 {
-    if (!ap_ring_ensure()) return;
-    if (s_ring_count >= s_ring_cap) {
-        /* Drop the oldest block so newly arriving audio stays current. */
-        s_ring_head = (s_ring_head + 1U) % s_ring_cap;
-        s_ring_count -= 1U;
+    if (s_ring_lock != NULL) (void)xSemaphoreTake(s_ring_lock, portMAX_DELAY);
+    if (s_ring != NULL) {
+        if (s_ring_count >= s_ring_cap) {
+            /* Drop the oldest block so newly arriving audio stays current. */
+            s_ring_head = (s_ring_head + 1U) % s_ring_cap;
+            s_ring_count -= 1U;
+        }
+        const uint32_t tail = (s_ring_head + s_ring_count) % s_ring_cap;
+        memcpy(s_ring + (size_t)tail * AP_RING_BLOCK_SAMPLES, block,
+               AP_RING_BLOCK_BYTES);
+        s_ring_count += 1U;
     }
-    const uint32_t tail = (s_ring_head + s_ring_count) % s_ring_cap;
-    memcpy(s_ring + (size_t)tail * AP_RING_BLOCK_SAMPLES, block,
-           AP_RING_BLOCK_BYTES);
-    s_ring_count += 1U;
+    if (s_ring_lock != NULL) (void)xSemaphoreGive(s_ring_lock);
 }
 
-static void ap_ring_pop(int16_t *block)
+static bool ap_ring_pop(int16_t *block)
 {
-    if (s_ring == NULL || s_ring_count == 0U) return;
-    memcpy(block, s_ring + (size_t)s_ring_head * AP_RING_BLOCK_SAMPLES,
-           AP_RING_BLOCK_BYTES);
-    s_ring_head = (s_ring_head + 1U) % s_ring_cap;
-    s_ring_count -= 1U;
+    bool got = false;
+    if (s_ring_lock != NULL) (void)xSemaphoreTake(s_ring_lock, portMAX_DELAY);
+    if (s_ring != NULL && s_ring_count > 0U) {
+        memcpy(block, s_ring + (size_t)s_ring_head * AP_RING_BLOCK_SAMPLES,
+               AP_RING_BLOCK_BYTES);
+        s_ring_head = (s_ring_head + 1U) % s_ring_cap;
+        s_ring_count -= 1U;
+        got = true;
+    }
+    if (s_ring_lock != NULL) (void)xSemaphoreGive(s_ring_lock);
+    return got;
 }
 
 static void ap_close_udp(void)
@@ -606,16 +688,103 @@ static bool ap_stream_prepare(const airplay_sdp_t *sdp)
     s_stream.out_frames = 0U;
     s_stream.resample_acc = 0U;
     s_stream.valid = true;
+    /* Pre-allocate the PSRAM jitter ring at ANNOUNCE so the first UDP audio
+     * packet after RECORD cannot race a lazily allocated ring. */
+    (void)ap_ring_ensure();
     return true;
 }
 
 static bool ap_write_i2s_block(const int16_t *frames)
 {
-    uint32_t *out = (uint32_t *)s_stream.i2s;
+    uint32_t *out = (uint32_t *)s_tx_i2s;
     for (size_t i = 0U; i < AP_RING_BLOCK_SAMPLES; ++i) {
         out[i] = (uint32_t)(int32_t)frames[i] << 16;
     }
-    return audio_airplay_write_pcm(s_stream.i2s, AP_OUT_BYTES) == ESP_OK;
+    return audio_airplay_write_pcm(s_tx_i2s, AP_OUT_BYTES) == ESP_OK;
+}
+
+/* Dedicated real-time pacer: pops decoded 48 kHz blocks from the PSRAM ring
+ * and performs the blocking I2S writes. The RTSP/UDP task never blocks on I2S,
+ * so incoming UDP audio is drained promptly and the ring absorbs Wi-Fi/UDP
+ * jitter instead of dropping packets (which previously produced choppy audio).
+ * When the ring is momentarily empty it writes silence rather than starving
+ * the TX DMA engine. */
+static void ap_tx_task(void *argument)
+{
+    (void)argument;
+    ap_log("AIRPLAY: TX pacer start core=%d", xPortGetCoreID());
+    bool primed = false;
+    int64_t prime_start = 0;
+    while (s_running && s_tx_running) {
+        if (!s_audio_started || s_parked) {
+            primed = false;
+            prime_start = 0;
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+        if (!primed) {
+            if (s_tx_skip_prime) {
+                primed = true;
+                s_tx_skip_prime = false;
+            } else {
+                if (prime_start == 0) prime_start = esp_timer_get_time();
+                if (ap_ring_count() < AP_TX_PRIME_BLOCKS &&
+                    (esp_timer_get_time() - prime_start) < 1500000) {
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    continue;
+                }
+                primed = true;
+            }
+        }
+        if (ap_ring_pop(s_tx_block)) {
+            if (!ap_write_i2s_block(s_tx_block)) {
+                s_audio_failed = true;
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            continue;
+        }
+        /* Ring underrun: keep the I2S clock/DMA alive with silence. */
+        s_tx_ring_underruns += 1U;
+        s_tx_silence_blocks += 1U;
+        if (!ap_write_i2s_block((const int16_t *)s_tx_silence)) {
+            s_audio_failed = true;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    ap_log("AIRPLAY: TX pacer exit");
+    s_tx_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void ap_stop_tx_task(void)
+{
+    s_tx_running = false;
+    for (unsigned i = 0U; i < 400U && s_tx_task != NULL; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+static bool ap_start_tx_task(void)
+{
+    /* A previous task handle may still be unwinding after a stop/pause/park:
+     * wait for it before creating the new pacer so two tasks never write TX. */
+    for (unsigned i = 0U; i < 400U && s_tx_task != NULL; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (s_tx_task != NULL) {
+        ap_log("AIRPLAY: TX pacer task still busy");
+        return false;
+    }
+    s_tx_running = true;
+    if (xTaskCreatePinnedToCore(ap_tx_task, "airplay_tx", AP_TX_TASK_STACK,
+                                NULL, AP_TX_TASK_PRIO, &s_tx_task,
+                                AP_TX_TASK_CORE) != pdPASS) {
+        s_tx_task = NULL;
+        s_tx_running = false;
+        ap_log("AIRPLAY: TX pacer task create failed");
+        return false;
+    }
+    return true;
 }
 
 static bool ap_output_block(void)
@@ -626,19 +795,10 @@ static bool ap_output_block(void)
                (AP_OUT_FRAMES - s_stream.out_frames) * 4U);
     }
     s_stream.out_frames = 0U;
-    if (s_parked || !s_audio_started) {
-        ap_ring_push(s_stream.out);
-        return true;
-    }
-    int16_t block[AP_RING_BLOCK_SAMPLES];
-    if (s_ring_count > 0U) {
-        /* Resume from the paused position: play the oldest buffered block and
-         * append the new live block behind it, preserving playback order. */
-        ap_ring_pop(block);
-        ap_ring_push(s_stream.out);
-        return ap_write_i2s_block(block);
-    }
-    return ap_write_i2s_block(s_stream.out);
+    /* Decoded 48 kHz stereo 10 ms blocks always enter the jitter ring; the
+     * TX pacer task owns I2S writes. */
+    ap_ring_push(s_stream.out);
+    return true;
 }
 
 static bool ap_emit_frame(int16_t left, int16_t right)
@@ -666,26 +826,11 @@ static bool ap_push_resampled(int16_t left, int16_t right)
     return true;
 }
 
-static void ap_process_audio_packet(const uint8_t *pkt, size_t len)
+/* Decode one RAOP payload (already AES-decrypted if needed) into the PSRAM
+ * playback ring. Sequence ordering and resend recovery happen before this. */
+static void ap_decode_audio_payload(const uint8_t *payload, size_t data_len)
 {
-    if (!s_stream.valid) return;
-    const uint8_t *p = pkt;
-    size_t plen = len;
-    if (plen >= 2U && (pkt[1] & 0x7fU) == 0x56U) {
-        /* Classic RAOP resend wrapper: 4-byte type header before RTP. */
-        if (plen < 16U) return;
-        p += 4;
-        plen -= 4U;
-    }
-    airplay_rtp_t rtp;
-    if (!airplay_rtp_parse(p, plen, &rtp)) return;
-    const uint8_t type = (uint8_t)(rtp.packet_type & 0x7fU);
-    if (type != 0x60U && type != 0x56U) return;
-    if (rtp.payload_len == 0U || rtp.payload_len >= AP_PACKET_CAPACITY) return;
-    s_packets_received += 1U;
-
-    const uint8_t *data = rtp.payload;
-    size_t data_len = rtp.payload_len;
+    const uint8_t *data = payload;
     if (s_stream.aes_ready) {
         const size_t aeslen = data_len & ~(size_t)0x0fU;
         memcpy(s_stream.raw, data, data_len);
@@ -736,7 +881,126 @@ static void ap_process_audio_packet(const uint8_t *pkt, size_t len)
     }
 }
 
+/* ---- RAOP reorder instance glue --------------------------------------- */
+static void ap_reorder_emit_cb(void *ctx, const uint8_t *payload, size_t len)
+{
+    (void)ctx;
+    ap_decode_audio_payload(payload, len);
+}
+
+static void ap_reorder_request_cb(void *ctx, uint16_t first, uint16_t count)
+{
+    (void)ctx;
+    if (s_control_fd < 0 || s_remote_control_port == 0U || s_remote_ip == 0U) {
+        return;
+    }
+    uint8_t req[8];
+    if (airplay_resend_request_build(first, count, req) != 8U) return;
+    struct sockaddr_in remote;
+    memset(&remote, 0, sizeof(remote));
+    remote.sin_family = AF_INET;
+    remote.sin_addr.s_addr = s_remote_ip;
+    remote.sin_port = htons(s_remote_control_port);
+    const int sent = sendto(s_control_fd, req, sizeof(req), 0,
+                            (struct sockaddr *)&remote, sizeof(remote));
+    if (sent == (int)sizeof(req)) s_resend_requests += 1U;
+}
+
+static void ap_reorder_sync_stats(void)
+{
+    s_resend_packets = s_reorder.resend_packets;
+    s_packets_duplicate = s_reorder.duplicate_packets;
+    s_packets_skipped = s_reorder.skipped_packets;
+    s_seq_skips = s_reorder.skip_events;
+    s_reorder_wrap_drops = s_reorder.wrap_drops;
+    s_reorder_clears = s_reorder.jump_events;
+    s_packets_cleared = s_reorder.cleared_packets;
+}
+
+static bool ap_reorder_ensure(void)
+{
+    if (s_reorder_data == NULL) {
+        s_reorder_data = (uint8_t *)memory_plan_alloc(
+            (size_t)AP_REORDER_SLOTS * AP_PACKET_CAPACITY,
+            MEMORY_PLAN_PSRAM_ONLY);
+        if (s_reorder_data == NULL) {
+            ap_log("AIRPLAY: reorder buffer allocation failed");
+            return false;
+        }
+    }
+    airplay_reorder_init(&s_reorder, s_reorder_slots, s_reorder_data,
+                         AP_REORDER_SLOTS, AP_PACKET_CAPACITY);
+    s_reorder.wait_us = AP_REORDER_WAIT_US;
+    s_reorder.retry_us = AP_REORDER_RETRY_US;
+    s_reorder.giveup_us = AP_REORDER_GIVEUP_US;
+    s_reorder.request_budget = AP_REORDER_REQUEST_BUDGET;
+    ap_reorder_sync_stats();
+    return true;
+}
+
+static void ap_reorder_free(void)
+{
+    if (s_reorder_data != NULL) {
+        heap_caps_free(s_reorder_data);
+        s_reorder_data = NULL;
+    }
+    airplay_reorder_reset(&s_reorder);
+}
+
+static void ap_reorder_tick(void)
+{
+    if (s_reorder_data == NULL) return;
+    (void)airplay_reorder_tick(&s_reorder, esp_timer_get_time(),
+                               ap_reorder_request_cb, NULL,
+                               ap_reorder_emit_cb, NULL);
+    ap_reorder_sync_stats();
+}
+
+/* Parses one UDP audio packet (regular RTP or a resend wrapper) and hands its
+ * payload to the reorder buffer. Returns false if the packet was invalid. */
+static bool ap_process_audio_packet(const uint8_t *pkt, size_t len)
+{
+    if (!s_stream.valid) return false;
+    const uint8_t *p = pkt;
+    size_t plen = len;
+    bool resend = false;
+    if (plen >= 2U && (pkt[1] & 0x7fU) == 0x56U) {
+        /* Classic RAOP resend wrapper (0x56 in audio, 0xd6 = 0x80|0x56 on
+         * the control path): 4-byte type header before RTP. */
+        if (plen < 16U) return false;
+        p += 4;
+        plen -= 4U;
+        resend = true;
+    }
+    airplay_rtp_t rtp;
+    if (!airplay_rtp_parse(p, plen, &rtp)) return false;
+    const uint8_t type = (uint8_t)(rtp.packet_type & 0x7fU);
+    if (type != 0x60U) return false;
+    if (rtp.payload_len == 0U || rtp.payload_len >= AP_PACKET_CAPACITY) {
+        return false;
+    }
+    s_packets_received += 1U;
+    if (s_reorder_data == NULL) {
+        ap_decode_audio_payload(rtp.payload, rtp.payload_len);
+        return true;
+    }
+    if (s_reorder.slots == NULL || s_reorder.data != s_reorder_data) {
+        (void)ap_reorder_ensure();
+    }
+    airplay_reorder_push(&s_reorder, rtp.seq, rtp.payload, rtp.payload_len,
+                         resend, esp_timer_get_time(),
+                         ap_reorder_emit_cb, NULL);
+    ap_reorder_sync_stats();
+    return true;
+}
+
 /* ---- UDP handlers ------------------------------------------------------ */
+static int64_t s_rx_last_us;
+static uint32_t s_rx_max_gap_us;
+static uint32_t s_rx_max_proc_us;
+static uint32_t s_rx_loops;
+static volatile uint32_t s_sel_max_us;
+
 static void ap_read_audio_udp(void)
 {
     /* `pkt` is a pointer: `sizeof(pkt)` was the pointer size (4 bytes on
@@ -748,24 +1012,39 @@ static void ap_read_audio_udp(void)
     for (unsigned n = 0U; n < 16U; ++n) {
         struct sockaddr_in from;
         socklen_t from_len = sizeof(from);
+        const int64_t now = esp_timer_get_time();
         const int got = recvfrom(s_audio_fd, pkt, cap, 0,
                                  (struct sockaddr *)&from, &from_len);
         if (got <= 0) break;
-        const uint32_t before = s_frames_decoded;
-        ap_process_audio_packet(pkt, (size_t)got);
-        if (s_frames_decoded == before) s_packets_ignored += 1U;
+        if (s_rx_last_us != 0 && now > s_rx_last_us) {
+            const uint32_t gap = (uint32_t)(now - s_rx_last_us);
+            if (gap > s_rx_max_gap_us && gap < 1000000U) s_rx_max_gap_us = gap;
+        }
+        s_rx_last_us = now;
+        s_rx_loops++;
+        const int64_t proc_start = esp_timer_get_time();
+        if (!ap_process_audio_packet(pkt, (size_t)got)) s_packets_ignored += 1U;
+        const uint32_t proc_us = (uint32_t)(esp_timer_get_time() - proc_start);
+        if (proc_us > s_rx_max_proc_us) s_rx_max_proc_us = proc_us;
     }
 }
 
 static void ap_read_control_udp(void)
 {
-    uint8_t pkt[512];
+    uint8_t pkt[AP_PACKET_CAPACITY];
     for (;;) {
         const int got = recv(s_control_fd, pkt, sizeof(pkt), 0);
         if (got <= 0) break;
         airplay_sync_t sync;
         if (airplay_control_parse_sync(pkt, (size_t)got, &sync)) {
             s_last_sync_rtptime = sync.rtp_timestamp;
+            continue;
+        }
+        /* Some senders deliver retransmitted audio on the control path
+         * (type 0xd6 wrapper); route it through the same reorder buffer. */
+        if (got >= 16 && (pkt[0] & 0xc0U) == 0x80U &&
+            (pkt[1] & 0x7fU) == 0x56U) {
+            (void)ap_process_audio_packet(pkt, (size_t)got);
         }
     }
 }
@@ -897,15 +1176,42 @@ static void ap_send_response(ap_client_t *c, const char *req_head, int code,
 
 static void ap_session_stop(bool reset_state)
 {
-    if (s_packets_received != 0U || s_packets_ignored != 0U) {
-        ap_log("AIRPLAY: session stats packets=%lu ignored=%lu frames=%lu",
-               (unsigned long)s_packets_received, (unsigned long)s_packets_ignored,
-               (unsigned long)s_frames_decoded);
-    }
+    ap_log("AIRPLAY: session stats packets=%lu ignored=%lu frames=%lu "
+           "ring_underruns=%lu resend=%lu resend_req=%lu dup=%lu seq_skips=%lu "
+           "skipped=%lu wrap_drops=%lu clears=%lu cleared=%lu "
+           "int_min_free=%lu int_largest=%lu "
+           "rx_max_gap_us=%lu sel_max_us=%lu proc_max_us=%lu",
+           (unsigned long)s_packets_received, (unsigned long)s_packets_ignored,
+           (unsigned long)s_frames_decoded,
+           (unsigned long)s_tx_ring_underruns,
+           (unsigned long)s_resend_packets,
+           (unsigned long)s_resend_requests,
+           (unsigned long)s_packets_duplicate,
+           (unsigned long)s_seq_skips,
+           (unsigned long)s_packets_skipped,
+           (unsigned long)s_reorder_wrap_drops,
+           (unsigned long)s_reorder_clears,
+           (unsigned long)s_packets_cleared,
+           (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned long)s_rx_max_gap_us,
+           (unsigned long)s_sel_max_us,
+           (unsigned long)s_rx_max_proc_us);
+    s_resend_requests = 0U;
+    s_rx_last_us = 0;
+    s_rx_max_gap_us = 0U;
+    s_rx_max_proc_us = 0U;
+    s_sel_max_us = 0U;
+    s_rx_loops = 0U;
+    ap_reorder_free();
+    ap_stop_tx_task();
     if (s_audio_started) {
         (void)audio_airplay_session_stop();
         s_audio_started = false;
     }
+    s_tx_skip_prime = false;
+    s_tx_silence_blocks = 0U;
+    s_tx_ring_underruns = 0U;
     ap_close_udp();
     ap_stream_close();
     ap_ring_free();
@@ -973,12 +1279,14 @@ static void ap_reset_playback(void)
         s_stream.out_frames = 0U;
         s_stream.resample_acc = 0U;
     }
+    if (s_reorder_data != NULL) airplay_reorder_reset(&s_reorder);
     ap_ring_reset();
 }
 
 static bool ap_park_now(void)
 {
     s_parked = true;
+    ap_stop_tx_task();
     if (s_audio_started) {
         (void)audio_airplay_session_stop();
         s_audio_started = false;
@@ -993,7 +1301,7 @@ static bool ap_park_now(void)
     s_state = AIRPLAY_STATE_PAUSED;
     if (s_lock != NULL) (void)xSemaphoreGive(s_lock);
     ap_log("AIRPLAY: parked state=paused buffered_blocks=%u",
-           (unsigned)s_ring_count);
+           (unsigned)ap_ring_count());
     return true;
 }
 
@@ -1014,12 +1322,14 @@ static bool ap_resume_now(void)
         }
         s_audio_started = true;
     }
+    s_tx_skip_prime = true;
+    if (!s_tx_task) ap_start_tx_task();
     s_parked = false;
     if (s_lock != NULL) (void)xSemaphoreTake(s_lock, portMAX_DELAY);
     s_state = AIRPLAY_STATE_PLAYING;
     if (s_lock != NULL) (void)xSemaphoreGive(s_lock);
     ap_log("AIRPLAY: resumed state=playing buffered_blocks=%u",
-           (unsigned)s_ring_count);
+           (unsigned)ap_ring_count());
     return true;
 }
 
@@ -1091,6 +1401,7 @@ static void ap_handle_pending(void)
     }
     if (s_audio_failed) {
         s_audio_failed = false;
+        ap_stop_tx_task();
         if (s_audio_started) {
             (void)audio_airplay_session_stop();
             s_audio_started = false;
@@ -1300,6 +1611,16 @@ static void ap_handle_record(ap_client_t *c, int cidx, const char *head,
             }
             s_audio_started = true;
         }
+        /* Ring/pacer must exist before the sender can stream any UDP audio
+         * (the first audio packet may arrive immediately after RECORD). */
+        if (!ap_ring_ensure() || s_ring_lock == NULL) {
+            ap_log("AIRPLAY: playback ring allocation failed");
+        }
+        if (!ap_start_tx_task()) {
+            ap_set_error("audio_failed", "AirPlay TX pacer task unavailable");
+            ap_send_response(&s_clients[cidx], head, 500, NULL, NULL, NULL, 0U);
+            return;
+        }
         if (s_lock != NULL) (void)xSemaphoreTake(s_lock, portMAX_DELAY);
         s_state = AIRPLAY_STATE_PLAYING;
         if (s_lock != NULL) (void)xSemaphoreGive(s_lock);
@@ -1318,6 +1639,8 @@ static void ap_handle_record(ap_client_t *c, int cidx, const char *head,
     s_packets_received = 0U;
     s_packets_ignored = 0U;
     s_frames_decoded = 0U;
+    s_resend_requests = 0U;
+    (void)ap_reorder_ensure();
     ap_log("AIRPLAY: RECORD state=playing rtptime=%lu",
            (unsigned long)start_rtptime);
     ap_send_response(&s_clients[cidx], head, 200,
@@ -1382,6 +1705,7 @@ static void ap_handle_pause(ap_client_t *c, int cidx, const char *head)
 {
     (void)c;
     if (s_owner == cidx && s_session_active) {
+        ap_stop_tx_task();
         if (s_audio_started) {
             (void)audio_airplay_session_stop();
             s_audio_started = false;
@@ -1575,12 +1899,19 @@ static void ap_task(void *argument)
         struct timeval tv;
         tv.tv_sec = 0;
         tv.tv_usec = AP_SELECT_TIMEOUT_MS * 1000;
+        const int64_t sel_start = esp_timer_get_time();
         const int ready = select(max_fd + 1, &rfds, NULL, NULL, &tv);
+        const int64_t sel_done = esp_timer_get_time();
+        if (sel_done - sel_start > s_sel_max_us) s_sel_max_us = (uint32_t)(sel_done - sel_start);
         if (ready < 0) {
             vTaskDelay(pdMS_TO_TICKS(10));
+            ap_reorder_tick();
             continue;
         }
-        if (ready == 0) continue;
+        if (ready == 0) {
+            ap_reorder_tick();
+            continue;
+        }
 
         if (s_listen_fd >= 0 && FD_ISSET(s_listen_fd, &rfds)) {
             struct sockaddr_in peer;
@@ -1624,13 +1955,7 @@ static void ap_task(void *argument)
         if (s_audio_fd >= 0 && FD_ISSET(s_audio_fd, &rfds)) ap_read_audio_udp();
         if (s_control_fd >= 0 && FD_ISSET(s_control_fd, &rfds)) ap_read_control_udp();
         if (s_timing_fd >= 0 && FD_ISSET(s_timing_fd, &rfds)) ap_read_timing_udp();
-        /* After an AirPlay park/resume, drain the buffered paused audio at
-         * playback pace before any newly arrived live blocks. */
-        if (s_audio_started && !s_parked && s_ring_count > 0U) {
-            int16_t block[AP_RING_BLOCK_SAMPLES];
-            ap_ring_pop(block);
-            if (!ap_write_i2s_block(block)) s_audio_failed = true;
-        }
+        ap_reorder_tick();
         if (s_audio_failed) ap_handle_pending();
     }
 
@@ -1686,6 +2011,7 @@ void airplay_start(void)
     s_resume_requested = false;
     s_parked_resume_pending = false;
     s_running = true;
+    if (s_ring_lock == NULL) s_ring_lock = xSemaphoreCreateMutex();
     /* Keep the RTSP/RTP task stack in PSRAM: the internal-RAM budget must
      * stay available for Wi-Fi/lwIP and the wake/AFE model allocation. */
     if (xTaskCreatePinnedToCoreWithCaps(ap_task, "airplay", AP_RTSP_TASK_STACK,

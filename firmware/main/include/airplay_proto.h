@@ -72,6 +72,77 @@ typedef struct {
 bool airplay_control_parse_sync(const uint8_t *pkt, size_t len,
                                 airplay_sync_t *out);
 
+/* Builds an AirPlay 1 (RAOP) retransmit request sent to the sender's control
+ * port: 0x80 0xd5 (type 0x55 + marker bit), our sequence number (1), first
+ * missed sequence number and the number of consecutive missed packets.
+ * Returns 8 (packet size). */
+size_t airplay_resend_request_build(uint16_t first_seq, uint16_t count,
+                                    uint8_t out[8]);
+
+/* ---- RAOP sequence reorder buffer ------------------------------------- */
+
+/* Reorder/loss-recovery state for one audio stream. Storage is caller-owned
+ * (a ring of `slots` sequence slots) so it can live in PSRAM and be tested on
+ * the host. Sequence order is delivered to `emit`; missing sequence numbers
+ * trigger `request_resend(first, count)` once per bounded retry interval, and
+ * are skipped after a bounded wait so playback never stalls forever. */
+
+typedef struct {
+    uint16_t seq;
+    uint16_t len;
+    bool valid;
+} airplay_reorder_slot_t;
+
+typedef struct {
+    airplay_reorder_slot_t *slots;
+    uint8_t *data;
+    uint32_t slot_count;
+    uint32_t slot_capacity; /* bytes per slot (max payload) */
+    uint32_t queued;
+    bool active;
+    uint16_t next_seq;
+    int64_t gap_since_us;
+    int64_t last_request_us;
+    uint32_t resend_packets;
+    uint32_t duplicate_packets;
+    uint32_t skipped_packets;
+    uint32_t skip_events;
+    uint32_t jump_events;
+    uint32_t wrap_drops;
+    uint32_t cleared_packets;
+    uint32_t request_budget; /* max resend packets requested per tick */
+    int64_t wait_us;        /* reorder grace before requesting */
+    int64_t retry_us;       /* resend retry interval */
+    int64_t giveup_us;      /* max wait for a missing packet */
+} airplay_reorder_t;
+
+void airplay_reorder_init(airplay_reorder_t *reorder,
+                          airplay_reorder_slot_t *slots, uint8_t *data,
+                          uint32_t slot_count, uint32_t slot_capacity);
+void airplay_reorder_reset(airplay_reorder_t *reorder);
+
+/* Feed one received audio packet. `emit` receives packets in sequence order,
+ * including any contiguous buffered packets that became deliverable. */
+void airplay_reorder_push(airplay_reorder_t *reorder, uint16_t seq,
+                          const uint8_t *payload, size_t len, bool resend,
+                          int64_t now_us,
+                          void (*emit)(void *ctx, const uint8_t *payload,
+                                       size_t len),
+                          void *emit_ctx);
+
+/* Periodic maintenance: request missing packets and skip a gap once it has
+ * waited too long. Returns true while a request was generated. */
+bool airplay_reorder_tick(airplay_reorder_t *reorder, int64_t now_us,
+                          void (*request_resend)(void *ctx, uint16_t first,
+                                                 uint16_t count),
+                          void *req_ctx,
+                          void (*emit)(void *ctx, const uint8_t *payload,
+                                       size_t len),
+                          void *emit_ctx);
+
+/* Highest buffered sequence offset ahead of the current head (0 if none). */
+uint32_t airplay_reorder_ahead(const airplay_reorder_t *reorder);
+
 typedef struct {
     bool valid;
     uint64_t receive;

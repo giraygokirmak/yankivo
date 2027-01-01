@@ -187,6 +187,14 @@ static void test_control_sync_and_timing_reply(void)
     sync[1] = 0x60;
     TEST_ASSERT_FALSE(airplay_control_parse_sync(sync, sizeof(sync), &s));
 
+    /* RAOP resend request: 0x80 0xd5 (type 0x55 + marker), seq=1, first
+     * missed seq, count. */
+    uint8_t req[8];
+    const uint8_t expected[8] = {0x80, 0xd5, 0x00, 0x01, 0x12, 0x34, 0x00, 0x05};
+    TEST_ASSERT_EQUAL_UINT32(8, airplay_resend_request_build(0x1234, 5, req));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, req, 8);
+    TEST_ASSERT_EQUAL_UINT32(0, airplay_resend_request_build(1, 1, NULL));
+
     uint8_t reply[32];
     memset(reply, 0, sizeof(reply));
     reply[0] = 0x80;
@@ -231,6 +239,168 @@ static void test_challenge_input_and_ids(void)
     TEST_ASSERT_EQUAL_STRING("AABBCCDDEEFF@yankivo", instance);
 }
 
+typedef struct {
+    uint16_t seqs[512];
+    size_t count;
+} emit_log_t;
+
+static void record_emit(void *ctx, const uint8_t *payload, size_t len)
+{
+    emit_log_t *log = (emit_log_t *)ctx;
+    if (log->count < 512U) log->seqs[log->count++] = (uint16_t)(payload[0] | (payload[1] << 8));
+    (void)len;
+}
+
+typedef struct {
+    uint16_t first[64];
+    uint16_t count[64];
+    size_t calls;
+} resend_log_t;
+
+static void record_resend(void *ctx, uint16_t first, uint16_t count)
+{
+    resend_log_t *log = (resend_log_t *)ctx;
+    if (log->calls < 64U) {
+        log->first[log->calls] = first;
+        log->count[log->calls] = count;
+    }
+    log->calls++;
+}
+
+static void push_seq(airplay_reorder_t *r, emit_log_t *out, uint16_t seq,
+                     int64_t now)
+{
+    uint8_t payload[2] = {(uint8_t)(seq & 0xffU), (uint8_t)(seq >> 8)};
+    airplay_reorder_push(r, seq, payload, sizeof(payload), false, now,
+                         record_emit, out);
+}
+
+static void test_reorder_in_order_and_reorder(void)
+{
+    enum { SLOTS = 16, CAP = 8 };
+    static airplay_reorder_slot_t slots[SLOTS];
+    static uint8_t data[SLOTS * CAP];
+    airplay_reorder_t r;
+    emit_log_t out = {0};
+    airplay_reorder_init(&r, slots, data, SLOTS, CAP);
+
+    /* In-order stream passes straight through. */
+    push_seq(&r, &out, 100, 1000);
+    push_seq(&r, &out, 101, 2000);
+    TEST_ASSERT_EQUAL_UINT32(2, out.count);
+    TEST_ASSERT_EQUAL_UINT16(100, out.seqs[0]);
+    TEST_ASSERT_EQUAL_UINT16(101, out.seqs[1]);
+
+    /* Late packet 103 arrives before 102: buffered, then both emitted in
+     * sequence order when 102 catches up. */
+    push_seq(&r, &out, 103, 3000);
+    TEST_ASSERT_EQUAL_UINT32(2, out.count);
+    TEST_ASSERT_EQUAL_UINT32(1, r.queued);
+    push_seq(&r, &out, 102, 4000);
+    TEST_ASSERT_EQUAL_UINT32(4, out.count);
+    TEST_ASSERT_EQUAL_UINT16(102, out.seqs[2]);
+    TEST_ASSERT_EQUAL_UINT16(103, out.seqs[3]);
+    TEST_ASSERT_EQUAL_UINT32(0, r.queued);
+
+    /* Duplicate/late packets are ignored and counted. */
+    push_seq(&r, &out, 102, 5000);
+    TEST_ASSERT_EQUAL_UINT32(4, out.count);
+    TEST_ASSERT_EQUAL_UINT32(1, r.duplicate_packets);
+}
+
+static void test_reorder_resend_and_giveup(void)
+{
+    enum { SLOTS = 16, CAP = 8 };
+    static airplay_reorder_slot_t slots[SLOTS];
+    static uint8_t data[SLOTS * CAP];
+    airplay_reorder_t r;
+    emit_log_t out = {0};
+    resend_log_t req = {0};
+    airplay_reorder_init(&r, slots, data, SLOTS, CAP);
+    r.wait_us = 100;
+    r.retry_us = 200;
+    r.giveup_us = 1000;
+
+    push_seq(&r, &out, 10, 1000);
+    push_seq(&r, &out, 12, 1100); /* 11 missing */
+    push_seq(&r, &out, 13, 1200);
+    TEST_ASSERT_EQUAL_UINT32(1, out.count);
+    TEST_ASSERT_EQUAL_UINT32(2, r.queued);
+
+    /* Before the reorder wait elapses nothing is requested. */
+    TEST_ASSERT_FALSE(airplay_reorder_tick(&r, 1050, record_resend, &req,
+                                           record_emit, &out));
+    TEST_ASSERT_EQUAL_UINT32(0, req.calls);
+
+    /* After wait_us, the missing run is requested. */
+    TEST_ASSERT_TRUE(airplay_reorder_tick(&r, 1250, record_resend, &req,
+                                          record_emit, &out));
+    TEST_ASSERT_EQUAL_UINT32(1, req.calls);
+    TEST_ASSERT_EQUAL_UINT16(11, req.first[0]);
+    TEST_ASSERT_EQUAL_UINT16(1, req.count[0]);
+
+    /* Retries are rate-limited by retry_us. */
+    TEST_ASSERT_FALSE(airplay_reorder_tick(&r, 1300, record_resend, &req,
+                                           record_emit, &out));
+    TEST_ASSERT_TRUE(airplay_reorder_tick(&r, 1450, record_resend, &req,
+                                          record_emit, &out));
+    TEST_ASSERT_EQUAL_UINT32(2, req.calls);
+
+    /* A resend arrives and the stream drains in order. */
+    uint8_t p11[2] = {11, 0};
+    airplay_reorder_push(&r, 11, p11, sizeof(p11), true, 1500,
+                         record_emit, &out);
+    TEST_ASSERT_EQUAL_UINT32(4, out.count);
+    TEST_ASSERT_EQUAL_UINT16(11, out.seqs[1]);
+    TEST_ASSERT_EQUAL_UINT16(12, out.seqs[2]);
+    TEST_ASSERT_EQUAL_UINT16(13, out.seqs[3]);
+    TEST_ASSERT_EQUAL_UINT32(1, r.resend_packets);
+
+    /* Missing packet never arrives: after giveup_us it is skipped and the
+     * buffered successor is played instead of stalling forever. */
+    push_seq(&r, &out, 15, 2000); /* 14 missing */
+    push_seq(&r, &out, 16, 2100);
+    TEST_ASSERT_EQUAL_UINT32(4, out.count);
+    /* Past wait_us the missing 14 is requested. */
+    TEST_ASSERT_TRUE(airplay_reorder_tick(&r, 2500, record_resend, &req,
+                                          record_emit, &out));
+    /* Past giveup_us it is skipped and the buffered successors play. */
+    TEST_ASSERT_FALSE(airplay_reorder_tick(&r, 3100, record_resend, &req,
+                                           record_emit, &out));
+    TEST_ASSERT_EQUAL_UINT32(6, out.count);
+    TEST_ASSERT_EQUAL_UINT16(15, out.seqs[4]);
+    TEST_ASSERT_EQUAL_UINT16(16, out.seqs[5]);
+    TEST_ASSERT_EQUAL_UINT32(1, r.skipped_packets);
+}
+
+static void test_reorder_window_jump_keeps_buffered_audio(void)
+{
+    enum { SLOTS = 16, CAP = 8 };
+    static airplay_reorder_slot_t slots[SLOTS];
+    static uint8_t data[SLOTS * CAP];
+    airplay_reorder_t r;
+    emit_log_t out = {0};
+    airplay_reorder_init(&r, slots, data, SLOTS, CAP);
+
+    /* Head stalls at 21 (missing) while packets 22..28 buffer. */
+    push_seq(&r, &out, 20, 1000);
+    for (uint16_t s = 22; s <= 28; ++s) push_seq(&r, &out, s, 1100 + s);
+    TEST_ASSERT_EQUAL_UINT32(1, out.count);
+    TEST_ASSERT_EQUAL_UINT32(7, r.queued);
+    TEST_ASSERT_EQUAL_UINT32(7, airplay_reorder_ahead(&r));
+
+    /* Sender jumps to 100 (beyond the whole window). Playable buffered
+     * packets 22..28 must still be emitted in order (21 skipped) instead of
+     * being discarded. */
+    push_seq(&r, &out, 100, 5000);
+    TEST_ASSERT_EQUAL_UINT32(9, out.count);
+    TEST_ASSERT_EQUAL_UINT16(22, out.seqs[1]);
+    TEST_ASSERT_EQUAL_UINT16(28, out.seqs[7]);
+    TEST_ASSERT_EQUAL_UINT16(100, out.seqs[8]);
+    TEST_ASSERT_EQUAL_UINT32(0, r.queued);
+    TEST_ASSERT_EQUAL_UINT32(1, r.jump_events);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -240,6 +410,9 @@ int main(void)
     RUN_TEST(test_rtp_audio_and_resend_parsing);
     RUN_TEST(test_control_sync_and_timing_reply);
     RUN_TEST(test_challenge_input_and_ids);
+    RUN_TEST(test_reorder_in_order_and_reorder);
+    RUN_TEST(test_reorder_resend_and_giveup);
+    RUN_TEST(test_reorder_window_jump_keeps_buffered_audio);
     puts("HOST-UNIT AirPlay protocol helpers only: no AirPlay/hardware acceptance claim");
     return UNITY_END();
 }

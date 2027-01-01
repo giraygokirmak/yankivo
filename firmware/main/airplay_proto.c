@@ -267,6 +267,278 @@ bool airplay_control_parse_sync(const uint8_t *pkt, size_t len,
     return true;
 }
 
+size_t airplay_resend_request_build(uint16_t first_seq, uint16_t count,
+                                    uint8_t out[8])
+{
+    if (out == NULL) return 0U;
+    out[0] = 0x80U;
+    /* Apple/RAOP retransmit request: type 0x55 with the RTP marker bit set,
+     * i.e. 0xd5 on the wire (matches shairport-sync and owntone). */
+    out[1] = 0xd5U;
+    out[2] = 0x00U;
+    out[3] = 0x01U; /* our request sequence number, as shairport-sync sends */
+    out[4] = (uint8_t)(first_seq >> 8);
+    out[5] = (uint8_t)(first_seq & 0xffU);
+    out[6] = (uint8_t)(count >> 8);
+    out[7] = (uint8_t)(count & 0xffU);
+    return 8U;
+}
+
+/* ---- RAOP sequence reorder buffer ------------------------------------- */
+static bool reorder_has(const airplay_reorder_t *r, uint16_t seq)
+{
+    const airplay_reorder_slot_t *slot =
+        &r->slots[(uint32_t)seq % r->slot_count];
+    return slot->valid && slot->seq == seq;
+}
+
+void airplay_reorder_init(airplay_reorder_t *reorder,
+                          airplay_reorder_slot_t *slots, uint8_t *data,
+                          uint32_t slot_count, uint32_t slot_capacity)
+{
+    if (reorder == NULL) return;
+    memset(reorder, 0, sizeof(*reorder));
+    reorder->slots = slots;
+    reorder->data = data;
+    reorder->slot_count = slot_count;
+    reorder->slot_capacity = slot_capacity;
+    reorder->request_budget = 16U;
+    reorder->wait_us = 120000;
+    reorder->retry_us = 300000;
+    reorder->giveup_us = 1200000;
+    airplay_reorder_reset(reorder);
+}
+
+void airplay_reorder_reset(airplay_reorder_t *reorder)
+{
+    if (reorder == NULL) return;
+    if (reorder->slots != NULL) {
+        for (uint32_t i = 0U; i < reorder->slot_count; ++i) {
+            reorder->slots[i].valid = false;
+            reorder->slots[i].seq = 0U;
+            reorder->slots[i].len = 0U;
+        }
+    }
+    reorder->queued = 0U;
+    reorder->active = false;
+    reorder->next_seq = 0U;
+    reorder->gap_since_us = 0;
+    reorder->last_request_us = 0;
+    reorder->resend_packets = 0U;
+    reorder->duplicate_packets = 0U;
+    reorder->skipped_packets = 0U;
+    reorder->skip_events = 0U;
+    reorder->jump_events = 0U;
+    reorder->wrap_drops = 0U;
+    reorder->cleared_packets = 0U;
+}
+
+uint32_t airplay_reorder_ahead(const airplay_reorder_t *r)
+{
+    if (r == NULL || !r->active) return 0U;
+    for (uint32_t i = r->slot_count; i > 1U; --i) {
+        const uint32_t off = i - 1U;
+        if (reorder_has(r, (uint16_t)(r->next_seq + off))) return off;
+    }
+    return 0U;
+}
+
+static void reorder_drain_ready(airplay_reorder_t *r, int64_t now_us,
+                                void (*emit)(void *, const uint8_t *, size_t),
+                                void *emit_ctx)
+{
+    bool advanced = false;
+    for (;;) {
+        const uint32_t idx = (uint32_t)r->next_seq % r->slot_count;
+        airplay_reorder_slot_t *slot = &r->slots[idx];
+        if (!slot->valid || slot->seq != r->next_seq) break;
+        const uint16_t len = slot->len;
+        slot->valid = false;
+        slot->len = 0U;
+        if (r->queued > 0U) r->queued -= 1U;
+        r->next_seq = (uint16_t)(r->next_seq + 1U);
+        advanced = true;
+        if (emit != NULL && r->data != NULL) {
+            emit(emit_ctx, r->data + (size_t)idx * r->slot_capacity, len);
+        }
+    }
+    if (r->queued == 0U) {
+        r->gap_since_us = 0;
+        r->last_request_us = 0;
+    } else if (advanced) {
+        r->gap_since_us = now_us;
+        r->last_request_us = 0;
+    }
+}
+
+void airplay_reorder_push(airplay_reorder_t *r, uint16_t seq,
+                          const uint8_t *payload, size_t len, bool resend,
+                          int64_t now_us,
+                          void (*emit)(void *, const uint8_t *, size_t),
+                          void *emit_ctx)
+{
+    if (r == NULL || r->slots == NULL || r->data == NULL || len == 0U ||
+        len > r->slot_capacity) {
+        return;
+    }
+    if (now_us <= 0) now_us = 1;
+    if (resend) r->resend_packets += 1U;
+    if (!r->active) {
+        r->active = true;
+        r->next_seq = seq;
+    }
+    int32_t delta = (int16_t)(seq - r->next_seq);
+    if (delta < 0) {
+        r->duplicate_packets += 1U;
+        return;
+    }
+    if ((uint32_t)delta >= r->slot_count) {
+        /* Sender jumped past our whole window (seek/new track/long outage).
+         * Deliver every contiguous buffered run still inside the window
+         * instead of discarding playable audio, skipping missing prefixes,
+         * then resume at the new packet. */
+        r->jump_events += 1U;
+        for (;;) {
+            uint32_t first = 0U;
+            bool found = false;
+            for (uint32_t i = 0U; i < r->slot_count; ++i) {
+                if (reorder_has(r, (uint16_t)(r->next_seq + i))) {
+                    first = i;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) break;
+            if (first > 0U) {
+                r->next_seq = (uint16_t)(r->next_seq + first);
+                r->skipped_packets += first;
+                r->skip_events += 1U;
+            }
+            reorder_drain_ready(r, now_us, emit, emit_ctx);
+            if (r->queued == 0U) break;
+        }
+        /* Drop any leftover buffered packets that are now behind the jump. */
+        if (r->queued > 0U) {
+            for (uint32_t i = 0U; i < r->slot_count; ++i) {
+                if (r->slots[i].valid) {
+                    r->slots[i].valid = false;
+                    r->queued -= 1U;
+                    r->cleared_packets += 1U;
+                }
+            }
+        }
+        const uint32_t gap = (uint32_t)(int32_t)(int16_t)(seq - r->next_seq);
+        r->next_seq = seq;
+        if (gap > 0U) {
+            r->skipped_packets += gap;
+            r->skip_events += 1U;
+        }
+        r->gap_since_us = 0;
+        r->last_request_us = 0;
+        delta = 0;
+    }
+    if (delta > 0) {
+        const uint32_t idx = (uint32_t)seq % r->slot_count;
+        airplay_reorder_slot_t *slot = &r->slots[idx];
+        if (slot->valid && slot->seq == seq) {
+            r->duplicate_packets += 1U;
+            return;
+        }
+        if (slot->valid) {
+            slot->valid = false;
+            if (r->queued > 0U) r->queued -= 1U;
+            r->wrap_drops += 1U;
+        }
+        memcpy(r->data + (size_t)idx * r->slot_capacity, payload, len);
+        slot->seq = seq;
+        slot->len = (uint16_t)len;
+        slot->valid = true;
+        r->queued += 1U;
+        if (r->gap_since_us == 0 && r->last_request_us == 0) {
+            r->gap_since_us = now_us;
+        }
+        return;
+    }
+    /* delta == 0: in-order packet; deliver it and any contiguous successors. */
+    const uint32_t idx = (uint32_t)seq % r->slot_count;
+    airplay_reorder_slot_t *slot = &r->slots[idx];
+    if (slot->valid) {
+        slot->valid = false;
+        if (r->queued > 0U) r->queued -= 1U;
+    }
+    r->next_seq = (uint16_t)(r->next_seq + 1U);
+    if (emit != NULL) emit(emit_ctx, payload, len);
+    reorder_drain_ready(r, now_us, emit, emit_ctx);
+}
+
+bool airplay_reorder_tick(airplay_reorder_t *r, int64_t now_us,
+                          void (*request_resend)(void *, uint16_t, uint16_t),
+                          void *req_ctx,
+                          void (*emit)(void *, const uint8_t *, size_t),
+                          void *emit_ctx)
+{
+    if (r == NULL || !r->active || r->queued == 0U) return false;
+    if (now_us <= 0) now_us = 1;
+    if (r->gap_since_us == 0) r->gap_since_us = now_us;
+    if ((now_us - r->gap_since_us) >= r->giveup_us) {
+        uint32_t skip = 0U;
+        bool found = false;
+        for (uint32_t i = 0U; i < r->slot_count; ++i) {
+            if (reorder_has(r, (uint16_t)(r->next_seq + i))) {
+                skip = i;
+                found = true;
+                break;
+            }
+        }
+        if (!found || skip == 0U) {
+            r->gap_since_us = 0;
+            r->last_request_us = 0;
+            return false;
+        }
+        r->next_seq = (uint16_t)(r->next_seq + skip);
+        r->skipped_packets += skip;
+        r->skip_events += 1U;
+        r->last_request_us = 0;
+        r->gap_since_us = now_us;
+        reorder_drain_ready(r, now_us, emit, emit_ctx);
+        if (r->queued == 0U) return false;
+    }
+    if ((now_us - r->gap_since_us) < r->wait_us) return false;
+    if (r->last_request_us != 0 &&
+        (now_us - r->last_request_us) < r->retry_us) {
+        return false;
+    }
+    const uint32_t ahead = airplay_reorder_ahead(r);
+    if (ahead == 0U) return false;
+    uint32_t budget = r->request_budget;
+    uint32_t i = 0U;
+    bool requested = false;
+    while (i < ahead && budget > 0U) {
+        const uint16_t s = (uint16_t)(r->next_seq + i);
+        if (reorder_has(r, s)) {
+            ++i;
+            continue;
+        }
+        /* Find a contiguous missing run and request it in 8-packet chunks. */
+        uint32_t run = 0U;
+        while (i + run < ahead && budget > 0U &&
+               !reorder_has(r, (uint16_t)(s + run))) {
+            ++run;
+            --budget;
+        }
+        uint32_t pushed = 0U;
+        while (pushed < run && request_resend != NULL) {
+            const uint32_t n = (run - pushed) > 8U ? 8U : (run - pushed);
+            request_resend(req_ctx, (uint16_t)(s + pushed), (uint16_t)n);
+            pushed += n;
+        }
+        requested = true;
+        i += run;
+    }
+    if (requested) r->last_request_us = now_us;
+    return requested;
+}
+
 bool airplay_timing_parse_reply(const uint8_t *pkt, size_t len,
                                 airplay_timing_reply_t *out)
 {

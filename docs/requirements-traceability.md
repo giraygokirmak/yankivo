@@ -1675,6 +1675,46 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `result=0`, `IDLE`, no I2S channel error. Real iPhone 13 audible output remains the physical
   confirmation.
 
+## 2027-01-01 AirPlay choppy/stuttering playback (fix)
+
+- **Reported problem.** After the 4-byte RTP fix the iPhone 13 (iOS 27) AirPlay stream was
+  audible but "incredibly stuttering/choppy". Local L16 125 pps tests measured 30-45% packet
+  loss for 1.4 KB packets (2-7% at 400 B, 0% at 30 pps); `/api/logs` showed packets arriving in
+  clumps with `rx_max_gap_us=110-317 ms` while in-device processing stayed fast
+  (`proc_max_us=439`, `sel_max_us=12 ms`).
+- **Root causes.**
+  1. The RTSP/UDP task did both `recvfrom()` and blocking `i2s_channel_write()` in one loop, so
+     I2S pacing stalled UDP reception. Fixed by a dedicated TX pacer task (`airplay_tx`, core 1,
+     priority 19) popping decoded 48 kHz 10 ms blocks from a PSRAM jitter ring (`ap_ring_*`,
+     guarded by `s_ring_lock`), priming 600 ms and writing silence on underrun so DMA never
+     stops. `audio_airplay_write_pcm()` now tracks `s_cast_writers` so teardown waits for an
+     in-flight blocking I2S write (plain volatile counters: `__atomic_*` builtins corrupted
+     FreeRTOS lists on this port and crashed Core 0).
+  2. Internal RAM exhaustion: N16R8 has only ~133 KiB internal heap free after boot; a
+     64-buffer Wi-Fi dynamic RX pool (~100 KiB) starved it during playback (`int_largest=20 B`)
+     and dropped large 1.4 KB audio frames. Settled on `DYNAMIC_RX_BUFFER_NUM=24`,
+     `STATIC_RX_BUFFER_NUM=16`, `RX_BA_WIN=12`, `CONFIG_LWIP_UDP_RECVMBOX_SIZE=48` and
+     `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=128` (the 16-slot tcpip mailbox is ~128 ms of RAOP audio).
+     The RTSP/UDP task runs at priority 20 on core 1 (A/B on the same stream lost ~30% more
+     packets when shared with the Wi-Fi task on core 0).
+  3. Real Wi-Fi bursts still lose packets; implemented standard RAOP recovery: a 256-slot
+     reorder buffer (`airplay_reorder_*` in `airplay_proto.c`, host-tested) re-orders late
+     packets, requests missing ranges from the sender's control port with RAOP RESEND
+     (`0x80 0xd5`, up to 8-packet chunks; wait 120 ms, retry 300 ms, give up/skip after
+     1.2 s), accepts resent audio (`0x56` wrapper on the audio port, `0xd6` on the control
+     port), and on a sender jump beyond the window drains playable buffered runs instead of
+     discarding them. Session stats log `resend= resend_req= dup= seq_skips= skipped=
+     wrap_drops= clears= cleared= int_min_free= int_largest= rx_max_gap_us= sel_max_us=
+     proc_max_us=`.
+- **Evidence.** Host suite 14/14 PASS (`-Wall -Wextra -Wpedantic -Werror`), including new
+  reorder/resend/jump tests in `test_airplay_proto.c`. Clean N16R8 build `yankivo.bin`
+  3,061,456 B, SHA-256 `16162296A73CA11AF96F6F1AAC6AFB78F7574344FD8D5FFECD4E2AE540ADCDEA`,
+  app-only flash `0x30000` (NVS preserved). Local 10 s L16 stream with resend server:
+  `frames=441000` (1250 x 352, all packets), `skipped=0`, `clears=0`; 12 s 125 pps run:
+  1500/1500 packets, `frames=528000`, `skipped=0`; encrypted ALAC+AES session: `pcm_blocks=87`,
+  `result=0`; 400 B stream: `packets=500 ignored=0`. Live iPhone confirmation remains the
+  physical/manual test.
+
 ## 2026-12-31 Memory-management refactor (N16R8 internal SRAM + 8 MiB PSRAM)
 
 - **Reported problem.** On the 8 MiB PSRAM N16R8 board the ten-turn run stalled with
