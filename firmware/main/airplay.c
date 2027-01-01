@@ -35,11 +35,19 @@
 #define AP_RTSP_TASK_STACK 16384U
 /* The RTSP/UDP task must wake promptly for every ~8 ms RTP packet even while
  * Wi-Fi/lwIP/AFE/AirPlay-wake work runs on core 0; priority 4 was below the
- * network tasks and let the UDP receive mailbox overflow. It only blocks in
- * select()/recv() and does short work, so run it above tcpip (18) on the
- * application core (core 1): A/B measurements on the same stream lost ~30%
- * more packets when it shared core 0 with the Wi-Fi driver task. */
+ * network tasks and let the UDP receive mailbox overflow. Only an active
+ * AirPlay session needs that real-time priority: keep the idle listener at
+ * the original low priority (4) because it shares core 1 with the TTS/AFE
+ * pacer (priority 19) and at priority 20 its select loop preempted the pacer
+ * even when no AirPlay client was connected (choppy TTS/wake). The task is
+ * promoted to AP_RTSP_TASK_PRIO while a session is active and demoted again
+ * on session stop. A/B measurements on the same stream lost ~30% more
+ * packets when it shared core 0 with the Wi-Fi driver task, so keep core 1. */
 #define AP_RTSP_TASK_PRIO 20
+#define AP_RTSP_TASK_IDLE_PRIO 4
+/* While AirPlay is parked for a voice turn the RTSP task must keep buffering
+ * incoming packets but must not outrank the TTS pacer (19) or wake/AFE. */
+#define AP_RTSP_TASK_PARKED_PRIO 12
 #define AP_RTSP_TASK_CORE 1
 #define AP_MAX_CLIENTS 2
 #define AP_RX_CAPACITY 4096U
@@ -1222,6 +1230,7 @@ static void ap_session_stop(bool reset_state)
     s_audio_failed = false;
     s_encrypted = false;
     s_session_active = false;
+    if (s_task != NULL) vTaskPrioritySet(s_task, AP_RTSP_TASK_IDLE_PRIO);
     s_sample_rate = 0U;
     s_channels = 0U;
     s_remote_ip = 0U;
@@ -1285,7 +1294,10 @@ static void ap_reset_playback(void)
 
 static bool ap_park_now(void)
 {
-    s_parked = true;
+    /* Stop the TX pacer and release the audio session BEFORE publishing
+     * s_parked: airplay_park() waits on that flag and the caller immediately
+     * plays the wake chime / opens capture, which must not race an AirPlay
+     * write still owning the speaker (WAKE-TONE start error=259). */
     ap_stop_tx_task();
     if (s_audio_started) {
         (void)audio_airplay_session_stop();
@@ -1297,6 +1309,7 @@ static bool ap_park_now(void)
     if (!ap_ring_ensure()) {
         ap_log("AIRPLAY: park buffer allocation failed; audio not buffered");
     }
+    s_parked = true;
     if (s_lock != NULL) (void)xSemaphoreTake(s_lock, portMAX_DELAY);
     s_state = AIRPLAY_STATE_PAUSED;
     if (s_lock != NULL) (void)xSemaphoreGive(s_lock);
@@ -1508,6 +1521,7 @@ static void ap_handle_announce(ap_client_t *c, int cidx, const char *head,
     s_clients[cidx].owns_session = true;
     s_active_client = &s_clients[cidx];
     s_session_active = true;
+    if (s_task != NULL) vTaskPrioritySet(s_task, AP_RTSP_TASK_PRIO);
     s_sample_rate = sdp.sample_rate;
     s_channels = sdp.channels;
     s_encrypted = sdp.encrypted;
@@ -1883,6 +1897,15 @@ static void ap_task(void *argument)
 
     while (s_running) {
         ap_handle_pending();
+        /* Idle listener stays at the original low priority; only an active
+         * AirPlay session promotes it above the network/TTS tasks. */
+        const UBaseType_t want_prio = !s_session_active
+            ? (UBaseType_t)AP_RTSP_TASK_IDLE_PRIO
+            : (s_parked ? (UBaseType_t)AP_RTSP_TASK_PARKED_PRIO
+                        : (UBaseType_t)AP_RTSP_TASK_PRIO);
+        if (uxTaskPriorityGet(NULL) != want_prio) {
+            vTaskPrioritySet(NULL, want_prio);
+        }
         fd_set rfds;
         FD_ZERO(&rfds);
         int max_fd = -1;
@@ -1898,7 +1921,10 @@ static void ap_task(void *argument)
         if (s_timing_fd >= 0) { FD_SET(s_timing_fd, &rfds); if (s_timing_fd > max_fd) max_fd = s_timing_fd; }
         struct timeval tv;
         tv.tv_sec = 0;
-        tv.tv_usec = AP_SELECT_TIMEOUT_MS * 1000;
+        /* Wake 100 times/s only while an AirPlay session needs the reorder
+         * timer; idle the task sleeps 10x/s so it does not preempt the
+         * core-1 AFE/TTS work during normal voice operation. */
+        tv.tv_usec = (s_session_active && !s_parked ? AP_SELECT_TIMEOUT_MS : 100) * 1000;
         const int64_t sel_start = esp_timer_get_time();
         const int ready = select(max_fd + 1, &rfds, NULL, NULL, &tv);
         const int64_t sel_done = esp_timer_get_time();

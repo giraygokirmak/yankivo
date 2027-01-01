@@ -1675,6 +1675,46 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `result=0`, `IDLE`, no I2S channel error. Real iPhone 13 audible output remains the physical
   confirmation.
 
+## 2027-01-01 AirPlay fixes broke the normal voice path (fix)
+
+- **Reported problem.** After the choppy-AirPlay changes the primary voice feature regressed:
+  wake word was often missed, detected turns reached the LLM late, and TTS output was heavily
+  choppy/unintelligible. The user asked for a 10-turn end-to-end test checking word-for-word
+  transcript match plus an AirPlay correctness test.
+- **Root causes.**
+  1. `ap_task` (AirPlay RTSP/UDP) was left at priority 20 on core 1, the same core as the TTS
+     pacer (`PIPELINE_TTS_TASK_PRIO=19`), the AirPlay TX pacer (19) and the wake/AFE worker (6).
+     Even with no AirPlay client connected its 10 ms select loop (100 wakeups/s) preempted the
+     TTS pacer and AFE work, producing choppy TTS and late wake/LLM handling.
+  2. Wi-Fi RX buffers had been raised to 16 static / 64 dynamic during AirPlay tuning. Only
+     ~133 KiB internal RAM is free after boot on N16R8, so internal largest free block fell
+     from ~55 KiB to 20-31 KiB and one 10-turn run dropped a word in a turn; normal STT/TTS
+     headroom was reduced.
+  3. `ap_park_now()` published `s_parked=true` before releasing the audio session; with the
+     new `s_cast_writers` wait, the wake chime started by the portal could race an AirPlay write
+     still owning the speaker (`WAKE-TONE: start error=259`), skipping the chime/answer.
+- **Fix.** `ap_task` runs at the original priority 4 with a 100 ms select sleep while idle;
+  `ANNOUNCE` promotes it to 20, a parked session runs at 12 (below the TTS pacer 19), and
+  `ap_session_stop()` demotes it back. Wi-Fi RX buffers restored to 6 static / 32 dynamic
+  (`RX_BA_WIN=12`, `UDP_RECVMBOX=48`, `TCPIP_RECVMBOX=128`). `ap_park_now()` stops the TX pacer
+  and calls `audio_airplay_session_stop()` before setting `s_parked`.
+- **Evidence (clean N16R8 build 3,061,648 B, SHA-256
+  `AC4BD1618B3EF05647C2A4A5775D14989C779C5042B4C6ADDD9CF1AC550A35E7`, app-only flash
+  `0x30000`, NVS preserved; host suite 14/14 PASS).** Device boot: `internal_free=135715`,
+  `internal_largest=31744`, AirPlay `IDLE`, `error_code ""`. Wake smoke PASS (first attempt,
+  detected ~0.9 s into the wake WAV, tone/STT/pipeline/follow-up silent close/re-arm all true).
+  10-turn acoustic content test PASS 10/10 (`content-ten-turn-1798817190852088800`): every STT
+  transcript matched the spoken prompt word-for-word, answers non-empty with keywords, TTS
+  `result=0`, `dma_active=0`, early SSE reuse, final 6000 ms silent window closed locally. Audible
+  output check (`heard_check.py`, device `/api/tts-test/play-request` -> laptop mic -> device
+  `/api/stt-test/request`) heard 4/4 answers correctly ("Ankara.", "24 saat." (spoken "Yirmi dört
+  saat."), "Jüpiter.", "Kış mevsiminde hava genelde soğuk olur."). AirPlay: 10 s L16 stream
+  `packets=1253 ignored=0 frames=441000`, `skipped=0`, `CAST-PLAY result=0 dma_active=0`; 12 s
+  125 pps with resend server 1500/1500 packets `frames=528000`; encrypted ALAC+AES `frames=44100
+  pcm_blocks=80`; 400 B stream 500/500. AirPlay wake park/resume acoustic test PASS: wake
+  detected during AirPlay -> parked -> wake chime `result=0` -> STT/LLM/TTS `PIPE: done
+  llm=200 tts=200`.
+
 ## 2027-01-01 AirPlay choppy/stuttering playback (fix)
 
 - **Reported problem.** After the 4-byte RTP fix the iPhone 13 (iOS 27) AirPlay stream was

@@ -17,14 +17,14 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n
 # WAV stream: with the 16-buffer defaults the single httpd task's send() could
 # block for the full 30 s SO_SNDTIMEO during a stream (TTS-SEND: waited
 # 30530 ms) and then reach the 90 s retry deadline, stalling all portal HTTP.
-# RAOP streams ~125 UDP packets/s in bursts and keeps the Wi-Fi RX buffer
-# until recvfrom() consumes the packet. Only ~133 KiB internal RAM is free
-# after boot (AFE/WakeNet reserve the rest), so a 64-buffer dynamic pool
-# (~100 KiB) starved the internal heap during the stream (int_largest=20 B)
-# and dropped ~30% of large 1.4 KB audio packets. 16 static + 24 dynamic
-# buffers give ~320 ms of headroom while keeping internal heap available.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
+# Keep the original 6 static + 32 dynamic Wi-Fi RX buffers for the normal
+# voice path (STT/TTS/wake): only ~133 KiB internal RAM is free after boot
+# (AFE/WakeNet reserve the rest), so 16 static buffers (~26 KiB) or a
+# 64-buffer dynamic pool (~100 KiB) starved the internal heap during
+# playback and shrank the STT/TTS headroom. The RAOP reorder/resend buffer
+# recovers the remaining AirPlay Wi-Fi bursts without extra Wi-Fi buffers.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=32
 CONFIG_ESP_WIFI_TX_BA_WIN=12
 CONFIG_ESP_WIFI_RX_BA_WIN=12

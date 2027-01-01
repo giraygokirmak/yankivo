@@ -106,12 +106,22 @@ files or Git history.
   host-tested in `test_airplay_proto.c`.
 - Wi-Fi/lwIP buffering: `CONFIG_LWIP_UDP_RECVMBOX_SIZE=48` and
   `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=128` (the 16-slot default tcpip mailbox is only ~128 ms of
-  RAOP audio), `STATIC_RX_BUFFER_NUM=16`, `DYNAMIC_RX_BUFFER_NUM=24` and `RX_BA_WIN=12` on the
-  S3. A 64-buffer dynamic RX pool (~100 KiB internal) starved the ~133 KiB free internal heap
-  during playback (`int_largest=20 B`) and dropped ~30% of large 1.4 KB audio packets. The
-  session end log includes `ring_underruns`, `resend`, `resend_req`, `dup`, `seq_skips`,
-  `skipped`, `wrap_drops`, `clears`, `cleared`, `int_min_free`, `int_largest`,
-  `rx_max_gap_us`, `sel_max_us` and `proc_max_us`.
+  RAOP audio). The Wi-Fi RX buffers stay at the original `STATIC_RX_BUFFER_NUM=6`,
+  `DYNAMIC_RX_BUFFER_NUM=32` (plus `RX_BA_WIN=12` on the S3): only ~133 KiB internal RAM is
+  free after boot (AFE/WakeNet reserve the rest), and 16 static (~26 KiB) or 64 dynamic
+  (~100 KiB) RX buffers starved the internal heap during playback and shrank the STT/TTS/wake
+  headroom (internal largest block 55 KB -> 20-31 KB; a 10-turn run dropped a word in one
+  turn). The RAOP reorder/resend buffer recovers the remaining AirPlay Wi-Fi bursts without
+  extra Wi-Fi buffers. The session end log includes `ring_underruns`, `resend`, `resend_req`,
+  `dup`, `seq_skips`, `skipped`, `wrap_drops`, `clears`, `cleared`, `int_min_free`,
+  `int_largest`, `rx_max_gap_us`, `sel_max_us` and `proc_max_us`.
+- Priority isolation for the normal voice path: the AirPlay RTSP/UDP task shares core 1 with
+  the TTS/AFE pacer (priority 19) and the AirPlay-TX pacer (19). It must not sit at priority 20
+  while idle: the original low priority 4 (and a 100 ms select sleep) applies whenever no
+  AirPlay session is active; an ANNOUNCE promotes it to 20 and a parked session (voice turn
+  while AirPlay is paused) runs at 12, below the TTS pacer. `ap_park_now()` stops the TX pacer
+  and releases the audio session before setting `s_parked`, so the wake chime/capture started
+  by `airplay_park()` never races an in-flight AirPlay write (`WAKE-TONE start error=259`).
 - Same interaction rules as the removed Chromecast receiver: an ANNOUNCE preempts/cancels an
   active turn/STT/LLM/TTS/manual TTS; while AirPlay is playing or connecting, the normal wake
   listener stays off and the AirPlay-time AFE wake listener uses the AirPlay audio as its AEC
