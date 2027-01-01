@@ -1708,12 +1708,13 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
      proc_max_us=`.
 - **Evidence.** Host suite 14/14 PASS (`-Wall -Wextra -Wpedantic -Werror`), including new
   reorder/resend/jump tests in `test_airplay_proto.c`. Clean N16R8 build `yankivo.bin`
-  3,061,456 B, SHA-256 `16162296A73CA11AF96F6F1AAC6AFB78F7574344FD8D5FFECD4E2AE540ADCDEA`,
+  3,061,520 B, SHA-256 `4EAA48C7BF10559F5AE7AB65AB84701900AAB16D458683044A27553452E859F7`,
   app-only flash `0x30000` (NVS preserved). Local 10 s L16 stream with resend server:
   `frames=441000` (1250 x 352, all packets), `skipped=0`, `clears=0`; 12 s 125 pps run:
-  1500/1500 packets, `frames=528000`, `skipped=0`; encrypted ALAC+AES session: `pcm_blocks=87`,
-  `result=0`; 400 B stream: `packets=500 ignored=0`. Live iPhone confirmation remains the
-  physical/manual test.
+  1500/1500 packets, `frames=528000`, `skipped=0`; encrypted ALAC+AES session: `pcm_blocks=83`,
+  `frames=36256`, `result=0`; 400 B stream: `packets=500 ignored=0`. Device boot
+  diagnostics: `internal_free=118551 internal_largest=31744`, AirPlay `IDLE`, `error_code ""`.
+  Live iPhone confirmation remains the physical/manual test.
 
 ## 2026-12-31 Memory-management refactor (N16R8 internal SRAM + 8 MiB PSRAM)
 
