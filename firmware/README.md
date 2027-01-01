@@ -115,13 +115,25 @@ files or Git history.
   host-tested in `test_airplay_proto.c`.
 - Wi-Fi/lwIP buffering: `CONFIG_LWIP_UDP_RECVMBOX_SIZE=48` and
   `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=128` (the 16-slot default tcpip mailbox is only ~128 ms of
-  RAOP audio). The Wi-Fi RX buffers stay at the original `STATIC_RX_BUFFER_NUM=6`,
-  `DYNAMIC_RX_BUFFER_NUM=32` (plus `RX_BA_WIN=12` on the S3): only ~133 KiB internal RAM is
-  free after boot (AFE/WakeNet reserve the rest), and 16 static (~26 KiB) or 64 dynamic
-  (~100 KiB) RX buffers starved the internal heap during playback and shrank the STT/TTS/wake
-  headroom (internal largest block 55 KB -> 20-31 KB; a 10-turn run dropped a word in one
-  turn). The RAOP reorder/resend buffer recovers the remaining AirPlay Wi-Fi bursts without
-  extra Wi-Fi buffers. The session end log includes `ring_underruns`, `resend`, `resend_req`,
+  RAOP audio). The S3 uses `STATIC_RX_BUFFER_NUM=10` and `DYNAMIC_RX_BUFFER_NUM=48` (plus
+  `RX_BA_WIN=12`): only ~133 KiB internal RAM is free after boot (AFE/WakeNet reserve the
+  rest), and 16 static (~26 KiB) or 64 dynamic (~100 KiB) RX buffers starved the internal
+  heap during playback (largest block 55 KB -> 20-31 KB; a 10-turn run dropped a word in one
+  turn). The RAOP reorder/resend buffer recovers the remaining AirPlay Wi-Fi bursts; the
+  TCP fixes below cover large downloads (`/api/tts-test/request`).
+- TCP receive path for large provider downloads (S3, `sdkconfig.defaults.esp32s3`):
+  `CONFIG_LWIP_TCP_RECVMBOX_SIZE=32` (was 16; the 32 KiB window is ~27 MSS of 1200 B, and
+  `recv_tcp()` returns `ERR_MEM` / stalls the window when the per-socket mailbox is smaller
+  than the window), `CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12` (was 4) and
+  `CONFIG_LWIP_TCP_SACK_OUT=y` (was off) so out-of-order segments inside the receive window
+  are retained and a single lost Wi-Fi frame is repaired by retransmitting only the hole.
+  Before these, one loss cascaded into lwIP RTO backoff: a 35 s TTS answer
+  (`TTS-RX: bytes_in=2257993 read_ms=263188 read_max_ms=26875 stalls=46 stall_ms=248512
+  total_ms=268468`) took 271 s with 13-27 s gaps; after the change the same answer logs
+  `read_ms=1024 read_max_ms=2 stalls=0 total_ms=6104` and the client receives 1,692,204 B in
+  6.18 s. `TTS-RX` (`mode=panel|pipeline bytes_in reads read_ms read_max_ms stalls stall_ms
+  open_ms headers_ms first_ms total_ms status err`) measures only provider read time, never
+  playback back-pressure. The session end log includes `ring_underruns`, `resend`, `resend_req`,
   `dup`, `seq_skips`, `skipped`, `wrap_drops`, `clears`, `cleared`, `int_min_free`,
   `int_largest`, `rx_max_gap_us`, `sel_max_us` and `proc_max_us`.
 - Priority isolation for the normal voice path: the AirPlay RTSP/UDP task shares core 1 with

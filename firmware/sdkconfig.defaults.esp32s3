@@ -17,16 +17,32 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n
 # WAV stream: with the 16-buffer defaults the single httpd task's send() could
 # block for the full 30 s SO_SNDTIMEO during a stream (TTS-SEND: waited
 # 30530 ms) and then reach the 90 s retry deadline, stalling all portal HTTP.
-# Keep the original 6 static + 32 dynamic Wi-Fi RX buffers for the normal
-# voice path (STT/TTS/wake): only ~133 KiB internal RAM is free after boot
-# (AFE/WakeNet reserve the rest), so 16 static buffers (~26 KiB) or a
-# 64-buffer dynamic pool (~100 KiB) starved the internal heap during
-# playback and shrank the STT/TTS headroom. The RAOP reorder/resend buffer
-# recovers the remaining AirPlay Wi-Fi bursts without extra Wi-Fi buffers.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+# The normal voice path needs internal heap headroom: only ~133 KiB internal
+# RAM is free after boot (AFE/WakeNet reserve the rest). The earlier 16 static
+# + 64 dynamic pool (~126 KiB) starved it during playback (largest internal
+# block 55 KB -> 20-31 KB). With the lwIP TCP receive mailbox/OOSEQ/SACK fix
+# below, a moderate RX pool (10 static ~16 KiB + 48 dynamic) stays within the
+# boot headroom (internal_free ~123 KB, largest ~31 KB idle; ~144 KB free,
+# largest ~49 KB right after boot before wake/TLS) while giving the AMPDU RX
+# window enough buffers; the RAOP reorder/resend buffer still covers AirPlay
+# bursts.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=48
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=32
 CONFIG_ESP_WIFI_TX_BA_WIN=12
 CONFIG_ESP_WIFI_RX_BA_WIN=12
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
 CONFIG_LWIP_TCP_WND_DEFAULT=32768
+# Large TCP downloads (TTS SSE ~2.2 MB in <2 s from the LAN provider) arrive
+# as an AMPDU burst of up to RX_BA_WIN segments per aggregate. A 32 KiB
+# receive window is ~27 MSS of 1200 B, so: (1) the per-socket TCP receive
+# mailbox must hold a full window (27 + 2) or recv_tcp() returns ERR_MEM and
+# refused data stalls the window; (2) lwIP must be able to retain the whole
+# out-of-order window (12 pbufs) and send SACKs so one lost Wi-Fi frame is
+# repaired by retransmitting only the hole, not the whole window. With only
+# 4 OOSEQ pbufs and no SACK every loss cascaded into a 13-27 s TCP RTO
+# backoff (TTS-RX stalls=46, stall_ms=248 s over one 35 s answer).
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCP_QUEUE_OOSEQ=y
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
+CONFIG_LWIP_TCP_SACK_OUT=y

@@ -1675,6 +1675,38 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `result=0`, `IDLE`, no I2S channel error. Real iPhone 13 audible output remains the physical
   confirmation.
 
+## 2027-01-01 TTS choppy output on the new AP: lwIP TCP receive fix (fix)
+
+- **Problem.** After the preceding telemetry, the long TTS answer from the local provider
+  (35 s audio, 2.26 MB SSE) still reached the device with 13-27 s stalls
+  (`TTS-RX read_ms=263188 read_max_ms=26875 stalls=46 stall_ms=248512 total_ms=268468`; client
+  271 s vs 1.71 s from the laptop). The user asked to fix this state without an old-AP A/B.
+- **Cause.** The lwIP TCP receive path could not sustain an AMPDU burst of a 32 KiB window
+  (`TCP_WND=32768`, `TCP_MSS=1200` = ~27 segments): the per-socket TCP receive mailbox was 16
+  slots (`recv_tcp()` returns `ERR_MEM` and stalls refused data when it is full), the
+  out-of-order queue held only 4 pbufs and SACK was off, so after one lost Wi-Fi frame the
+  following in-window segments were dropped and lwIP fell into RTO backoff.
+- **Fix (S3 target, `sdkconfig.defaults.esp32s3`).** `CONFIG_LWIP_TCP_RECVMBOX_SIZE=32`,
+  `CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12`, `CONFIG_LWIP_TCP_SACK_OUT=y`; moderate Wi-Fi RX pool
+  `STATIC_RX_BUFFER_NUM=10`, `DYNAMIC_RX_BUFFER_NUM=48` (was 6/32; the earlier 16/64 pool
+  starved internal RAM and is not used). `TX_BA_WIN/RX_BA_WIN=12`, `TCP_WND/SND=32768`,
+  `TCP_MSS=1200`, `RTO_TIME=500`, UDP/TCPIP mailboxes unchanged.
+- **Evidence (clean N16R8 build 3,066,144 B, SHA-256
+  `F541235900B4B71E04C3074A8070F1E1134B6BD1DB6196A418B14EDAAF978E68`, OTA to `ota_0`
+  `{"saved":true,"slot":"ota_0","bytes":3066144,"restart":true}`, `ota_state valid`).**
+  Same long answer via `/api/tts-test/request`: client 1,692,204 B in **6.18 s** (was 271.32 s),
+  largest gap 0.02 s; `TTS-RX: mode=panel bytes_in=2257993 reads=1103 read_ms=1024
+  read_max_ms=2 stalls=0 stall_ms=0 open_ms=5 headers_ms=4 first_ms=314 total_ms=6104
+  status=200` (was read_ms=263188, stalls=46). Playback path `/api/tts-test/play-request`:
+  35.75 s for 35.25 s audio, `TTS-PLAY: ms=35243 dma_ovf=0 dma_active=0 result=0 dma_blocks=3525
+  pcm_blocks=3522`, `PIPE: play-feed prime_ms=34 feed_wait_ms=0 feed_wait_n=0
+  feed_block_ms=0 feed_block_n=0`. AirPlay regression: 10 s L16 `packets=1253 frames=441000
+  skipped=0 CAST-PLAY result=0`; 12 s 125 pps `1500/1500 packets frames=528000`; encrypted
+  ALAC+AES `frames=44100 pcm_blocks=101 CAST-PLAY result=0`. Boot/idle memory: internal_free
+  144983/123039, internal_largest 49152/31744, psram_free 8207608/7411072; Wi-Fi link
+  `bssid=70:b3:17:ec:ac:e1 channel=1 phy=ht20 rssi=-40 connects=1 disconnects=0
+  beacon_timeouts=0`.
+
 ## 2027-01-01 TTS choppy output on the new AP: diagnosis telemetry (fix)
 
 - **Reported problem.** With the device connected to a different AP than before (no serial
