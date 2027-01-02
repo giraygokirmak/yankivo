@@ -43,6 +43,10 @@ not a successful test.
 - `test_llm_test_followup_extra.c`: narrow old `followup_ms` stored/backup migration
   (accepted 0..15000 once, wrong-type/duplicate/out-of-range rejected with rollback),
   new-POST rejection, credential/extra/end-silence retention, and serialized-output omission.
+- `test_status_led_pattern.c`: pure status-LED state/colour selection. Covers the 2027-01-02
+  vocabulary: idle is always off (no Wi-Fi ready blue), listening is solid green, active turn
+  processing is the rainbow pulse independent of `ykv_thinking_active()`, and error red has
+  highest priority.
 - `test_config_store_esp.c`: explicitly mocked NVS sequencing, corruption
   rejection, I/O failure rollback, and opening/clearing, using the shared
   `nvs_mock.c` partition-aware mock. This does not prove physical power-cut

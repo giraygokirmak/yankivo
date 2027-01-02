@@ -9,9 +9,8 @@ status_led_mode_t status_led_select(const status_led_inputs_t *inputs)
 {
     if (inputs == NULL) return STATUS_LED_MODE_OFF;
     if (inputs->error) return STATUS_LED_MODE_RED;
-    if (inputs->heartbeat) return STATUS_LED_MODE_RAINBOW;
-    if (inputs->wake) return STATUS_LED_MODE_GREEN;
-    if (inputs->wifi_ready) return STATUS_LED_MODE_BLUE;
+    if (inputs->processing) return STATUS_LED_MODE_RAINBOW;
+    if (inputs->listening) return STATUS_LED_MODE_GREEN;
     return STATUS_LED_MODE_OFF;
 }
 
@@ -63,10 +62,6 @@ status_led_rgb_t status_led_render(const status_led_inputs_t *inputs,
         const status_led_rgb_t rgb = {0U, 255U, 0U};
         return rgb;
     }
-    case STATUS_LED_MODE_BLUE: {
-        const status_led_rgb_t rgb = {0U, 0U, 255U};
-        return rgb;
-    }
     case STATUS_LED_MODE_RAINBOW:
         return rainbow(now_ms);
     case STATUS_LED_MODE_OFF:
@@ -79,9 +74,8 @@ const char *status_led_mode_name(status_led_mode_t mode)
 {
     switch (mode) {
     case STATUS_LED_MODE_RED: return "error/red";
-    case STATUS_LED_MODE_GREEN: return "wake/green";
-    case STATUS_LED_MODE_RAINBOW: return "heartbeat/rainbow";
-    case STATUS_LED_MODE_BLUE: return "ready/blue";
+    case STATUS_LED_MODE_GREEN: return "listening/green";
+    case STATUS_LED_MODE_RAINBOW: return "processing/rainbow";
     case STATUS_LED_MODE_OFF:
     default: return "off";
     }

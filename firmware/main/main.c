@@ -183,8 +183,10 @@ void app_main(void)
         status_led_set_fatal_error(true);
         (void)board_set_amplifier(false);
     }
-    status_led_set_ready(result == ESP_OK && portal_result == ESP_OK &&
-                         audio_result == ESP_OK);
+    /* Idle has no LED indication; wake/capture and processing transitions are
+     * driven by the portal/turn workers from the accepted turn boundaries. */
+    status_led_set_listening(false);
+    status_led_set_processing(false);
     /* Rollback confirmation: an OTA image boots in PENDING_VERIFY. Only mark
      * it valid after portal, turn/wake initialization and audio completed and
      * the embedded WakeNet model validated. A fatal startup failure on a
@@ -275,7 +277,6 @@ void app_main(void)
                  * the main task's internal stack. */
                 if (wake_take_detected()) {
                     wake_set_enabled(false);
-                    status_led_notify_wake_detected();
                     if (!portal_wake_record_start()) {
                         uart_bridge_logf("WakeNet recording start refused; heap free=%lu largest=%lu",
                                          (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),

@@ -8,9 +8,8 @@
  * so the priority rules and animation are host-testable. */
 typedef struct {
     bool error;      /* any error indication: solid red, highest priority */
-    bool wake;       /* wake word recently detected: solid green */
-    bool heartbeat;  /* thinking/heartbeat prompt is playing: rainbow pulse */
-    bool wifi_ready; /* STA connected and time-synchronised: solid blue */
+    bool processing; /* active turn STT/LLM/TTS/playback: rainbow pulse */
+    bool listening;  /* capturing user speech for STT: solid green */
 } status_led_inputs_t;
 
 typedef struct {
@@ -21,7 +20,6 @@ typedef struct {
 
 typedef enum {
     STATUS_LED_MODE_OFF = 0,
-    STATUS_LED_MODE_BLUE,
     STATUS_LED_MODE_GREEN,
     STATUS_LED_MODE_RED,
     STATUS_LED_MODE_RAINBOW,

@@ -113,9 +113,10 @@ configuration and backup/restore. Continuous listening is suspended during playb
 
 Onboard status indication uses the ESP32-S3-DevKitC-1 addressable RGB LED (WS2812-compatible via
 RMT on GPIO38 v1.1 and GPIO48 first revision, both driven): solid red latched for errors, solid
-green for 5 s after accepted wake detection, rainbow pulse while the heartbeat thinking prompt
-plays, and solid blue when the device is ready with connected Wi-Fi
-(see `firmware/README.md`).
+green while user speech is captured for STT (wake/initial listening after the acceptance cue and
+the post-playback follow-up listening window), rainbow pulse while the accepted turn is processed
+through STT/LLM/thinking/TTS playback until the follow-up listening window or a silent turn close,
+and off while idle (Wi-Fi readiness is not shown on the LED; see `firmware/README.md`).
 
 Every request, timeout, cancellation and recovery operation preserves bounded storage and amplifier
 safety. MAX98357A enable is requested low during boot, faults, reconfiguration and unpowered reset.

@@ -2178,6 +2178,8 @@ static void portal_airplay_abort_turn(void)
             s_handoff_cancel = true;
         }
     }
+    status_led_set_listening(false);
+    status_led_set_processing(false);
     (void)xSemaphoreGive(s_record_lock);
 }
 
@@ -2576,6 +2578,12 @@ static void stt_record_net(void *argument)
                 if (!s_turn_abort) status_led_report_error();
             }
         }
+        /* A locally closed turn (silence/no-speech, user Stop or a collapsed
+         * follow-up) ends the listening/processing LED indication here. */
+        if (local_close) {
+            status_led_set_listening(false);
+            status_led_set_processing(false);
+        }
         (void)xSemaphoreGive(s_record_lock);
     }
     /* Initial recording may upload early, but teardown still waits for the
@@ -2635,7 +2643,16 @@ static void stt_record_net(void *argument)
                      s_status_readers, s_handoff_cancel ? 1U : 0U);
     if (!handed_off && !awaiting_status_handoff) {
         stt_record_end_locked(local_close);
-        if (local_close) uart_bridge_logf("FOLLOWUP: closed without speech");
+        status_led_set_listening(false);
+        status_led_set_processing(false);
+        if (local_close) {
+            uart_bridge_logf("FOLLOWUP: closed without speech");
+        }
+    } else if (handed_off) {
+        /* A successful playback that hands off to the follow-up window ends
+         * the processing pulse and shows solid green while waiting for the
+         * user's next speech (or until the silent window closes). */
+        status_led_set_listening(true);
     }
     s_handoff_cancel = false;
     (void)xSemaphoreGive(s_record_lock);
@@ -2690,6 +2707,7 @@ static void stt_record_worker(void *argument)
         if (tone != ESP_OK) {
             uart_bridge_logf("WAKE-TONE: answer failed result=%d", (int)tone);
         }
+        status_led_set_listening(true);
     }
     /* Start at the heap-aware target and step down if the ring leaves too
      * little contiguous heap for the 12 KiB upload task stack or its sync
@@ -2824,6 +2842,7 @@ static void stt_record_worker(void *argument)
         s_record.no_speech = true;
         s_record.state = STT_RECORD_CLOSING;
         ctx->ended = STT_RECORD_END_NO_SPEECH;
+        status_led_set_listening(false);
     } else if (error != NULL) {
         /* A failed capture must never be downgraded to a silent timeout. */
         ctx->capture_failed = true;
@@ -2833,6 +2852,10 @@ static void stt_record_worker(void *argument)
         status_led_report_error();
     } else if (!ctx->abort) {
         s_record.state = STT_RECORD_TRANSCRIBING;
+        /* Speech capture ended and the STT/LLM/TTS chain owns the turn:
+         * rainbow pulse starts here and continues through TTS playback end
+         * until the follow-up listening window or a silent turn close. */
+        status_led_set_processing(true);
     }
     (void)xSemaphoreGive(s_record_lock);
     /* The capture has released the I2S device. While the upload is sent to
@@ -2975,6 +2998,9 @@ static stt_start_result_t stt_record_start_locked(stt_start_mode_t mode)
     s_record.dropped = 0U;
     s_record.speech = false;
     s_record.followup = followup;
+    /* Wait for the wake chime before showing the listening indication: the
+     * wake tone task owns the speaker until its playback teardown. */
+    status_led_set_listening(!ctx->from_wake);
     s_record.max_ms = 0U;
     s_record.budget_wav_bytes = 0U;
     s_record.no_speech = false;
@@ -3017,6 +3043,12 @@ static stt_start_result_t stt_record_start_common(stt_start_mode_t mode)
     const stt_start_result_t result = stt_record_start_locked(mode);
     if (mode == STT_START_FOLLOWUP && result != STT_START_OK) {
         stt_record_end_locked(false);
+        status_led_set_listening(false);
+        status_led_set_processing(false);
+    }
+    if (result == STT_START_OK && mode == STT_START_WAKE) {
+        /* An accepted wake clears a transient error latch as before. */
+        status_led_clear_error_events();
     }
     (void)xSemaphoreGive(s_record_lock);
     s_stt_starting = false;
@@ -3033,6 +3065,8 @@ static bool stt_record_try_followup_locked(void)
          * completion. Drop the reservation and chain-busy ownership, while
          * preserving the last completed transcript and answer for the UI. */
         stt_record_end_locked(false);
+        status_led_set_listening(false);
+        status_led_set_processing(false);
         s_handoff_cancel = false;
         return false;
     }
@@ -3043,11 +3077,15 @@ static bool stt_record_try_followup_locked(void)
     if (s_status_readers != 0U) return false;
     if (!wifi_mgmt_sta_connected()) {
         stt_record_end_locked(false);
+        status_led_set_listening(false);
+        status_led_set_processing(false);
         return false;
     }
     const stt_start_result_t result = stt_record_start_locked(STT_START_FOLLOWUP);
     if (result != STT_START_OK) {
         stt_record_end_locked(false);
+        status_led_set_listening(false);
+        status_led_set_processing(false);
         uart_bridge_logf("FOLLOWUP: start declined result=%d", (int)result);
         return false;
     }
@@ -3144,7 +3182,6 @@ bool portal_airplay_wake_poll(void)
      * the AirPlay task must yield the audio session before the STT worker can
      * play the chime and open the microphone AFE. */
     wake_airplay_stop();
-    status_led_notify_wake_detected();
     uart_bridge_logf("AIRPLAY-WAKE Alexa detected; parking session for command");
     airplay_park();
     s_airplay_pause_next = true;

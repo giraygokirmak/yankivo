@@ -1,10 +1,8 @@
 #include "status_led.h"
 #include "status_led_pattern.h"
 
-#include "audio_thinking.h"
 #include "board.h"
 #include "uart_bridge.h"
-#include "wifi_mgmt.h"
 
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
@@ -15,7 +13,6 @@
 #include <stdint.h>
 
 #define STATUS_LED_RMT_RESOLUTION_HZ 10000000U /* 0.1 us per tick */
-#define STATUS_LED_WAKE_HOLD_MS 5000
 #define STATUS_LED_TASK_PERIOD_MS 20U
 #define STATUS_LED_TASK_STACK 3072U
 
@@ -34,10 +31,10 @@ static const gpio_num_t s_led_pins[STATUS_LED_PIN_COUNT] = {
 static rmt_channel_handle_t s_channels[STATUS_LED_PIN_COUNT];
 static rmt_encoder_handle_t s_encoders[STATUS_LED_PIN_COUNT];
 static size_t s_channel_count;
-static volatile bool s_ready;
 static volatile bool s_fatal_error;
 static volatile bool s_error_latched;
-static volatile int64_t s_wake_until_us;
+static volatile bool s_listening;
+static volatile bool s_processing;
 static volatile bool s_redrawn;
 static status_led_rgb_t s_last_rgb;
 static status_led_mode_t s_last_mode;
@@ -140,12 +137,10 @@ static void status_led_task(void *argument)
     (void)argument;
     for (;;) {
         const int64_t now_us = esp_timer_get_time();
-        const bool connected = wifi_mgmt_sta_connected() && s_ready;
         const status_led_inputs_t inputs = {
             .error = status_led_error_active(),
-            .wake = now_us < s_wake_until_us,
-            .heartbeat = ykv_thinking_active(),
-            .wifi_ready = connected,
+            .processing = s_processing,
+            .listening = s_listening,
         };
         const uint32_t now_ms = (uint32_t)(now_us / 1000);
         const status_led_rgb_t rgb = status_led_render(&inputs, now_ms);
@@ -185,30 +180,38 @@ esp_err_t status_led_init(void)
     return ESP_OK;
 }
 
-void status_led_set_ready(bool ready)
+void status_led_set_listening(bool listening)
 {
-    s_ready = ready;
-    s_redrawn = false;
+    s_listening = listening;
+    if (listening) s_processing = false;
+    s_redrawn = true;
 }
 
-void status_led_notify_wake_detected(void)
+void status_led_set_processing(bool processing)
 {
-    if (!s_fatal_error) s_error_latched = false;
-    s_wake_until_us = esp_timer_get_time() +
-                      (int64_t)STATUS_LED_WAKE_HOLD_MS * 1000;
-    s_redrawn = false;
+    s_processing = processing;
+    if (processing) s_listening = false;
+    s_redrawn = true;
 }
 
 void status_led_report_error(void)
 {
+    /* An error terminates the active turn indication; red is selected by
+     * priority and clearing the latch later returns to idle/off. */
     s_error_latched = true;
-    s_redrawn = false;
+    s_listening = false;
+    s_processing = false;
+    s_redrawn = true;
 }
 
 void status_led_set_fatal_error(bool active)
 {
     s_fatal_error = active;
-    s_redrawn = false;
+    if (active) {
+        s_listening = false;
+        s_processing = false;
+    }
+    s_redrawn = true;
 }
 
 void status_led_clear_error_events(void)

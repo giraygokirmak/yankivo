@@ -6,49 +6,43 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-static status_led_inputs_t inputs(bool error, bool wake, bool heartbeat,
-                                  bool wifi_ready)
+static status_led_inputs_t inputs(bool error, bool processing, bool listening)
 {
     status_led_inputs_t value;
     memset(&value, 0, sizeof(value));
     value.error = error;
-    value.wake = wake;
-    value.heartbeat = heartbeat;
-    value.wifi_ready = wifi_ready;
+    value.processing = processing;
+    value.listening = listening;
     return value;
 }
 
 static void test_mode_selection(void)
 {
-    const status_led_inputs_t none = inputs(false, false, false, false);
-    const status_led_inputs_t wifi = inputs(false, false, false, true);
-    const status_led_inputs_t wake = inputs(false, true, false, true);
-    const status_led_inputs_t beat = inputs(false, false, true, true);
-    const status_led_inputs_t err = inputs(true, true, true, true);
+    const status_led_inputs_t none = inputs(false, false, false);
+    const status_led_inputs_t listening = inputs(false, false, true);
+    const status_led_inputs_t processing = inputs(false, true, false);
+    const status_led_inputs_t both = inputs(false, true, true);
+    const status_led_inputs_t err = inputs(true, true, true);
     TEST_ASSERT_EQUAL(STATUS_LED_MODE_OFF, status_led_select(&none));
-    TEST_ASSERT_EQUAL(STATUS_LED_MODE_BLUE, status_led_select(&wifi));
-    TEST_ASSERT_EQUAL(STATUS_LED_MODE_GREEN, status_led_select(&wake));
-    TEST_ASSERT_EQUAL(STATUS_LED_MODE_RAINBOW, status_led_select(&beat));
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_GREEN, status_led_select(&listening));
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_RAINBOW, status_led_select(&processing));
+    /* An active processing turn wins over a coincident listening flag. */
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_RAINBOW, status_led_select(&both));
     TEST_ASSERT_EQUAL(STATUS_LED_MODE_RED, status_led_select(&err));
     TEST_ASSERT_EQUAL(STATUS_LED_MODE_OFF, status_led_select(NULL));
 }
 
 static void test_solid_colours(void)
 {
-    const status_led_inputs_t off = inputs(false, false, false, false);
-    const status_led_inputs_t blue = inputs(false, false, false, true);
-    const status_led_inputs_t green = inputs(false, true, false, true);
-    const status_led_inputs_t red = inputs(true, false, false, true);
+    const status_led_inputs_t off = inputs(false, false, false);
+    const status_led_inputs_t green = inputs(false, false, true);
+    const status_led_inputs_t red = inputs(true, false, false);
     const status_led_rgb_t c_off = status_led_render(&off, 0U);
-    const status_led_rgb_t c_blue = status_led_render(&blue, 1234U);
     const status_led_rgb_t c_green = status_led_render(&green, 1234U);
     const status_led_rgb_t c_red = status_led_render(&red, 1234U);
     TEST_ASSERT_EQUAL_UINT8(0U, c_off.r);
     TEST_ASSERT_EQUAL_UINT8(0U, c_off.g);
     TEST_ASSERT_EQUAL_UINT8(0U, c_off.b);
-    TEST_ASSERT_EQUAL_UINT8(0U, c_blue.r);
-    TEST_ASSERT_EQUAL_UINT8(0U, c_blue.g);
-    TEST_ASSERT_EQUAL_UINT8(255U, c_blue.b);
     TEST_ASSERT_EQUAL_UINT8(0U, c_green.r);
     TEST_ASSERT_EQUAL_UINT8(255U, c_green.g);
     TEST_ASSERT_EQUAL_UINT8(0U, c_green.b);
@@ -57,9 +51,22 @@ static void test_solid_colours(void)
     TEST_ASSERT_EQUAL_UINT8(0U, c_red.b);
 }
 
-static void test_heartbeat_rainbow_pulse(void)
+static void test_idle_has_no_blue_indication(void)
 {
-    const status_led_inputs_t beat = inputs(false, false, true, false);
+    /* Wi-Fi/idle is not an LED input at all: with no active turn the render
+     * must be fully off at any time sample. */
+    const status_led_inputs_t idle = inputs(false, false, false);
+    for (uint32_t t = 0U; t < 2400U; t += 100U) {
+        const status_led_rgb_t rgb = status_led_render(&idle, t);
+        TEST_ASSERT_EQUAL_UINT8(0U, rgb.r);
+        TEST_ASSERT_EQUAL_UINT8(0U, rgb.g);
+        TEST_ASSERT_EQUAL_UINT8(0U, rgb.b);
+    }
+}
+
+static void test_processing_rainbow_pulse(void)
+{
+    const status_led_inputs_t beat = inputs(false, true, false);
     const status_led_rgb_t black = status_led_render(&beat, 0U);
     TEST_ASSERT_EQUAL_UINT8(0U, black.r);
     TEST_ASSERT_EQUAL_UINT8(0U, black.g);
@@ -95,10 +102,10 @@ static void test_heartbeat_rainbow_pulse(void)
 static void test_mode_names(void)
 {
     TEST_ASSERT_EQUAL_STRING("off", status_led_mode_name(STATUS_LED_MODE_OFF));
-    TEST_ASSERT_EQUAL_STRING("ready/blue", status_led_mode_name(STATUS_LED_MODE_BLUE));
-    TEST_ASSERT_EQUAL_STRING("wake/green", status_led_mode_name(STATUS_LED_MODE_GREEN));
+    TEST_ASSERT_EQUAL_STRING("listening/green",
+                             status_led_mode_name(STATUS_LED_MODE_GREEN));
     TEST_ASSERT_EQUAL_STRING("error/red", status_led_mode_name(STATUS_LED_MODE_RED));
-    TEST_ASSERT_EQUAL_STRING("heartbeat/rainbow",
+    TEST_ASSERT_EQUAL_STRING("processing/rainbow",
                              status_led_mode_name(STATUS_LED_MODE_RAINBOW));
 }
 
@@ -107,7 +114,8 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_mode_selection);
     RUN_TEST(test_solid_colours);
-    RUN_TEST(test_heartbeat_rainbow_pulse);
+    RUN_TEST(test_idle_has_no_blue_indication);
+    RUN_TEST(test_processing_rainbow_pulse);
     RUN_TEST(test_mode_names);
     return UNITY_END();
 }

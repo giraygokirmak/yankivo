@@ -9,13 +9,15 @@
  * successfully initialised LED. */
 esp_err_t status_led_init(void);
 
-/* Main marks the product runtime ready after portal/audio/wake startup. The
- * ready blue state additionally requires a connected STA. */
-void status_led_set_ready(bool ready);
+/* User speech is being captured for STT (wake/initial capture or the
+ * post-playback follow-up listening window): solid green while listening.
+ * Idle has no LED indication; Wi-Fi readiness is not shown. */
+void status_led_set_listening(bool listening);
 
-/* WakeNet (or an equivalent accepted wake) detected: solid green for a short
- * hold window, unless an error has higher priority. */
-void status_led_notify_wake_detected(void);
+/* An accepted turn is being processed (STT/LLM/thinking/TTS playback):
+ * rainbow pulse that continues through playback end until the turn closes
+ * or a follow-up listening window starts. */
+void status_led_set_processing(bool processing);
 
 /* Runtime error: latched solid red until the next successful completion or
  * accepted wake clears it. */
