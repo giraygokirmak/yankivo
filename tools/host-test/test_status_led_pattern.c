@@ -16,6 +16,16 @@ static status_led_inputs_t inputs(bool error, bool processing, bool listening)
     return value;
 }
 
+static status_led_inputs_t wifi_inputs(bool setup_ap, bool connecting, bool ack)
+{
+    status_led_inputs_t value;
+    memset(&value, 0, sizeof(value));
+    value.setup_ap = setup_ap;
+    value.wifi_connecting = connecting;
+    value.wifi_connected_ack = ack;
+    return value;
+}
+
 static void test_mode_selection(void)
 {
     const status_led_inputs_t none = inputs(false, false, false);
@@ -99,6 +109,61 @@ static void test_processing_rainbow_pulse(void)
     TEST_ASSERT_TRUE(distinct);
 }
 
+static void test_wifi_and_setup_ap_patterns(void)
+{
+    const status_led_inputs_t ap = wifi_inputs(true, true, false);
+    const status_led_inputs_t conn = wifi_inputs(false, true, false);
+    const status_led_inputs_t ack = wifi_inputs(false, false, true);
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_SETUP_AP_BLINK, status_led_select(&ap));
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_WIFI_CONNECTING_BLINK,
+                      status_led_select(&conn));
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_WIFI_CONNECTED_GREEN,
+                      status_led_select(&ack));
+
+    /* setup-ap overrides error/processing/listening; blue connecting stays
+     * below error so a failed join is still visible as red. */
+    status_led_inputs_t ap_err = wifi_inputs(true, false, false);
+    ap_err.error = true;
+    ap_err.processing = true;
+    ap_err.listening = true;
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_SETUP_AP_BLINK,
+                      status_led_select(&ap_err));
+    status_led_inputs_t conn_err = wifi_inputs(false, true, false);
+    conn_err.error = true;
+    /* Join-time transient errors do not hide the blue connecting blink. */
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_WIFI_CONNECTING_BLINK,
+                      status_led_select(&conn_err));
+    status_led_inputs_t conn_fatal = wifi_inputs(false, true, false);
+    conn_fatal.fatal_error = true;
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_RED, status_led_select(&conn_fatal));
+    status_led_inputs_t conn_ack = wifi_inputs(false, true, true);
+    /* Connects gets the green acknowledgement before the connecting blink. */
+    TEST_ASSERT_EQUAL(STATUS_LED_MODE_WIFI_CONNECTED_GREEN,
+                      status_led_select(&conn_ack));
+
+    /* Setup AP is orange blinking regardless of other inputs: 500 ms on/off. */
+    const status_led_rgb_t ap_on = status_led_render(&ap, 100U);
+    const status_led_rgb_t ap_off = status_led_render(&ap, 600U);
+    TEST_ASSERT_EQUAL_UINT8(255U, ap_on.r);
+    TEST_ASSERT_EQUAL_UINT8(128U, ap_on.g);
+    TEST_ASSERT_EQUAL_UINT8(0U, ap_on.b);
+    TEST_ASSERT_EQUAL_UINT8(0U, ap_off.r);
+    TEST_ASSERT_EQUAL_UINT8(0U, ap_off.g);
+    TEST_ASSERT_EQUAL_UINT8(0U, ap_off.b);
+
+    /* Connecting blue blink and one-shot green ack. */
+    const status_led_rgb_t conn_on = status_led_render(&conn, 100U);
+    const status_led_rgb_t conn_off = status_led_render(&conn, 600U);
+    TEST_ASSERT_EQUAL_UINT8(0U, conn_on.r);
+    TEST_ASSERT_EQUAL_UINT8(0U, conn_on.g);
+    TEST_ASSERT_EQUAL_UINT8(255U, conn_on.b);
+    TEST_ASSERT_EQUAL_UINT8(0U, conn_off.b);
+    const status_led_rgb_t ack_rgb = status_led_render(&ack, 100U);
+    TEST_ASSERT_EQUAL_UINT8(0U, ack_rgb.r);
+    TEST_ASSERT_EQUAL_UINT8(255U, ack_rgb.g);
+    TEST_ASSERT_EQUAL_UINT8(0U, ack_rgb.b);
+}
+
 static void test_mode_names(void)
 {
     TEST_ASSERT_EQUAL_STRING("off", status_led_mode_name(STATUS_LED_MODE_OFF));
@@ -107,6 +172,12 @@ static void test_mode_names(void)
     TEST_ASSERT_EQUAL_STRING("error/red", status_led_mode_name(STATUS_LED_MODE_RED));
     TEST_ASSERT_EQUAL_STRING("processing/rainbow",
                              status_led_mode_name(STATUS_LED_MODE_RAINBOW));
+    TEST_ASSERT_EQUAL_STRING("setup-ap/orange-blink",
+                             status_led_mode_name(STATUS_LED_MODE_SETUP_AP_BLINK));
+    TEST_ASSERT_EQUAL_STRING("wifi-connecting/blue-blink",
+                             status_led_mode_name(STATUS_LED_MODE_WIFI_CONNECTING_BLINK));
+    TEST_ASSERT_EQUAL_STRING("wifi-connected/green",
+                             status_led_mode_name(STATUS_LED_MODE_WIFI_CONNECTED_GREEN));
 }
 
 int main(void)
@@ -116,6 +187,7 @@ int main(void)
     RUN_TEST(test_solid_colours);
     RUN_TEST(test_idle_has_no_blue_indication);
     RUN_TEST(test_processing_rainbow_pulse);
+    RUN_TEST(test_wifi_and_setup_ap_patterns);
     RUN_TEST(test_mode_names);
     return UNITY_END();
 }

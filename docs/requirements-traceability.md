@@ -1934,3 +1934,37 @@ Working tree on `7befbd8`; final image `yankivo.bin` 979712 B, SHA-256
   `OTA image confirmed valid; slot=ota_1 result=0` and `STATUS-LED: onboard RGB ready
   gpio=38,48 channels=2`. Physical/visual confirmation of the revised LED states is not yet
   recorded.
+
+## 2027-01-02 Wi-Fi / setup-AP LED indication
+
+- **Requested change.** On boot, while a saved Wi-Fi target is not connected yet, the LED blinks
+  blue; once the connection is established it shows solid green for 1 s once and then turns off.
+  Whenever the `yankivo-setup` AP is broadcasting, the LED blinks orange in every condition.
+- **Implementation.**
+  - `status_led_pattern.h/.c`: additions to `status_led_inputs_t` (`fatal_error`, `setup_ap`,
+    `wifi_connecting`, `wifi_connected_ack`) and modes `STATUS_LED_MODE_SETUP_AP_BLINK`
+    (`255,128,0`, 500 ms on/off), `STATUS_LED_MODE_WIFI_CONNECTING_BLINK` (`0,0,255`, 500 ms
+    on/off) and `STATUS_LED_MODE_WIFI_CONNECTED_GREEN` (`0,255,0`). Selection priority: setup AP
+    (orange blink, in every condition) > fatal error (red) > one-shot Wi-Fi connected green >
+    Wi-Fi connecting (blue blink) > transient error (red) > processing (rainbow pulse) >
+    listening (solid green) > off. Transient join errors do not hide the blue connecting blink;
+    fatal startup errors stay red.
+  - `status_led.c`: the LED task reads `wifi_mgmt_ap_active()` and
+    `wifi_mgmt_sta_connecting()`; `status_led_notify_wifi_connected()` arms the one-shot 1 s
+    green acknowledgement (`STATUS_LED_WIFI_ACK_MS=1000`).
+  - `wifi_mgmt.h/.c`: `wifi_mgmt_sta_connecting()` returns `s_has_target && !s_sta_connected`;
+    `on_got_ip()` calls `status_led_notify_wifi_connected()` after stopping the fallback AP.
+- **Docs/tests.** `firmware/README.md` LED table, `docs/architecture.md` and `docs/test-plan.md`
+  updated; `tools/host-test/test_status_led_pattern.c` adds setup-AP orange blink, connecting
+  blue blink, 1 s green ack and priority coverage. Host test
+  (`gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` + Unity): **6/6 PASS**.
+- **Build and OTA.** N16R8 build (`MinSizeRel`, LTO, `-Werror`): `yankivo.bin` 3,066,528 B,
+  SHA-256 `c63a27495d5f8a7143a3ab4037dd555bdeccba52a8a8afddb51a4d7e8755df43`. mDNS unicast
+  `yankivo.local` → `192.168.2.103`; `POST /api/ota` returned
+  `200 {"saved":true,"slot":"ota_0","bytes":3066528,"restart":true}`; after reboot
+  `/api/ota/status` reported `slot:"ota_0"`, `version:"297ae1e-dirty"`, `state:"valid"`,
+  `pending_verify:false`, `next_slot:"ota_1"`. Boot log recorded
+  `STATUS-LED: mode=wifi-connecting/blue-blink r=0 g=0 b=255`,
+  `STATUS-LED: mode=wifi-connected/green r=0 g=255 b=0` and, ~1 s later,
+  `STATUS-LED: mode=off r=0 g=0 b=0`. Setup-AP orange blink was not physically observed in this
+  run (the device has a verified Wi-Fi configuration and the AP is closed).

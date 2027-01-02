@@ -112,11 +112,13 @@ Microphone/wake ownership is released and restored around STT/LLM/TTS processing
 configuration and backup/restore. Continuous listening is suspended during playback and processing.
 
 Onboard status indication uses the ESP32-S3-DevKitC-1 addressable RGB LED (WS2812-compatible via
-RMT on GPIO38 v1.1 and GPIO48 first revision, both driven): solid red latched for errors, solid
-green while user speech is captured for STT (wake/initial listening after the acceptance cue and
-the post-playback follow-up listening window), rainbow pulse while the accepted turn is processed
-through STT/LLM/thinking/TTS playback until the follow-up listening window or a silent turn close,
-and off while idle (Wi-Fi readiness is not shown on the LED; see `firmware/README.md`).
+RMT on GPIO38 v1.1 and GPIO48 first revision, both driven): orange blink whenever the
+`yankivo-setup` AP is open, solid red latched for errors, rainbow pulse while the accepted turn is
+processed through STT/LLM/thinking/TTS playback until the follow-up listening window or a silent
+turn close, solid green while user speech is captured for STT (wake/initial listening after the
+acceptance cue and the post-playback follow-up listening window), blue blink while a saved Wi-Fi
+target is connecting, a one-shot 1 s solid green acknowledgement after the connection obtains an
+IP, and off while idle (Wi-Fi readiness is not shown while idle; see `firmware/README.md`).
 
 Every request, timeout, cancellation and recovery operation preserves bounded storage and amplifier
 safety. MAX98357A enable is requested low during boot, faults, reconfiguration and unpowered reset.

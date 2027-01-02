@@ -12,6 +12,9 @@
  * join obtains an IP address. */
 esp_err_t wifi_mgmt_init(const ykv_app_config_t *config, bool setup_ap);
 bool wifi_mgmt_sta_connected(void);
+/* True while a saved STA target exists but has not obtained an IP yet
+ * (initial join or retry). Setup-AP indication takes priority over this. */
+bool wifi_mgmt_sta_connecting(void);
 bool wifi_mgmt_time_synchronized(void);
 bool wifi_mgmt_ap_active(void);
 void wifi_mgmt_stop_fallback_ap(void);

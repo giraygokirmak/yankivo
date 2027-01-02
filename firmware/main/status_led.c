@@ -3,6 +3,7 @@
 
 #include "board.h"
 #include "uart_bridge.h"
+#include "wifi_mgmt.h"
 
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
@@ -15,6 +16,8 @@
 #define STATUS_LED_RMT_RESOLUTION_HZ 10000000U /* 0.1 us per tick */
 #define STATUS_LED_TASK_PERIOD_MS 20U
 #define STATUS_LED_TASK_STACK 3072U
+/* One-shot green acknowledgement after a Wi-Fi connection obtains an IP. */
+#define STATUS_LED_WIFI_ACK_MS 1000U
 
 /* WS2812 timing at 10 MHz: T0H 0.3 us, T0L 0.9 us, T1H 0.9 us, T1L 0.3 us. */
 #define STATUS_LED_T0H_TICKS 3U
@@ -35,6 +38,7 @@ static volatile bool s_fatal_error;
 static volatile bool s_error_latched;
 static volatile bool s_listening;
 static volatile bool s_processing;
+static volatile int64_t s_wifi_connected_until_us;
 static volatile bool s_redrawn;
 static status_led_rgb_t s_last_rgb;
 static status_led_mode_t s_last_mode;
@@ -122,11 +126,6 @@ static bool status_led_setup(void)
     return s_channel_count != 0U;
 }
 
-static bool status_led_error_active(void)
-{
-    return s_fatal_error || s_error_latched;
-}
-
 static bool status_led_rgb_equal(status_led_rgb_t a, status_led_rgb_t b)
 {
     return a.r == b.r && a.g == b.g && a.b == b.b;
@@ -138,9 +137,13 @@ static void status_led_task(void *argument)
     for (;;) {
         const int64_t now_us = esp_timer_get_time();
         const status_led_inputs_t inputs = {
-            .error = status_led_error_active(),
+            .fatal_error = s_fatal_error,
+            .error = s_error_latched,
             .processing = s_processing,
             .listening = s_listening,
+            .setup_ap = wifi_mgmt_ap_active(),
+            .wifi_connecting = wifi_mgmt_sta_connecting(),
+            .wifi_connected_ack = now_us < s_wifi_connected_until_us,
         };
         const uint32_t now_ms = (uint32_t)(now_us / 1000);
         const status_led_rgb_t rgb = status_led_render(&inputs, now_ms);
@@ -191,6 +194,13 @@ void status_led_set_processing(bool processing)
 {
     s_processing = processing;
     if (processing) s_listening = false;
+    s_redrawn = true;
+}
+
+void status_led_notify_wifi_connected(void)
+{
+    s_wifi_connected_until_us = esp_timer_get_time() +
+                                (int64_t)STATUS_LED_WIFI_ACK_MS * 1000;
     s_redrawn = true;
 }
 

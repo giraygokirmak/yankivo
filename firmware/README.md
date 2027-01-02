@@ -515,10 +515,13 @@ Priority and documented pattern vocabulary (`status_led_pattern.c` is pure and h
 
 | Priority | State | Pattern |
 | --- | --- | --- |
-| 1 | Error (`error`) | **Solid red** (`255,0,0`), latched until the next successful turn completion, accepted wake or Wi-Fi reconnect (fatal startup errors stay red until restart). Raised by STT/LLM/TTS/pipeline failures, product turn failures, Wi-Fi initialization/audio startup failure, and STA disconnects. Cleared by a successful allocator/redirect/gateway completion. |
-| 2 | Active turn processing (`processing`) | **Rainbow pulse**: full RGB hue cycle every 2.4 s with a 0.8 s brightness pulse (0 -> 255 -> 0), updated every 20 ms. Starts when accepted speech capture ends and the turn enters STT/LLM/thinking/TTS processing; it is independent of `ykv_thinking_active()` so it continues through TTS playback end (`pipeline_tts_start()` / `PIPE: done` do not stop it). It ends at the follow-up listening window, a silent/no-speech turn close, user Stop, an error or AirPlay preemption. |
-| 3 | Listening (`listening`) | **Solid green** (`0,255,0`) while user speech is being captured for STT: the wake/initial capture (after the acceptance cue finishes) and the post-playback follow-up listening window (after successful playback teardown) until speech is accepted, the user stops, or the 6000 ms no-speech window closes silently. |
-| 4 | Idle (`off`) | **Off**: boot, setup AP, STA connecting, Wi-Fi connected idle, unconfigured/failed startup. Wi-Fi readiness is not indicated by the LED. |
+| 1 | Setup AP open (`setup_ap`) | **Orange blink** (`255,128,0`), 500 ms on / 500 ms off, whenever the `yankivo-setup` AP is broadcasting (initial setup, unverified or failed Wi-Fi join while the recovery AP stays open). It applies in every other condition. |
+| 2 | Error (`error`) | **Solid red** (`255,0,0`), latched until the next successful turn completion, accepted wake or Wi-Fi reconnect (fatal startup errors stay red until restart). Raised by STT/LLM/TTS/pipeline failures, product turn failures, Wi-Fi initialization/audio startup failure, and STA disconnects. Cleared by a successful allocator/redirect/gateway completion. |
+| 3 | Active turn processing (`processing`) | **Rainbow pulse**: full RGB hue cycle every 2.4 s with a 0.8 s brightness pulse (0 -> 255 -> 0), updated every 20 ms. Starts when accepted speech capture ends and the turn enters STT/LLM/thinking/TTS processing; it is independent of `ykv_thinking_active()` so it continues through TTS playback end (`pipeline_tts_start()` / `PIPE: done` do not stop it). It ends at the follow-up listening window, a silent/no-speech turn close, user Stop, an error or AirPlay preemption. |
+| 4 | Listening (`listening`) | **Solid green** (`0,255,0`) while user speech is being captured for STT: the wake/initial capture (after the acceptance cue finishes) and the post-playback follow-up listening window (after successful playback teardown) until speech is accepted, the user stops, or the 6000 ms no-speech window closes silently. |
+| 5 | Wi-Fi connected acknowledgement (`wifi_connected_ack`) | **Solid green** (`0,255,0`) for 1 s once when the saved Wi-Fi association obtains an IP (`IP_EVENT_STA_GOT_IP`), then off/normal state. |
+| 6 | Wi-Fi connecting (`wifi_connecting`) | **Blue blink** (`0,0,255`), 500 ms on / 500 ms off, while a saved Wi-Fi target exists but is not connected yet (initial boot join, retry, runtime loss). Ends when connected (green ack) or when the setup AP opens (orange blink wins). |
+| 7 | Idle (`off`) | **Off**: Wi-Fi connected idle, boot before configuration evaluation, unconfigured/failed startup. Wi-Fi readiness is not shown while idle. |
 
 The LED driver logs each mode transition (`STATUS-LED: mode=...`) and its initialization
 (`STATUS-LED: onboard RGB ready gpio=38,48 channels=2`) for serial evidence. Direct visual color
@@ -531,6 +534,6 @@ under `tools/host-test/` are development diagnostics, not the product network pr
 physical microphone/speaker operation. Host or build checks must not be relabelled as physical,
 serial, acoustic or end-to-end acceptance. See [H1 diagnostic framing](../docs/h1-serial-diagnostics.md)
 and the [H1 evidence summary](../docs/h1-evidence-summary.md) for the historical diagnostic record
-and its limits. The status LED mode log is software evidence; the live green/red/rainbow
+and its limits. The status LED mode log is software evidence; the live green/red/rainbow/blue/orange
 observations are operator observations and are not relabelled as calibrated optical or electrical
 measurements.

@@ -272,6 +272,7 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)xTimerStop(s_retry_timer, pdMS_TO_TICKS(100));
     (void)snprintf(s_sta_ip_text, sizeof(s_sta_ip_text), IPSTR, IP2STR(&event->ip_info.ip));
     wifi_mgmt_stop_fallback_ap();
+    status_led_notify_wifi_connected();
     uart_bridge_logf("STA ready: %s; portal http://%s", s_sta_ip_text, s_sta_ip_text);
     ykv_wifi_link_info_t link;
     if (wifi_mgmt_sta_link(&link) && link.valid) {
@@ -434,6 +435,11 @@ void wifi_mgmt_stop_fallback_ap(void)
 bool wifi_mgmt_sta_connected(void)
 {
     return s_sta_connected;
+}
+
+bool wifi_mgmt_sta_connecting(void)
+{
+    return s_has_target && !s_sta_connected;
 }
 
 bool wifi_mgmt_time_synchronized(void)

@@ -19,6 +19,10 @@ void status_led_set_listening(bool listening);
  * or a follow-up listening window starts. */
 void status_led_set_processing(bool processing);
 
+/* Wi-Fi association got an IP: show solid green for 1 s once, then return to
+ * the normal state (off when idle). */
+void status_led_notify_wifi_connected(void);
+
 /* Runtime error: latched solid red until the next successful completion or
  * accepted wake clears it. */
 void status_led_report_error(void);

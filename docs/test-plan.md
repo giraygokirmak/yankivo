@@ -353,11 +353,14 @@ idle, capturing, processing, playing and error; planning aliases unconfigured AP
 upstream activity plus BOOT30 progress/completion may be added. Do not infer colours/timing from
 firmware logs or code: YKV-UI-001 and YKV-UI-007 require direct observable states and documented
 patterns in `firmware/README.md`, except that H0 permits absence of a controllable LED to be
-recorded explicitly. The 2027-01-02 implementation vocabulary is: idle/off (Wi-Fi readiness is not
-indicated), solid green while capturing user speech for STT (wake/initial capture after the
-acceptance cue and the post-playback follow-up listening window), rainbow pulse while the turn is
-processed through STT/LLM/thinking/TTS playback (continues through playback end and ends at the
-follow-up window or silent/no-speech turn close), and solid red error (latched, highest priority).
+recorded explicitly. The 2027-01-02 implementation vocabulary is: orange blink whenever the
+`yankivo-setup` AP broadcasts (in every condition, highest priority), solid red error (latched),
+rainbow pulse while the turn is processed through STT/LLM/thinking/TTS playback (continues through
+playback end and ends at the follow-up window or silent/no-speech turn close), solid green while
+capturing user speech for STT (wake/initial capture after the acceptance cue and the post-playback
+follow-up listening window), blue blink while a saved Wi-Fi target is connecting (initial boot join
+or retry), one-shot 1 s solid green acknowledgement after the connection obtains an IP, and off
+while idle (Wi-Fi readiness is not shown while idle).
 
 ### H0-MEM-001 — auxiliary memory-planning inputs
 
